@@ -4269,11 +4269,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-os"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nexa-plugin"
 version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nexa-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
 ]
 
 [[package]]
@@ -4284,7 +4301,9 @@ dependencies = [
  "nexa-command",
  "nexa-core",
  "nexa-gpui",
+ "nexa-os",
  "nexa-plugin",
+ "nexa-runtime",
  "nexa-settings",
  "nexa-theme",
  "nexa-workspace",
