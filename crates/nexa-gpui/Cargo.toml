@@ -1,0 +1,16 @@
+[package]
+name = "nexa-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+gpui-host = ["dep:gpui-kit"]
+gpui-fast = ["gpui-host", "gpui-kit/gpui-fast"]
+
+[dependencies]
+anyhow.workspace = true
+nexa-core.workspace = true
+nexa-workspace.workspace = true
+gpui-kit = { workspace = true, optional = true }

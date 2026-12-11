@@ -1,0 +1,21 @@
+[package]
+name = "nexa-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+gpui-host = ["nexa-gpui/gpui-host"]
+gpui-fast = ["nexa-gpui/gpui-fast"]
+
+[dependencies]
+anyhow.workspace = true
+nexa-core.workspace = true
+nexa-command.workspace = true
+nexa-settings.workspace = true
+nexa-workspace.workspace = true
+nexa-theme.workspace = true
+nexa-plugin.workspace = true
+nexa-gpui.workspace = true
+serde_json.workspace = true
