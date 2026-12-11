@@ -20,7 +20,7 @@ use nexa_plugin::MultiPluginManager;
 use nexa_runtime::BackgroundRuntime;
 use nexa_settings::{SettingSchema, SettingsStore};
 use nexa_theme::{Density, I18nRegistry, ThemeRegistry};
-use nexa_workspace::{PanelRegistry, WorkspacePerspective};
+use nexa_workspace::{PanelRegistry, WorkspaceManager};
 use serde_json::json;
 
 /// Builder that assembles the Nexa microkernel, default services, and domain modules.
@@ -56,6 +56,7 @@ impl NexaAppBuilder {
         let commands = Arc::new(CommandRegistry::new());
         let settings = Arc::new(SettingsStore::new());
         let panels = Arc::new(PanelRegistry::new());
+        let workspace = Arc::new(WorkspaceManager::with_default_archetype(self.archetype));
         let themes = Arc::new(ThemeRegistry::new());
         let i18n = Arc::new(I18nRegistry::default());
         let plugins = Arc::new(MultiPluginManager::new());
@@ -89,9 +90,25 @@ impl NexaAppBuilder {
             |_| Ok(json!({ "opened": true })),
         );
 
+        let ws_for_toggle = Arc::clone(&workspace);
+        commands.register(
+            CommandSpec {
+                id: "nexa.workspace.toggle_sidebar".into(),
+                title: "Toggle Sidebar".into(),
+                category: "View".into(),
+                default_keystroke: Some("cmd-b".into()),
+                when: None,
+            },
+            move |_| {
+                let visible = ws_for_toggle.toggle_sidebar();
+                Ok(json!({ "show_sidebar": visible }))
+            },
+        );
+
         ctx.services.register_arc(Arc::clone(&commands));
         ctx.services.register_arc(Arc::clone(&settings));
         ctx.services.register_arc(Arc::clone(&panels));
+        ctx.services.register_arc(Arc::clone(&workspace));
         ctx.services.register_arc(Arc::clone(&themes));
         ctx.services.register_arc(Arc::clone(&i18n));
         ctx.services.register_arc(Arc::clone(&plugins));
@@ -105,19 +122,17 @@ impl NexaAppBuilder {
             module.on_startup(&ctx)?;
         }
 
-        let perspective = WorkspacePerspective::preset_for(self.archetype);
-
         Ok(NexaApp {
             ctx,
             commands,
             settings,
             panels,
+            workspace,
             themes,
             i18n,
             plugins,
             runtime,
             secrets,
-            perspective,
             modules: self.modules,
         })
     }
@@ -128,19 +143,19 @@ pub struct NexaApp {
     pub commands: Arc<CommandRegistry>,
     pub settings: Arc<SettingsStore>,
     pub panels: Arc<PanelRegistry>,
+    pub workspace: Arc<WorkspaceManager>,
     pub themes: Arc<ThemeRegistry>,
     pub i18n: Arc<I18nRegistry>,
     pub plugins: Arc<MultiPluginManager>,
     pub runtime: Arc<BackgroundRuntime>,
     pub secrets: Arc<dyn SecretStore>,
-    pub perspective: WorkspacePerspective,
     modules: Vec<Box<dyn PlatformModule>>,
 }
 
 impl NexaApp {
     pub fn run(self) -> anyhow::Result<()> {
         let mut launch_cfg = HostLaunchConfig::new(&self.ctx.app_name, self.ctx.archetype);
-        launch_cfg.perspective = self.perspective.clone();
+        launch_cfg.perspective = self.workspace.active_perspective();
         nexa_gpui::launch_desktop_host(launch_cfg)?;
         for module in self.modules.iter().rev() {
             module.on_shutdown(&self.ctx)?;
@@ -171,5 +186,10 @@ mod tests {
         assert_eq!(app.settings.get("appearance.theme"), Some(json!("Nexa Dark")));
         app.secrets.set_secret("nexa", "api", "ok").unwrap();
         assert_eq!(app.secrets.get_secret("nexa", "api").unwrap(), "ok");
+        let toggled = app
+            .commands
+            .execute("nexa.workspace.toggle_sidebar", &json!({}))
+            .unwrap();
+        assert_eq!(toggled["show_sidebar"], true);
     }
 }
