@@ -154,8 +154,13 @@ pub struct NexaApp {
 
 impl NexaApp {
     pub fn run(self) -> anyhow::Result<()> {
-        let mut launch_cfg = HostLaunchConfig::new(&self.ctx.app_name, self.ctx.archetype);
-        launch_cfg.perspective = self.workspace.active_perspective();
+        let launch_cfg = HostLaunchConfig::new(
+            &self.ctx.app_name,
+            self.ctx.archetype,
+            Arc::clone(&self.workspace),
+            Arc::clone(&self.commands),
+            Arc::clone(&self.themes),
+        );
         nexa_gpui::launch_desktop_host(launch_cfg)?;
         for module in self.modules.iter().rev() {
             module.on_shutdown(&self.ctx)?;

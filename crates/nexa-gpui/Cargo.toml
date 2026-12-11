@@ -11,6 +11,9 @@ gpui-fast = ["gpui-host", "gpui-kit/gpui-fast"]
 
 [dependencies]
 anyhow.workspace = true
+nexa-command.workspace = true
 nexa-core.workspace = true
+nexa-theme.workspace = true
 nexa-workspace.workspace = true
+serde_json.workspace = true
 gpui-kit = { workspace = true, optional = true }

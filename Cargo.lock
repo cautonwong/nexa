@@ -4264,8 +4264,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
+ "nexa-command",
  "nexa-core",
+ "nexa-theme",
  "nexa-workspace",
+ "serde_json",
 ]
 
 [[package]]
