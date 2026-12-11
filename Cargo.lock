@@ -214,6 +214,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-workspace-demo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "aligned"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1223,6 +1232,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashboard-demo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1444,6 +1462,14 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
+
+[[package]]
+name = "enterprise-app-demo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+]
 
 [[package]]
 name = "enum-iterator"
@@ -3046,6 +3072,14 @@ dependencies = [
  "crunchy",
  "num-traits",
  "zerocopy",
+]
+
+[[package]]
+name = "hardware-console-demo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
 ]
 
 [[package]]

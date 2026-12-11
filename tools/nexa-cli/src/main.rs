@@ -127,3 +127,32 @@ fn main() -> anyhow::Result<()> {
         other => bail!("unknown subcommand `{other}`. Run `nexa-cli --help`."),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaffolds_all_five_archetypes_with_valid_perspectives() {
+        let base = std::env::temp_dir().join("nexa-cli-e2e-test");
+        let _ = fs::remove_dir_all(&base);
+        for archetype in [
+            AppArchetype::Workbench,
+            AppArchetype::Dashboard,
+            AppArchetype::AiWorkspace,
+            AppArchetype::HardwareConsole,
+            AppArchetype::EnterpriseApp,
+        ] {
+            let name = format!("demo-{}", archetype.as_str());
+            let dir = base.join(&name);
+            scaffold_project(&name, archetype, dir.clone()).unwrap();
+            assert!(dir.join("Cargo.toml").exists());
+            assert!(dir.join("src/main.rs").exists());
+            let raw = fs::read_to_string(dir.join("workspace.perspective.json")).unwrap();
+            let perspective: WorkspacePerspective = serde_json::from_str(&raw).unwrap();
+            assert_eq!(perspective.archetype, archetype);
+            perspective.validate().unwrap();
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+}
