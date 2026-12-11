@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
 use std::sync::RwLock;
 
+use nexa_workspace::{DockPlacement, PanelDescriptor, PanelRegistry, WorkspaceManager};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -40,6 +43,21 @@ pub struct PluginManifest {
     pub contributed_commands: Vec<String>,
 }
 
+impl PluginManifest {
+    pub fn validate(&self) -> Result<(), PluginError> {
+        if self.id.trim().is_empty()
+            || self.name.trim().is_empty()
+            || self.version.trim().is_empty()
+            || self.entrypoint.trim().is_empty()
+        {
+            return Err(PluginError::InvalidManifest(
+                "id, name, version, and entrypoint must be non-empty".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginState {
@@ -54,6 +72,15 @@ pub struct LoadedPlugin {
     pub manifest: PluginManifest,
     pub state: PluginState,
     pub granted_capabilities: HashSet<Capability>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub plugin_id: String,
+    pub action: String,
+    pub allowed: bool,
+    pub detail: String,
 }
 
 #[derive(Debug, Error)]
@@ -62,6 +89,8 @@ pub enum PluginError {
     AlreadyInstalled(String),
     #[error("plugin `{0}` not found")]
     NotFound(String),
+    #[error("invalid plugin manifest: {0}")]
+    InvalidManifest(String),
     #[error("capability denied for plugin `{plugin_id}`: {capability:?}")]
     CapabilityDenied {
         plugin_id: String,
@@ -69,10 +98,12 @@ pub enum PluginError {
     },
 }
 
-/// Multi-plugin manager providing isolation, capability gating, and Dock panel bridging.
+/// Multi-plugin manager providing disk discovery, capability gating, audit logging,
+/// fault isolation, and Dock panel bridging.
 #[derive(Default)]
 pub struct MultiPluginManager {
     plugins: RwLock<HashMap<String, LoadedPlugin>>,
+    audit: RwLock<Vec<AuditEntry>>,
 }
 
 impl MultiPluginManager {
@@ -80,25 +111,68 @@ impl MultiPluginManager {
         Self::default()
     }
 
+    fn record_audit(&self, plugin_id: &str, action: &str, allowed: bool, detail: impl Into<String>) {
+        self.audit
+            .write()
+            .expect("audit lock poisoned")
+            .push(AuditEntry {
+                plugin_id: plugin_id.to_string(),
+                action: action.to_string(),
+                allowed,
+                detail: detail.into(),
+            });
+    }
+
     pub fn install(
         &self,
         manifest: PluginManifest,
         initial_grants: Vec<Capability>,
     ) -> Result<(), PluginError> {
+        manifest.validate()?;
         let mut map = self.plugins.write().expect("plugin lock poisoned");
         if map.contains_key(&manifest.id) {
             return Err(PluginError::AlreadyInstalled(manifest.id));
         }
+        let id = manifest.id.clone();
         let granted_capabilities: HashSet<Capability> = initial_grants.into_iter().collect();
         map.insert(
-            manifest.id.clone(),
+            id.clone(),
             LoadedPlugin {
                 manifest,
                 state: PluginState::Installed,
                 granted_capabilities,
+                last_error: None,
             },
         );
+        drop(map);
+        self.record_audit(&id, "install", true, "plugin installed");
         Ok(())
+    }
+
+    /// Scans `plugins_root` for `<subdir>/plugin.manifest.json` files and installs each
+    /// discovered plugin with zero default grants (least-privilege).
+    pub fn discover_from_dir(&self, plugins_root: &Path) -> anyhow::Result<Vec<String>> {
+        if !plugins_root.exists() {
+            return Ok(Vec::new());
+        }
+        let mut discovered = Vec::new();
+        for entry in fs::read_dir(plugins_root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let manifest_path = entry.path().join("plugin.manifest.json");
+            if !manifest_path.exists() {
+                continue;
+            }
+            let raw = fs::read_to_string(&manifest_path)?;
+            let manifest: PluginManifest = serde_json::from_str(&raw)?;
+            let id = manifest.id.clone();
+            self.install(manifest, Vec::new())?;
+            discovered.push(id);
+        }
+        discovered.sort();
+        Ok(discovered)
     }
 
     pub fn activate(&self, plugin_id: &str) -> Result<(), PluginError> {
@@ -107,6 +181,34 @@ impl MultiPluginManager {
             .get_mut(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
         plugin.state = PluginState::Active;
+        plugin.last_error = None;
+        drop(map);
+        self.record_audit(plugin_id, "activate", true, "plugin activated");
+        Ok(())
+    }
+
+    pub fn disable(&self, plugin_id: &str) -> Result<(), PluginError> {
+        let mut map = self.plugins.write().expect("plugin lock poisoned");
+        let plugin = map
+            .get_mut(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        plugin.state = PluginState::Disabled;
+        drop(map);
+        self.record_audit(plugin_id, "disable", true, "plugin disabled");
+        Ok(())
+    }
+
+    /// Isolates a misbehaving plugin into `Faulted` state without crashing the host.
+    pub fn mark_faulted(&self, plugin_id: &str, reason: impl Into<String>) -> Result<(), PluginError> {
+        let reason = reason.into();
+        let mut map = self.plugins.write().expect("plugin lock poisoned");
+        let plugin = map
+            .get_mut(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        plugin.state = PluginState::Faulted;
+        plugin.last_error = Some(reason.clone());
+        drop(map);
+        self.record_audit(plugin_id, "fault", false, reason);
         Ok(())
     }
 
@@ -119,7 +221,24 @@ impl MultiPluginManager {
         let plugin = map
             .get_mut(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        plugin.granted_capabilities.insert(capability);
+        plugin.granted_capabilities.insert(capability.clone());
+        drop(map);
+        self.record_audit(plugin_id, "grant", true, format!("{capability:?}"));
+        Ok(())
+    }
+
+    pub fn revoke_capability(
+        &self,
+        plugin_id: &str,
+        capability: &Capability,
+    ) -> Result<(), PluginError> {
+        let mut map = self.plugins.write().expect("plugin lock poisoned");
+        let plugin = map
+            .get_mut(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        plugin.granted_capabilities.remove(capability);
+        drop(map);
+        self.record_audit(plugin_id, "revoke", true, format!("{capability:?}"));
         Ok(())
     }
 
@@ -128,11 +247,15 @@ impl MultiPluginManager {
         plugin_id: &str,
         capability: &Capability,
     ) -> Result<(), PluginError> {
-        let map = self.plugins.read().expect("plugin lock poisoned");
-        let plugin = map
-            .get(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        if plugin.state == PluginState::Active && plugin.granted_capabilities.contains(capability) {
+        let allowed = {
+            let map = self.plugins.read().expect("plugin lock poisoned");
+            let plugin = map
+                .get(plugin_id)
+                .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+            plugin.state == PluginState::Active && plugin.granted_capabilities.contains(capability)
+        };
+        self.record_audit(plugin_id, "check", allowed, format!("{capability:?}"));
+        if allowed {
             Ok(())
         } else {
             Err(PluginError::CapabilityDenied {
@@ -140,6 +263,14 @@ impl MultiPluginManager {
                 capability: capability.clone(),
             })
         }
+    }
+
+    pub fn get(&self, plugin_id: &str) -> Option<LoadedPlugin> {
+        self.plugins
+            .read()
+            .expect("plugin lock poisoned")
+            .get(plugin_id)
+            .cloned()
     }
 
     pub fn list(&self) -> Vec<LoadedPlugin> {
@@ -153,11 +284,67 @@ impl MultiPluginManager {
         list.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
         list
     }
+
+    pub fn audit_log(&self) -> Vec<AuditEntry> {
+        self.audit.read().expect("audit lock poisoned").clone()
+    }
+}
+
+/// Bridges active plugins (including `gpui-shell` JS panels) into the host Dock workspace.
+pub struct DockPanelBridge;
+
+impl DockPanelBridge {
+    pub fn mount_plugin_panels(
+        manager: &MultiPluginManager,
+        plugin_id: &str,
+        panels: &PanelRegistry,
+        workspace: &WorkspaceManager,
+        placement: DockPlacement,
+    ) -> Result<Vec<String>, PluginError> {
+        manager.check_capability(plugin_id, &Capability::DockPanelMount)?;
+        let plugin = manager
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+
+        let mut mounted = Vec::new();
+        for panel_id in &plugin.manifest.contributed_panels {
+            let scoped_id = format!("plugin:{plugin_id}:{panel_id}");
+            panels.register(PanelDescriptor {
+                id: scoped_id.clone(),
+                title: format!("{} ({})", panel_id, plugin.manifest.name),
+                icon: "puzzle".into(),
+                default_placement: placement,
+                closable: true,
+            });
+            workspace.open_panel(scoped_id.clone(), placement);
+            mounted.push(scoped_id);
+        }
+        Ok(mounted)
+    }
+
+    pub fn unmount_plugin_panels(
+        manager: &MultiPluginManager,
+        plugin_id: &str,
+        workspace: &WorkspaceManager,
+    ) -> Result<usize, PluginError> {
+        let plugin = manager
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        let mut removed = 0;
+        for panel_id in &plugin.manifest.contributed_panels {
+            let scoped_id = format!("plugin:{plugin_id}:{panel_id}");
+            if workspace.close_panel(&scoped_id) {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexa_core::AppArchetype;
 
     #[test]
     fn capability_sandbox_blocks_ungranted_and_allows_granted() {
@@ -188,5 +375,76 @@ mod tests {
         assert!(mgr
             .check_capability("com.nexa.sample-js", &Capability::ClipboardRead)
             .is_ok());
+        assert!(mgr.audit_log().len() >= 5);
+    }
+
+    #[test]
+    fn disk_discovery_and_dock_panel_bridge_with_fault_isolation() {
+        let root = std::env::temp_dir().join("nexa-plugin-discover-test");
+        let plugin_dir = root.join("clock-widget");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&plugin_dir).unwrap();
+
+        let manifest = PluginManifest {
+            id: "com.nexa.clock".into(),
+            name: "Clock Widget".into(),
+            version: "1.0.0".into(),
+            runtime: PluginRuntimeKind::GpuiShellJs,
+            entrypoint: "index.js".into(),
+            requested_capabilities: vec![Capability::DockPanelMount],
+            contributed_panels: vec!["clock".into()],
+            contributed_commands: vec![],
+        };
+        fs::write(
+            plugin_dir.join("plugin.manifest.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let mgr = MultiPluginManager::new();
+        let found = mgr.discover_from_dir(&root).unwrap();
+        assert_eq!(found, vec!["com.nexa.clock".to_string()]);
+        mgr.activate("com.nexa.clock").unwrap();
+
+        let panels = PanelRegistry::new();
+        let ws = WorkspaceManager::with_default_archetype(AppArchetype::Workbench);
+
+        // Must fail before DockPanelMount is granted.
+        assert!(DockPanelBridge::mount_plugin_panels(
+            &mgr,
+            "com.nexa.clock",
+            &panels,
+            &ws,
+            DockPlacement::Right,
+        )
+        .is_err());
+
+        mgr.grant_capability("com.nexa.clock", Capability::DockPanelMount)
+            .unwrap();
+        let mounted = DockPanelBridge::mount_plugin_panels(
+            &mgr,
+            "com.nexa.clock",
+            &panels,
+            &ws,
+            DockPlacement::Right,
+        )
+        .unwrap();
+        assert_eq!(mounted, vec!["plugin:com.nexa.clock:clock"]);
+        assert!(ws
+            .active_perspective()
+            .right_dock
+            .contains(&"plugin:com.nexa.clock:clock".to_string()));
+
+        // Fault isolation blocks further capability checks and allows clean unmount.
+        mgr.mark_faulted("com.nexa.clock", "script panic: division by zero")
+            .unwrap();
+        assert_eq!(mgr.get("com.nexa.clock").unwrap().state, PluginState::Faulted);
+        assert!(mgr
+            .check_capability("com.nexa.clock", &Capability::DockPanelMount)
+            .is_err());
+
+        let removed = DockPanelBridge::unmount_plugin_panels(&mgr, "com.nexa.clock", &ws).unwrap();
+        assert_eq!(removed, 1);
+        let _ = fs::remove_dir_all(&root);
     }
 }
