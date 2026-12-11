@@ -6,14 +6,21 @@ on:
   pull_request:
 
 jobs:
-  kernel-tests:
-    runs-on: ubuntu-latest
+  kernel-matrix:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run workspace tests
+      - name: Run full workspace unit tests
         run: cargo test --workspace
-      - name: Run workbench demo (headless)
-        run: cargo run -p workbench-demo
-      - name: Verify CLI scaffolding
-        run: cargo run -p nexa-cli -- archetypes
+      - name: Run all 5 PC archetype demos (headless)
+        shell: bash
+        run: |
+          for demo in workbench-demo dashboard-demo ai-workspace-demo hardware-console-demo enterprise-app-demo; do
+            cargo run -q -p "$demo"
+          done
+      - name: Verify CLI archetypes
+        run: cargo run -q -p nexa-cli -- archetypes

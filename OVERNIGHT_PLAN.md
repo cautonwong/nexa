@@ -11,7 +11,7 @@
 - [x] **M5 — 双模插件磁盘加载与 Dock 桥接**：在 `nexa-plugin` 中实现 `plugin.manifest.json` 目录扫描发现、`DockPanelBridge` 面板绑定、权限审计日志与故障降级（Faulted）隔离。
 - [x] **M6 — 撤销/重做栈与本地持久化存储**：在 `nexa-command` 中新增 `UndoStack`（撤销/重做事务）；新增 `nexa-storage` 提供轻量级 KV/文档存储与版本迁移框架。
 - [x] **M7 — 五大软件形态完整示例与 CLI 端到端验证**：新增 `examples/dashboard-demo`、`examples/ai-workspace-demo`、`examples/hardware-console-demo`、`examples/enterprise-app-demo`，并在测试中端到端验证 `nexa-cli new` 生成的工程结构。
-- [ ] **M8 — 跨平台发布打包脚本与夜间总验收**：补齐 `scripts/` 打包脚本、完善 `.github/workflows/ci.yml`、执行全量 `cargo test --workspace` 与最终交付报告汇总。
+- [x] **M8 — 跨平台发布打包脚本与夜间总验收**：补齐 `scripts/` 打包脚本、完善 `.github/workflows/ci.yml`、执行全量 `cargo test --workspace` 与最终交付报告汇总。
 
 ## 执行日志
 
@@ -22,3 +22,4 @@
 - **M5**：在 `nexa-plugin` 实现磁盘 `plugin.manifest.json` 自动发现、`DockPanelBridge` 面板挂载/卸载、权限审计日志与 `Faulted` 故障隔离（22 项测试通过）。
 - **M6**：在 `nexa-command` 实现 `UndoableAction` 与有界 `UndoStack`；新增 `nexa-storage`（原子化 `DocumentStore` 与幂等 `MigrationRunner`）并接入 `nexa-sdk`（25 项测试通过）。
 - **M7**：补齐五大 PC 软件形态全部 5 个可运行示例（`workbench-demo`、`dashboard-demo`、`ai-workspace-demo`、`hardware-console-demo`、`enterprise-app-demo`），并在 `nexa-cli` 补齐五大形态端到端脚手架生成测试（26 项测试通过）。
+- **M8**：补齐 macOS/Linux/Windows 跨平台打包脚本、三端矩阵 CI、更新 `README.md`，全量 26 项测试 0 告警通过并生成 `nexa-overnight.bundle`，全部里程碑收官。

@@ -1,4 +1,6 @@
 /target
+/dist
+/*.bundle
 **/*.rs.bk
 *.pdb
 .DS_Store
