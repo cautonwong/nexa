@@ -9,6 +9,7 @@ members = [
     "crates/nexa-plugin",
     "crates/nexa-os",
     "crates/nexa-runtime",
+    "crates/nexa-storage",
     "crates/nexa-gpui",
     "crates/nexa-sdk",
     "tools/nexa-cli",
@@ -29,6 +30,7 @@ nexa-theme = { path = "crates/nexa-theme", version = "0.1.0" }
 nexa-plugin = { path = "crates/nexa-plugin", version = "0.1.0" }
 nexa-os = { path = "crates/nexa-os", version = "0.1.0" }
 nexa-runtime = { path = "crates/nexa-runtime", version = "0.1.0" }
+nexa-storage = { path = "crates/nexa-storage", version = "0.1.0" }
 nexa-gpui = { path = "crates/nexa-gpui", version = "0.1.0" }
 nexa-sdk = { path = "crates/nexa-sdk", version = "0.1.0" }
 

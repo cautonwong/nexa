@@ -7,18 +7,20 @@ pub use nexa_os as os;
 pub use nexa_plugin as plugin;
 pub use nexa_runtime as runtime;
 pub use nexa_settings as settings;
+pub use nexa_storage as storage;
 pub use nexa_theme as theme;
 pub use nexa_workspace as workspace;
 
 use std::sync::Arc;
 
-use nexa_command::{CommandRegistry, CommandSpec};
+use nexa_command::{CommandRegistry, CommandSpec, UndoStack};
 use nexa_core::{AppArchetype, KernelContext, PlatformModule};
 use nexa_gpui::HostLaunchConfig;
 use nexa_os::{default_secret_store, SecretStore};
 use nexa_plugin::MultiPluginManager;
 use nexa_runtime::BackgroundRuntime;
 use nexa_settings::{SettingSchema, SettingsStore};
+use nexa_storage::DocumentStore;
 use nexa_theme::{Density, I18nRegistry, ThemeRegistry};
 use nexa_workspace::{PanelRegistry, WorkspaceManager};
 use serde_json::json;
@@ -54,6 +56,7 @@ impl NexaAppBuilder {
         let ctx = KernelContext::new(self.app_id, self.app_name, self.archetype);
 
         let commands = Arc::new(CommandRegistry::new());
+        let undo = Arc::new(UndoStack::new());
         let settings = Arc::new(SettingsStore::new());
         let panels = Arc::new(PanelRegistry::new());
         let workspace = Arc::new(WorkspaceManager::with_default_archetype(self.archetype));
@@ -61,6 +64,7 @@ impl NexaAppBuilder {
         let i18n = Arc::new(I18nRegistry::default());
         let plugins = Arc::new(MultiPluginManager::new());
         let runtime = Arc::new(BackgroundRuntime::new());
+        let storage = Arc::new(DocumentStore::new());
         let secrets = default_secret_store();
 
         if matches!(
@@ -105,7 +109,38 @@ impl NexaAppBuilder {
             },
         );
 
+        let undo_for_cmd = Arc::clone(&undo);
+        commands.register(
+            CommandSpec {
+                id: "nexa.edit.undo".into(),
+                title: "Undo".into(),
+                category: "Edit".into(),
+                default_keystroke: Some("cmd-z".into()),
+                when: None,
+            },
+            move |_| {
+                let undone = undo_for_cmd.undo()?;
+                Ok(json!({ "undone": undone }))
+            },
+        );
+
+        let redo_for_cmd = Arc::clone(&undo);
+        commands.register(
+            CommandSpec {
+                id: "nexa.edit.redo".into(),
+                title: "Redo".into(),
+                category: "Edit".into(),
+                default_keystroke: Some("cmd-shift-z".into()),
+                when: None,
+            },
+            move |_| {
+                let redone = redo_for_cmd.redo()?;
+                Ok(json!({ "redone": redone }))
+            },
+        );
+
         ctx.services.register_arc(Arc::clone(&commands));
+        ctx.services.register_arc(Arc::clone(&undo));
         ctx.services.register_arc(Arc::clone(&settings));
         ctx.services.register_arc(Arc::clone(&panels));
         ctx.services.register_arc(Arc::clone(&workspace));
@@ -113,6 +148,7 @@ impl NexaAppBuilder {
         ctx.services.register_arc(Arc::clone(&i18n));
         ctx.services.register_arc(Arc::clone(&plugins));
         ctx.services.register_arc(Arc::clone(&runtime));
+        ctx.services.register_arc(Arc::clone(&storage));
         ctx.services.register(Arc::clone(&secrets));
 
         for module in &self.modules {
@@ -125,6 +161,7 @@ impl NexaAppBuilder {
         Ok(NexaApp {
             ctx,
             commands,
+            undo,
             settings,
             panels,
             workspace,
@@ -132,6 +169,7 @@ impl NexaAppBuilder {
             i18n,
             plugins,
             runtime,
+            storage,
             secrets,
             modules: self.modules,
         })
@@ -141,6 +179,7 @@ impl NexaAppBuilder {
 pub struct NexaApp {
     pub ctx: KernelContext,
     pub commands: Arc<CommandRegistry>,
+    pub undo: Arc<UndoStack>,
     pub settings: Arc<SettingsStore>,
     pub panels: Arc<PanelRegistry>,
     pub workspace: Arc<WorkspaceManager>,
@@ -148,6 +187,7 @@ pub struct NexaApp {
     pub i18n: Arc<I18nRegistry>,
     pub plugins: Arc<MultiPluginManager>,
     pub runtime: Arc<BackgroundRuntime>,
+    pub storage: Arc<DocumentStore>,
     pub secrets: Arc<dyn SecretStore>,
     modules: Vec<Box<dyn PlatformModule>>,
 }
@@ -188,9 +228,12 @@ mod tests {
             .unwrap();
         assert_eq!(app.themes.density(), Density::Compact);
         assert!(app.commands.resolve_keystroke("cmd-k").is_some());
+        assert!(app.commands.resolve_keystroke("cmd-z").is_some());
         assert_eq!(app.settings.get("appearance.theme"), Some(json!("Nexa Dark")));
         app.secrets.set_secret("nexa", "api", "ok").unwrap();
         assert_eq!(app.secrets.get_secret("nexa", "api").unwrap(), "ok");
+        app.storage.put("kv", "boot", json!(true));
+        assert_eq!(app.storage.get("kv", "boot"), Some(json!(true)));
         let toggled = app
             .commands
             .execute("nexa.workspace.toggle_sidebar", &json!({}))

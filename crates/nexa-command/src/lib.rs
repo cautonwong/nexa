@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -29,7 +29,8 @@ pub struct CommandSpec {
     pub when: Option<String>,
 }
 
-pub type CommandHandler = Arc<dyn Fn(&serde_json::Value) -> anyhow::Result<serde_json::Value> + Send + Sync>;
+pub type CommandHandler =
+    Arc<dyn Fn(&serde_json::Value) -> anyhow::Result<serde_json::Value> + Send + Sync>;
 
 #[derive(Debug, Error)]
 pub enum CommandError {
@@ -104,7 +105,8 @@ impl CommandRegistry {
                 .map(|c| Arc::clone(&c.handler))
                 .ok_or_else(|| CommandError::NotFound(command_id.to_string()))?
         };
-        handler(args).map_err(|e| CommandError::ExecutionFailed(command_id.to_string(), e.to_string()))
+        handler(args)
+            .map_err(|e| CommandError::ExecutionFailed(command_id.to_string(), e.to_string()))
     }
 
     /// Case-insensitive substring/category search for Command Palette (Cmd/Ctrl+K).
@@ -130,10 +132,145 @@ impl CommandRegistry {
     }
 }
 
+/// Reversible transaction contract for application-wide Undo/Redo support.
+pub trait UndoableAction: Send + Sync + 'static {
+    fn label(&self) -> &str;
+    fn apply(&self) -> anyhow::Result<()>;
+    fn revert(&self) -> anyhow::Result<()>;
+}
+
+struct UndoInner {
+    undo_stack: Vec<Arc<dyn UndoableAction>>,
+    redo_stack: Vec<Arc<dyn UndoableAction>>,
+    max_depth: usize,
+}
+
+/// Thread-safe, bounded Undo/Redo transaction stack.
+pub struct UndoStack {
+    inner: Mutex<UndoInner>,
+}
+
+impl Default for UndoStack {
+    fn default() -> Self {
+        Self::with_max_depth(100)
+    }
+}
+
+impl UndoStack {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_max_depth(max_depth: usize) -> Self {
+        Self {
+            inner: Mutex::new(UndoInner {
+                undo_stack: Vec::new(),
+                redo_stack: Vec::new(),
+                max_depth: max_depth.max(1),
+            }),
+        }
+    }
+
+    pub fn execute<A: UndoableAction>(&self, action: A) -> anyhow::Result<()> {
+        let action = Arc::new(action);
+        action.apply()?;
+        let mut guard = self.inner.lock().expect("undo stack lock poisoned");
+        guard.redo_stack.clear();
+        guard.undo_stack.push(action);
+        if guard.undo_stack.len() > guard.max_depth {
+            let overflow = guard.undo_stack.len() - guard.max_depth;
+            guard.undo_stack.drain(0..overflow);
+        }
+        Ok(())
+    }
+
+    pub fn undo(&self) -> anyhow::Result<Option<String>> {
+        let action = {
+            let mut guard = self.inner.lock().expect("undo stack lock poisoned");
+            guard.undo_stack.pop()
+        };
+        let Some(action) = action else {
+            return Ok(None);
+        };
+        action.revert()?;
+        let label = action.label().to_string();
+        self.inner
+            .lock()
+            .expect("undo stack lock poisoned")
+            .redo_stack
+            .push(action);
+        Ok(Some(label))
+    }
+
+    pub fn redo(&self) -> anyhow::Result<Option<String>> {
+        let action = {
+            let mut guard = self.inner.lock().expect("undo stack lock poisoned");
+            guard.redo_stack.pop()
+        };
+        let Some(action) = action else {
+            return Ok(None);
+        };
+        action.apply()?;
+        let label = action.label().to_string();
+        self.inner
+            .lock()
+            .expect("undo stack lock poisoned")
+            .undo_stack
+            .push(action);
+        Ok(Some(label))
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self
+            .inner
+            .lock()
+            .expect("undo stack lock poisoned")
+            .undo_stack
+            .is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self
+            .inner
+            .lock()
+            .expect("undo stack lock poisoned")
+            .redo_stack
+            .is_empty()
+    }
+
+    pub fn clear(&self) {
+        let mut guard = self.inner.lock().expect("undo stack lock poisoned");
+        guard.undo_stack.clear();
+        guard.redo_stack.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct AddDelta {
+        target: Arc<AtomicI64>,
+        delta: i64,
+    }
+
+    impl UndoableAction for AddDelta {
+        fn label(&self) -> &str {
+            "add-delta"
+        }
+
+        fn apply(&self) -> anyhow::Result<()> {
+            self.target.fetch_add(self.delta, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn revert(&self) -> anyhow::Result<()> {
+            self.target.fetch_sub(self.delta, Ordering::SeqCst);
+            Ok(())
+        }
+    }
 
     #[test]
     fn register_search_and_execute_command() {
@@ -175,5 +312,44 @@ mod tests {
             reg.resolve_keystroke("cmd-k").as_deref(),
             Some("custom.quick_jump")
         );
+    }
+
+    #[test]
+    fn undo_redo_stack_executes_reverts_and_truncates_redo_branch() {
+        let value = Arc::new(AtomicI64::new(10));
+        let stack = UndoStack::with_max_depth(10);
+
+        stack
+            .execute(AddDelta {
+                target: Arc::clone(&value),
+                delta: 5,
+            })
+            .unwrap();
+        stack
+            .execute(AddDelta {
+                target: Arc::clone(&value),
+                delta: 3,
+            })
+            .unwrap();
+        assert_eq!(value.load(Ordering::SeqCst), 18);
+
+        assert_eq!(stack.undo().unwrap().as_deref(), Some("add-delta"));
+        assert_eq!(value.load(Ordering::SeqCst), 15);
+        assert!(stack.can_redo());
+
+        // Executing a new action must clear the redo branch.
+        stack
+            .execute(AddDelta {
+                target: Arc::clone(&value),
+                delta: 20,
+            })
+            .unwrap();
+        assert_eq!(value.load(Ordering::SeqCst), 35);
+        assert!(!stack.can_redo());
+
+        assert_eq!(stack.undo().unwrap().as_deref(), Some("add-delta"));
+        assert_eq!(value.load(Ordering::SeqCst), 15);
+        assert_eq!(stack.redo().unwrap().as_deref(), Some("add-delta"));
+        assert_eq!(value.load(Ordering::SeqCst), 35);
     }
 }

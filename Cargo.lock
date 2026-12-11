@@ -4312,6 +4312,7 @@ dependencies = [
  "nexa-plugin",
  "nexa-runtime",
  "nexa-settings",
+ "nexa-storage",
  "nexa-theme",
  "nexa-workspace",
  "serde_json",
@@ -4324,6 +4325,16 @@ dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nexa-storage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
