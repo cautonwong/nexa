@@ -12,7 +12,7 @@ pub use icons::{IconAsset, IconRegistry};
 pub use webview::{WebViewBackendKind, WebViewHost, WebViewPolicy};
 pub mod verify;
 pub use live_data::{LiveActionHandler, LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData, LiveSortField, VirtualWindowSlice};
-pub use verify::{LayoutAudit, LayoutViolation, ParityReport, PixelParityOracle, PngArtifactInfo, RgbaFrame, UiRect, VerifyError, verify_png_artifact};
+pub use verify::{LayoutAudit, LayoutViolation, ParityReport, PixelParityOracle, PngArtifactInfo, RgbaFrame, UiRect, VerifyError, audit_theme_contrast, relative_luminance, verify_png_artifact, wcag_contrast_ratio};
 
 #[cfg(feature = "gpui-host")]
 mod archetypes;

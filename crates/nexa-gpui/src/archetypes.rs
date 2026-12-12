@@ -839,8 +839,14 @@ fn render_live_data_view(
 ) -> impl IntoElement {
     let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
     let row_bg = if is_dark { 0x0d1117 } else { 0xffffff };
+    let row_bg_alt = if is_dark { 0x111722 } else { 0xf8fafc };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
+    let filtered = data.filtered_rows();
+    let total_rows = data.rows.len();
+    let visible_rows = filtered.len();
+    let hint_bg = if is_dark { 0x21262d } else { 0xe2e8f0 };
+    let hint_fg = if is_dark { 0xc9d1d9 } else { 0x334155 };
     let mut all_cards = Vec::new();
     if let Some(sel) = data.selected_row_card() {
         all_cards.push(sel);
@@ -861,7 +867,18 @@ fn render_live_data_view(
                 .justify_between()
                 .items_center()
                 .child(section_title(data.header_subtitle.clone(), muted))
-                .child(badge(data.status_badge.clone(), 0x238636, 0xffffff)),
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(badge(
+                            format!("Showing {visible_rows} / {total_rows}"),
+                            hint_bg,
+                            hint_fg,
+                        ))
+                        .child(badge("⌘K", hint_bg, hint_fg))
+                        .child(badge(data.status_badge.clone(), 0x238636, 0xffffff)),
+                ),
         );
 
     if active_tab_index == 1 && !data.inspector_cards.is_empty() {
@@ -936,14 +953,23 @@ fn render_live_data_view(
         );
     }
 
-    center_col = center_col.children(data.filtered_rows().into_iter().take(14).map(|(idx, row)| {
+    center_col = center_col.children(filtered.into_iter().take(14).enumerate().map(|(display_pos, (idx, row))| {
         let is_selected = data.selected_row == Some(idx);
         let bg = if is_selected {
             if is_dark { 0x17253d } else { 0xdbeafe }
         } else if row.highlight {
             if is_dark { 0x2b2111 } else { 0xfff8c5 }
+        } else if display_pos % 2 == 1 {
+            row_bg_alt
         } else {
             row_bg
+        };
+        let accent = if is_selected {
+            0x3b82f6
+        } else if row.highlight {
+            0xd29922
+        } else {
+            bg
         };
         h_flex()
             .px_3()
@@ -952,11 +978,13 @@ fn render_live_data_view(
             .items_center()
             .rounded_sm()
             .border_1()
-            .border_color(border_col)
+            .border_color(if is_selected { rgb(0x3b82f6).into() } else { border_col })
             .bg(rgb(bg))
             .child(
                 h_flex()
                     .gap_3()
+                    .items_center()
+                    .child(div().w(px(3.0)).h(px(16.0)).rounded_xs().bg(rgb(accent)))
                     .child(div().text_sm().text_color(rgb(0x58a6ff)).child(row.key.clone()))
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(row.label.clone())),
             )
