@@ -1,27 +1,177 @@
 mod engine;
 
-use engine::DataStudioEngine;
-use nexa_sdk::core::AppArchetype;
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+use anyhow::Context;
+use engine::{DataStudioEngine, classify_sql};
+use nexa_sdk::core::{AppArchetype, InspectorCardData};
+use nexa_sdk::gpui_host::{LiveDataRow, LiveShellData};
 use nexa_sdk::NexaAppBuilder;
 
-fn main() -> anyhow::Result<()> {
-    let mut engine = DataStudioEngine::open_in_memory()?;
-    engine.import_csv(
-        "telemetry_samples",
-        "meter_id,voltage_v,current_a\nM-001,220.4,1.520\nM-002,220.6,1.495\n",
-    )?;
-    let schema = engine.introspect_schema()?;
-    eprintln!(
-        "[nexa-data-studio] loaded {} table(s) ({} rows)",
-        schema.len(),
-        schema.first().map(|t| t.row_count).unwrap_or(0)
+fn print_usage() {
+    println!(
+        "nexa-data-studio — Native SQLite & RFC-4180 CSV Explorer with AI SQL Safety Gate\n\n\
+         USAGE:\n\
+         \tnexa-data-studio <file.db|file.csv> [--query \"SELECT ...\"] [--headless] [--json]\n\
+         \tnexa-data-studio --help"
     );
+}
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print_usage();
+        return Ok(());
+    }
+
+    let mut source_path: Option<PathBuf> = None;
+    let mut query: Option<String> = None;
+    let mut headless = false;
+    let mut json_out = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--query" => {
+                query = Some(args.get(i + 1).context("--query requires SQL")?.clone());
+                i += 2;
+            }
+            "--headless" => {
+                headless = true;
+                i += 1;
+            }
+            "--json" => {
+                json_out = true;
+                headless = true;
+                i += 1;
+            }
+            other if !other.starts_with('-') && source_path.is_none() => {
+                source_path = Some(PathBuf::from(other));
+                i += 1;
+            }
+            other => anyhow::bail!("unknown argument `{other}`. Run with --help."),
+        }
+    }
+
+    let (engine, source_label) = match source_path {
+        Some(ref p) if p.extension().and_then(|e| e.to_str()) == Some("csv") => {
+            let mut eng = DataStudioEngine::open_in_memory()?;
+            let csv_text = fs::read_to_string(p)
+                .with_context(|| format!("failed to read CSV {}", p.display()))?;
+            let table = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("imported_csv")
+                .replace('-', "_");
+            eng.import_csv(&table, &csv_text)?;
+            (eng, format!("CSV: {}", p.display()))
+        }
+        Some(ref p) => {
+            let eng = DataStudioEngine::open_file(p)?;
+            (eng, format!("SQLite: {}", p.display()))
+        }
+        None => {
+            let mut eng = DataStudioEngine::open_in_memory()?;
+            eng.import_csv(
+                "telemetry_samples",
+                "meter_id,voltage_v,current_a,status\nM-001,220.4,1.520,SYNCED\nM-002,220.6,1.495,SYNCED\nM-003,219.9,1.610,CALIB_PENDING\n",
+            )?;
+            (eng, "In-Memory SQLite (pass <file.db|file.csv> to open real data)".into())
+        }
+    };
+
+    let schema = engine.introspect_schema()?;
+    let active_sql = match query {
+        Some(q) => q,
+        None => schema
+            .first()
+            .map(|t| format!("SELECT * FROM \"{}\" LIMIT 20", t.name))
+            .unwrap_or_else(|| "SELECT sqlite_version() AS version".into()),
+    };
+
+    let risk = classify_sql(&active_sql);
+    let page = engine.query_read_only(&active_sql)?;
+
+    if headless {
+        if json_out {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "source": source_label,
+                    "sql": active_sql,
+                    "risk_class": risk,
+                    "schema": schema,
+                    "columns": page.columns,
+                    "rows": page.rows,
+                }))?
+            );
+        } else {
+            println!("=== {source_label} ===");
+            println!("SQL: {active_sql}");
+            println!("{}", page.columns.join(" | "));
+            for r in &page.rows {
+                println!("{}", r.join(" | "));
+            }
+        }
+        return Ok(());
+    }
+
+    let live_rows: Vec<LiveDataRow> = page
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(idx, r)| LiveDataRow {
+            key: format!("#{:03}", idx + 1),
+            label: r.first().cloned().unwrap_or_default(),
+            value: r.iter().skip(1).cloned().collect::<Vec<_>>().join(" · "),
+            tag: Some(format!("{} cols", r.len())),
+            highlight: idx == 0,
+        })
+        .collect();
+
+    let inspector_cards: Vec<InspectorCardData> = schema
+        .iter()
+        .map(|t| InspectorCardData {
+            id: format!("tbl-{}", t.name),
+            title: format!("TABLE: {}", t.name),
+            badge: format!("{} ROWS", t.row_count),
+            priority: 100,
+            rows: vec![
+                ("Columns".into(), t.columns.join(", ")),
+                ("SQL Gate".into(), format!("{risk:?}")),
+            ],
+        })
+        .collect();
+
+    let live = LiveShellData {
+        header_subtitle: format!("{source_label} · {} table(s)", schema.len()),
+        status_badge: "AI SQL READ-ONLY GATE".into(),
+        tab_titles: vec![
+            schema
+                .first()
+                .map(|t| format!("Table: {}", t.name))
+                .unwrap_or_else(|| "SQL Query".into()),
+            "Schema Introspector".into(),
+        ],
+        chart_title: None,
+        chart_badge: None,
+        chart_points: vec![],
+        rows: live_rows,
+        inspector_cards,
+        bottom_log_lines: vec![
+            format!("[data-studio] executed safe query: {active_sql}"),
+            format!("[data-studio] returned {} rows", page.rows.len()),
+        ],
+    };
 
     let app = NexaAppBuilder::new(
         "com.nexa.data-studio",
-        "Nexa Data & SQLite Studio v3.0",
+        "Nexa Data & SQLite Studio v3.1",
         AppArchetype::EnterpriseApp,
     )
+    .with_live_data(live)
     .build()?;
     app.run()
 }

@@ -6,7 +6,7 @@
 //! and verifies every generated artifact before declaring Ready.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, bail};
@@ -339,6 +339,7 @@ fn main() -> anyhow::Result<()> {{
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use super::*;
 
     #[test]

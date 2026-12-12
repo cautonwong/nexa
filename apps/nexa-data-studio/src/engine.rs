@@ -53,6 +53,11 @@ impl DataStudioEngine {
         Ok(Self { conn })
     }
 
+    pub fn open_file(path: impl AsRef<std::path::Path>) -> anyhow::Result<Self> {
+        let conn = Connection::open(path)?;
+        Ok(Self { conn })
+    }
+
     pub fn introspect_schema(&self) -> anyhow::Result<Vec<TableSchema>> {
         let mut stmt = self.conn.prepare(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",

@@ -12,6 +12,7 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme, *};
 use gpui_kit::*;
 use nexa_core::AppArchetype;
+use crate::live_data::{LiveChartPoint, LiveShellData};
 
 fn badge(text: impl Into<SharedString>, bg: u32, fg: u32) -> impl IntoElement {
     div()
@@ -34,11 +35,18 @@ fn section_title(text: impl Into<SharedString>, color: Hsla) -> impl IntoElement
 
 pub fn render_archetype_body(
     archetype: AppArchetype,
+    live_data: Option<&LiveShellData>,
     is_dark: bool,
     show_inspector: bool,
     show_bottom: bool,
     cx: &App,
 ) -> AnyElement {
+    if let Some(data) = live_data {
+        if data.is_populated() {
+            return render_live_data_view(data, is_dark, show_inspector, show_bottom, cx)
+                .into_any_element();
+        }
+    }
     match archetype {
         AppArchetype::Workbench => {
             render_workbench(is_dark, show_inspector, show_bottom, cx).into_any_element()
@@ -810,4 +818,176 @@ fn render_enterprise_app(
         root = root.child(bottom);
     }
     root
+}
+
+
+fn render_live_data_view(
+    data: &LiveShellData,
+    is_dark: bool,
+    show_inspector: bool,
+    show_bottom: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
+    let row_bg = if is_dark { 0x0d1117 } else { 0xffffff };
+    let border_col = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
+
+    let mut center_col = v_flex()
+        .flex_1()
+        .p_3()
+        .gap_2()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(section_title(data.header_subtitle.clone(), muted))
+                .child(badge(data.status_badge.clone(), 0x238636, 0xffffff)),
+        );
+
+    if !data.chart_points.is_empty() {
+        let pts: Vec<LiveChartPoint> = data.chart_points.clone();
+        let chart_title = data
+            .chart_title
+            .clone()
+            .unwrap_or_else(|| "LIVE GPU TELEMETRY".into());
+        let chart_badge = data
+            .chart_badge
+            .clone()
+            .unwrap_or_else(|| "120 FPS GPU".into());
+        let chart = LineChart::new(pts)
+            .x(|p: &LiveChartPoint| SharedString::from(p.label.clone()))
+            .y(|p: &LiveChartPoint| p.value)
+            .stroke(rgb(0x3b82f6))
+            .dot()
+            .tick_margin(1);
+
+        center_col = center_col.child(
+            v_flex()
+                .h(px(145.0))
+                .p_2()
+                .gap_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .bg(rgb(row_bg))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(section_title(chart_title, muted))
+                        .child(badge(chart_badge, 0x1f6feb, 0xffffff)),
+                )
+                .child(div().flex_1().w_full().child(chart)),
+        );
+    }
+
+    center_col = center_col.children(data.rows.iter().take(14).map(|row| {
+        let bg = if row.highlight {
+            if is_dark { 0x2b2111 } else { 0xfff8c5 }
+        } else {
+            row_bg
+        };
+        h_flex()
+            .px_3()
+            .py(px(6.0))
+            .justify_between()
+            .items_center()
+            .rounded_sm()
+            .border_1()
+            .border_color(border_col)
+            .bg(rgb(bg))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(div().text_sm().text_color(rgb(0x58a6ff)).child(row.key.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(row.label.clone())),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_sm().child(row.value.clone()))
+                    .when_some(row.tag.clone(), |this, t| {
+                        this.child(badge(t, if row.highlight { 0x9e6a03 } else { 0x21262d }, 0xffffff))
+                    }),
+            )
+    }));
+
+    let main_pane: AnyElement = if show_bottom && !data.bottom_log_lines.is_empty() {
+        let log_drawer = v_flex()
+            .size_full()
+            .p_2()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_color(border_col)
+            .bg(rgb(row_bg))
+            .child(section_title("LIVE OUTPUT / AUDIT LOG", muted))
+            .children(data.bottom_log_lines.iter().take(6).map(|line| {
+                div().text_xs().text_color(muted).child(line.clone())
+            }));
+        v_resizable("live-vert-split")
+            .child(resizable_panel().child(center_col))
+            .child(
+                resizable_panel()
+                    .size(px(130.0))
+                    .size_range(px(80.0)..px(260.0))
+                    .child(log_drawer),
+            )
+            .into_any_element()
+    } else {
+        center_col.into_any_element()
+    };
+
+    if show_inspector && !data.inspector_cards.is_empty() {
+        let inspector = v_flex()
+            .size_full()
+            .p_3()
+            .gap_3()
+            .rounded_md()
+            .border_1()
+            .border_color(border_col)
+            .bg(rgb(surface))
+            .overflow_hidden()
+            .children(data.inspector_cards.iter().map(|card| {
+                v_flex()
+                    .p_2()
+                    .gap_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(border_col)
+                    .bg(rgb(row_bg))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(section_title(card.title.clone(), muted))
+                            .child(badge(card.badge.clone(), 0x1f6feb, 0xffffff)),
+                    )
+                    .children(card.rows.iter().map(|(k, v)| {
+                        h_flex()
+                            .justify_between()
+                            .text_xs()
+                            .child(div().text_color(muted).child(k.clone()))
+                            .child(div().font_weight(FontWeight::MEDIUM).child(v.clone()))
+                    }))
+            }));
+
+        h_resizable("live-main-split")
+            .child(resizable_panel().child(main_pane))
+            .child(
+                resizable_panel()
+                    .size(px(290.0))
+                    .size_range(px(220.0)..px(420.0))
+                    .child(inspector),
+            )
+            .into_any_element()
+    } else {
+        div().flex_1().size_full().flex().child(main_pane).into_any_element()
+    }
 }

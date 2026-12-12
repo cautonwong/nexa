@@ -106,6 +106,22 @@ impl AuditChain {
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+
+    pub fn entries(&self) -> &[AuditEntry] {
+        &self.entries
+    }
+
+    pub fn save_json(&self, path: impl AsRef<std::path::Path>) -> anyhow::Result<()> {
+        let json = serde_json::to_string_pretty(&self.entries)?;
+        std::fs::write(path, json)?;
+        Ok(())
+    }
+
+    pub fn load_json(path: impl AsRef<std::path::Path>) -> anyhow::Result<Self> {
+        let raw = std::fs::read_to_string(path)?;
+        let entries: Vec<AuditEntry> = serde_json::from_str(&raw)?;
+        Ok(Self { entries })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

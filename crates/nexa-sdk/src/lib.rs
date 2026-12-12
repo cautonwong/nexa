@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use nexa_command::{CommandRegistry, CommandSpec, UndoStack};
 use nexa_core::{AppArchetype, KernelContext, PlatformModule};
-use nexa_gpui::HostLaunchConfig;
+use nexa_gpui::{HostLaunchConfig, LiveShellData};
 use nexa_mcp::McpHost;
 use nexa_os::{default_secret_store, SecretStore};
 use nexa_plugin::MultiPluginManager;
@@ -33,6 +33,7 @@ pub struct NexaAppBuilder {
     app_name: String,
     archetype: AppArchetype,
     modules: Vec<Box<dyn PlatformModule>>,
+    live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
 }
 
 impl NexaAppBuilder {
@@ -46,7 +47,13 @@ impl NexaAppBuilder {
             app_name: app_name.into(),
             archetype,
             modules: Vec::new(),
+            live_data: None,
         }
+    }
+
+    pub fn with_live_data(mut self, data: LiveShellData) -> Self {
+        self.live_data = Some(Arc::new(std::sync::RwLock::new(data)));
+        self
     }
 
     pub fn with_module<M: PlatformModule>(mut self, module: M) -> Self {
@@ -177,6 +184,7 @@ impl NexaAppBuilder {
             mcp,
             secrets,
             modules: self.modules,
+            live_data: self.live_data,
         })
     }
 }
@@ -196,17 +204,19 @@ pub struct NexaApp {
     pub mcp: Arc<McpHost>,
     pub secrets: Arc<dyn SecretStore>,
     modules: Vec<Box<dyn PlatformModule>>,
+    pub live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
 }
 
 impl NexaApp {
     pub fn run(self) -> anyhow::Result<()> {
-        let launch_cfg = HostLaunchConfig::new(
+        let mut launch_cfg = HostLaunchConfig::new(
             &self.ctx.app_name,
             self.ctx.archetype,
             Arc::clone(&self.workspace),
             Arc::clone(&self.commands),
             Arc::clone(&self.themes),
         );
+        launch_cfg.live_data = self.live_data;
         nexa_gpui::launch_desktop_host(launch_cfg)?;
         for module in self.modules.iter().rev() {
             module.on_shutdown(&self.ctx)?;

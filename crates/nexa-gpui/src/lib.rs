@@ -5,7 +5,9 @@
 //! from pre-1.0 GPUI breaking changes and allowing feature-based switching
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
+pub mod live_data;
 pub mod verify;
+pub use live_data::{LiveChartPoint, LiveDataRow, LiveShellData};
 pub use verify::{LayoutAudit, LayoutViolation, ParityReport, PixelParityOracle, PngArtifactInfo, RgbaFrame, UiRect, VerifyError, verify_png_artifact};
 
 #[cfg(feature = "gpui-host")]
@@ -156,6 +158,7 @@ pub struct ShellViewModel {
     pub pending_mcp_approval: Option<PendingMcpApproval>,
     pub last_approval_decision: Option<bool>,
     pub toast_message: Option<String>,
+    pub live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
 }
 
 impl ShellViewModel {
@@ -240,6 +243,7 @@ impl ShellViewModel {
             pending_mcp_approval: None,
             last_approval_decision: None,
             toast_message: None,
+            live_data: None,
         }
     }
 
@@ -345,6 +349,7 @@ pub struct HostLaunchConfig {
     pub themes: Arc<ThemeRegistry>,
     pub width_px: f32,
     pub height_px: f32,
+    pub live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
 }
 
 impl HostLaunchConfig {
@@ -365,6 +370,7 @@ impl HostLaunchConfig {
             themes,
             width_px: 1280.0,
             height_px: 800.0,
+            live_data: None,
         }
     }
 }
@@ -510,8 +516,14 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     Tab::new().label(label)
                 }));
 
+            let live_snapshot = self
+                .vm
+                .live_data
+                .as_ref()
+                .and_then(|ld| ld.read().ok().map(|g| g.clone()));
             let body = archetypes::render_archetype_body(
                 self.vm.archetype,
+                live_snapshot.as_ref(),
                 self.vm.is_dark,
                 self.vm.show_inspector,
                 self.vm.show_bottom_drawer,
