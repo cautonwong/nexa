@@ -1,0 +1,96 @@
+use serde::{Deserialize, Serialize};
+
+/// Preferred WebView backend strategy (OS-native `wry` by default; optional out-of-process CEF plugin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WebViewBackendKind {
+    /// OS-native WebView2 (Windows) / WKWebView (macOS) / WebKitGTK (Linux) via `wry` (~0 MB bundle overhead).
+    NativeSystemWebView,
+    /// Out-of-process Chromium/CEF plugin for air-gapped legacy environments (never linked into core microkernel).
+    OutOfProcessCefPlugin,
+}
+
+/// Security policy governing embedded WebView panels (requires `Capability::WebViewEmbed`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebViewPolicy {
+    pub backend: WebViewBackendKind,
+    pub capability_granted: bool,
+    pub allow_loopback_http: bool,
+    pub allowed_hosts: Vec<String>,
+}
+
+impl Default for WebViewPolicy {
+    fn default() -> Self {
+        Self {
+            backend: WebViewBackendKind::NativeSystemWebView,
+            capability_granted: false,
+            allow_loopback_http: true,
+            allowed_hosts: Vec::new(),
+        }
+    }
+}
+
+impl WebViewPolicy {
+    /// Validates whether `url` may be loaded inside a Nexa WebView panel.
+    /// Blocks `file://`, `javascript:`, `data:`, and unauthorized hosts.
+    pub fn validate_url(&self, url: &str) -> Result<(), String> {
+        if !self.capability_granted {
+            return Err("Capability::WebViewEmbed is not granted for this panel".into());
+        }
+        let trimmed = url.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("javascript:") || lower.starts_with("data:") || lower.starts_with("file:") {
+            return Err(format!("forbidden WebView scheme in `{trimmed}`"));
+        }
+        let (is_https, rest) = if let Some(r) = lower.strip_prefix("https://") {
+            (true, r)
+        } else if let Some(r) = lower.strip_prefix("http://") {
+            (false, r)
+        } else {
+            return Err(format!("unsupported URL scheme in `{trimmed}`"));
+        };
+        let host_port = rest.split('/').next().unwrap_or("");
+        let host = host_port.split(':').next().unwrap_or("");
+        if host.is_empty() {
+            return Err("URL missing host".into());
+        }
+        let is_loopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]";
+        if !is_https && !(self.allow_loopback_http && is_loopback) {
+            return Err(format!("plaintext HTTP forbidden for non-loopback host `{host}`"));
+        }
+        if !self.allowed_hosts.is_empty()
+            && !is_loopback
+            && !self.allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
+        {
+            return Err(format!("host `{host}` is not in WebViewPolicy.allowed_hosts"));
+        }
+        Ok(())
+    }
+}
+
+/// Trait seam implemented by optional `wry` or out-of-process CEF backends without bloating `nexa-gpui`.
+pub trait WebViewHost: Send + Sync {
+    fn backend_kind(&self) -> WebViewBackendKind;
+    fn navigate(&self, panel_id: &str, url: &str, policy: &WebViewPolicy) -> Result<(), String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_webview_capability_scheme_safety_and_host_allowlist() {
+        let mut policy = WebViewPolicy::default();
+        // Denied by default without Capability::WebViewEmbed
+        assert!(policy.validate_url("https://docs.nexa.dev").is_err());
+
+        policy.capability_granted = true;
+        policy.allowed_hosts = vec!["docs.nexa.dev".into()];
+
+        assert!(policy.validate_url("https://docs.nexa.dev/guide").is_ok());
+        assert!(policy.validate_url("http://127.0.0.1:8787/health").is_ok());
+        assert!(policy.validate_url("https://evil.example.com").is_err());
+        assert!(policy.validate_url("http://docs.nexa.dev").is_err());
+        assert!(policy.validate_url("javascript:alert(1)").is_err());
+        assert!(policy.validate_url("file:///etc/passwd").is_err());
+    }
+}

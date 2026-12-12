@@ -271,6 +271,46 @@ pub fn verify_png_artifact(
     })
 }
 
+
+fn srgb_channel_luminance(channel: u8) -> f64 {
+    let s = (channel as f64) / 255.0;
+    if s <= 0.03928 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Computes WCAG 2.1 relative luminance in `[0.0, 1.0]` for a `0xRRGGBB` color.
+pub fn relative_luminance(rgb_hex: u32) -> f64 {
+    let r = ((rgb_hex >> 16) & 0xFF) as u8;
+    let g = ((rgb_hex >> 8) & 0xFF) as u8;
+    let b = (rgb_hex & 0xFF) as u8;
+    0.2126 * srgb_channel_luminance(r)
+        + 0.7152 * srgb_channel_luminance(g)
+        + 0.0722 * srgb_channel_luminance(b)
+}
+
+/// Computes the exact WCAG 2.1 contrast ratio in `[1.0, 21.0]` between two `0xRRGGBB` colors.
+pub fn wcag_contrast_ratio(fg_hex: u32, bg_hex: u32) -> f64 {
+    let l1 = relative_luminance(fg_hex);
+    let l2 = relative_luminance(bg_hex);
+    let (lighter, darker) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+/// Audits whether `(fg_hex, bg_hex)` meets a minimum WCAG contrast threshold (e.g. `4.5` for AA normal text).
+pub fn audit_theme_contrast(fg_hex: u32, bg_hex: u32, min_ratio: f64) -> Result<f64, String> {
+    let ratio = wcag_contrast_ratio(fg_hex, bg_hex);
+    if ratio >= min_ratio {
+        Ok(ratio)
+    } else {
+        Err(format!(
+            "WCAG contrast failure: fg=#{fg_hex:06X} on bg=#{bg_hex:06X} has ratio {ratio:.2}:1 (required >= {min_ratio:.2}:1)"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +359,21 @@ mod tests {
             assert!(info.height >= 800);
             assert!(info.file_bytes > 10_000);
         }
+    }
+
+    #[test]
+    fn wcag_contrast_audit_verifies_dark_light_and_rejects_low_contrast() {
+        let dark_ratio = audit_theme_contrast(0xE2E8F0, 0x0F172A, 4.5).unwrap();
+        assert!(dark_ratio > 13.0, "expected >13:1 for dark theme, got {dark_ratio:.2}");
+
+        let light_ratio = audit_theme_contrast(0x0F172A, 0xFFFFFF, 4.5).unwrap();
+        assert!(light_ratio > 17.0, "expected >17:1 for light theme, got {light_ratio:.2}");
+
+        let bw_ratio = wcag_contrast_ratio(0xFFFFFF, 0x000000);
+        assert!((bw_ratio - 21.0).abs() < 1e-6);
+
+        let low = audit_theme_contrast(0x94A3B8, 0xCBD5E1, 4.5);
+        assert!(low.is_err());
+        assert!(low.unwrap_err().contains("WCAG contrast failure"));
     }
 }
