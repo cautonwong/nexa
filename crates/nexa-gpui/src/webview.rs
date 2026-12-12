@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 /// Preferred WebView backend strategy (OS-native `wry` by default; optional out-of-process CEF plugin).
@@ -73,6 +74,46 @@ pub trait WebViewHost: Send + Sync {
     fn navigate(&self, panel_id: &str, url: &str, policy: &WebViewPolicy) -> Result<(), String>;
 }
 
+
+/// Coordinates visibility of OS-native WebView surfaces when GPUI overlays
+/// (Command Palette, MCP Approval Dialog, Context Menus) are open.
+///
+/// Native OS WebViews live in a separate OS compositor layer above GPU-rendered
+/// GPUI quads; keeping them visible while a modal is open causes z-order occlusion.
+/// `WebViewOverlayCoordinator` reference-counts active overlays so embedded WebViews
+/// are deterministically hidden on the first overlay and restored only when all close.
+#[derive(Debug, Default, Clone)]
+pub struct WebViewOverlayCoordinator {
+    active_overlays: BTreeSet<String>,
+}
+
+impl WebViewOverlayCoordinator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers an open GPUI overlay. Returns `true` if the WebView should transition to hidden.
+    pub fn begin_overlay(&mut self, overlay_id: impl Into<String>) -> bool {
+        let was_visible = self.active_overlays.is_empty();
+        self.active_overlays.insert(overlay_id.into());
+        was_visible && !self.active_overlays.is_empty()
+    }
+
+    /// Unregisters a closed GPUI overlay. Returns `true` if the WebView can now be restored.
+    pub fn end_overlay(&mut self, overlay_id: &str) -> bool {
+        let removed = self.active_overlays.remove(overlay_id);
+        removed && self.active_overlays.is_empty()
+    }
+
+    pub fn should_hide_webview(&self) -> bool {
+        !self.active_overlays.is_empty()
+    }
+
+    pub fn active_overlay_count(&self) -> usize {
+        self.active_overlays.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +133,27 @@ mod tests {
         assert!(policy.validate_url("http://docs.nexa.dev").is_err());
         assert!(policy.validate_url("javascript:alert(1)").is_err());
         assert!(policy.validate_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn overlay_coordinator_hides_webview_for_nested_modals_and_restores_cleanly() {
+        let mut coord = WebViewOverlayCoordinator::new();
+        assert!(!coord.should_hide_webview());
+
+        // First overlay (Command Palette) triggers hide
+        assert!(coord.begin_overlay("command-palette"));
+        assert!(coord.should_hide_webview());
+
+        // Second concurrent overlay (MCP Approval Modal) keeps hidden without redundant hide event
+        assert!(!coord.begin_overlay("mcp-approval-modal"));
+        assert_eq!(coord.active_overlay_count(), 2);
+
+        // Closing first overlay must NOT restore WebView while second is still open
+        assert!(!coord.end_overlay("command-palette"));
+        assert!(coord.should_hide_webview());
+
+        // Closing final overlay restores WebView
+        assert!(coord.end_overlay("mcp-approval-modal"));
+        assert!(!coord.should_hide_webview());
     }
 }
