@@ -46,6 +46,7 @@ fn main() -> anyhow::Result<()> {
     let mut db_path = env::temp_dir().join("nexa-meter-studio-v3.db");
     let mut headless = false;
     let mut json_out = false;
+    let mut ndjson_out = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -73,6 +74,11 @@ fn main() -> anyhow::Result<()> {
                 i += 2;
             }
             "--headless" => {
+                headless = true;
+                i += 1;
+            }
+            "--ndjson" => {
+                ndjson_out = true;
                 headless = true;
                 i += 1;
             }
@@ -165,6 +171,29 @@ fn main() -> anyhow::Result<()> {
     )?;
 
     if headless {
+        if ndjson_out {
+        for (seq, frame) in decoded_frames.iter().enumerate() {
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "event": "frame_decoded",
+                    "seq": seq + 1,
+                    "protocol": frame.protocol_id,
+                    "summary": frame.summary,
+                    "metrics": frame.metrics,
+                }))?
+            );
+        }
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "event": "session_complete",
+                "decoded_count": decoded_frames.len(),
+                "exit_code": 0,
+            }))?
+        );
+        return Ok(());
+    }
         if json_out {
             println!("{}", serde_json::to_string_pretty(&decoded_frames)?);
         } else {
