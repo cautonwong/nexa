@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "ai-workspace-demo"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-sdk",
@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "dashboard-demo"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-sdk",
@@ -1465,7 +1465,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "enterprise-app-demo"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-sdk",
@@ -3088,7 +3088,7 @@ dependencies = [
 
 [[package]]
 name = "hardware-console-demo"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-sdk",
@@ -4301,7 +4301,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexa-agent-mission-control"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-sdk",
@@ -4312,7 +4312,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-binary-inspector"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-sdk",
@@ -4323,7 +4323,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-cli"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-core",
@@ -4336,7 +4336,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-command"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -4346,7 +4346,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-core"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -4356,7 +4356,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-data-studio"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-sdk",
@@ -4367,7 +4367,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-gpui"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -4382,7 +4382,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-mcp"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4391,7 +4391,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-meter-studio"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-sdk",
@@ -4401,7 +4401,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-os"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "open",
@@ -4413,7 +4413,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-plugin"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-core",
@@ -4426,7 +4426,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-runtime"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -4434,7 +4434,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-sdk"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-command",
@@ -4453,7 +4453,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-settings"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -4462,7 +4462,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-storage"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -4473,14 +4473,14 @@ dependencies = [
 
 [[package]]
 name = "nexa-theme"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "nexa-workspace"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-core",
@@ -8503,7 +8503,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workbench-demo"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "nexa-sdk",
