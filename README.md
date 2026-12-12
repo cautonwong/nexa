@@ -110,3 +110,10 @@ cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
 - **上下文快捷键与解绑墓碑引擎**（`nexa-command`）：`ContextKeymap` 按焦点层级（`Editor > Workspace > Global`）与图层优先级（`User > Plugin > Default`）确定性解析，支持 `Unbind` 墓碑与同层冲突检测。
 - **十万行级虚拟视口切片**（`nexa-gpui`）：`LiveShellData::virtual_window` 无过滤时 O(1) 切片可见窗口 + overscan，避免全表 UI 节点分配；支持数值优先排序与命令面板动作模糊路由。
 - **三面可观测性**（CLI NDJSON + MCP 清单 + 原生 GPUI）：`nexa-meter-studio --ndjson` 输出机器可读事件流，`nexa-cli mcp-manifest` 导出全套旗舰应用 MCP `2026-07-28` 工具清单；`nexa-runtime` 提供无锁 `RuntimeMetrics` 延迟分位（`p50`/`p95`/`p99`）快照。
+
+## v6.0 生产级桌面与安全运维闭环
+
+- **多显示器窗口越界自愈**（`nexa-workspace`）：`clamp_window_to_displays` 防止外接显示器拔出后窗口落到屏幕外（Ghost Window），支持原子持久化恢复。
+- **配置 Schema 强校验与版本化幂等迁移**（`nexa-settings`）：`SettingsSchemaValidator` + `SettingsMigrator` 保障大版本升级时配置平滑迁移、越界值即时拦截。
+- **插件供应链安全**（`nexa-plugin`）：RFC 2104 HMAC-SHA256 多密钥发布者签名（通过 RFC 4231 官方向量）、吊销清单与升级提权检测。
+- **三端二进制 + 工业电表 + SQLite 运维闭环**：`nexa-binary-inspector` 覆盖 Linux ELF64 / Windows PE32+ / macOS Mach-O 64；`nexa-meter-studio` 内置 DL/T645-2007 标准 DI 字典与 BCD 工程量解码；`nexa-data-studio` 集成 `--wal-stats`/`--wal-checkpoint`/`--vacuum`/`--export-ndjson`；`nexa-agent-mission-control` 接入 `POST /mcp/gateway` 网关头鉴权与实时 `RuntimeMetrics` 延迟分位遥测。

@@ -281,6 +281,22 @@ impl DataStudioEngine {
     }
 }
 
+
+/// Exports a `QueryPage` as newline-delimited JSON (NDJSON), one JSON object per row.
+pub fn export_ndjson(page: &QueryPage) -> String {
+    let mut lines = Vec::with_capacity(page.rows.len());
+    for row in &page.rows {
+        let mut obj = serde_json::Map::with_capacity(page.columns.len());
+        for (col, val) in page.columns.iter().zip(row.iter()) {
+            obj.insert(col.clone(), serde_json::Value::String(val.clone()));
+        }
+        if let Ok(line) = serde_json::to_string(&serde_json::Value::Object(obj)) {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +344,9 @@ mod tests {
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].row_count, 2);
         assert_eq!(stats[0].column_count, 3);
+        let nd = export_ndjson(&page);
+        assert_eq!(nd.lines().count(), 2);
+        assert!(nd.contains("Substation, North"));
 
     }
 }

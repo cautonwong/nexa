@@ -1,3 +1,6 @@
+pub mod schema;
+pub use schema::{SchemaValidationIssue, SettingConstraint, SettingsMigrator, SettingsSchemaValidator};
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;

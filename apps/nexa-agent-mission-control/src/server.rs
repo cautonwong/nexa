@@ -1,9 +1,11 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use anyhow::Context;
-use nexa_sdk::mcp::ElicitationRequest;
+use nexa_sdk::mcp::{ElicitationRequest, McpRoutingHeaders, ScopeGuard};
+use nexa_sdk::runtime::RuntimeMetrics;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -32,6 +34,12 @@ struct ResolveTaskPayload {
 struct ElicitationCheckPayload {
     caller_id: String,
     request: ElicitationRequest,
+}
+
+
+fn server_metrics() -> &'static RuntimeMetrics {
+    static METRICS: OnceLock<RuntimeMetrics> = OnceLock::new();
+    METRICS.get_or_init(|| RuntimeMetrics::new(256))
 }
 
 /// Starts a blocking HTTP/1.1 JSON control-plane server for MCP 2026-07-28 task approvals and SHA-256 audit queries.
@@ -69,7 +77,10 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
     let method = parts[0];
     let path = parts[1].split('?').next().unwrap_or(parts[1]);
 
+    let started = Instant::now();
+    server_metrics().op_started();
     let mut content_length: usize = 0;
+    let mut headers: Vec<(String, String)> = Vec::new();
     loop {
         let mut header_line = String::new();
         let n = reader.read_line(&mut header_line)?;
@@ -77,9 +88,12 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
             break;
         }
         if let Some((k, v)) = header_line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
+            let kt = k.trim().to_string();
+            let vt = v.trim().to_string();
+            if kt.eq_ignore_ascii_case("content-length") {
+                content_length = vt.parse().unwrap_or(0);
             }
+            headers.push((kt, vt));
         }
     }
 
@@ -97,13 +111,15 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
         reader.read_exact(&mut body)?;
     }
 
-    let (status, reason, payload) = dispatch_route(method, path, &body, state);
+    let (status, reason, payload) = dispatch_route(method, path, &headers, &body, state);
+    server_metrics().op_finished(started.elapsed().as_micros() as u64, status < 400);
     write_json_response(&mut stream, status, reason, &payload)
 }
 
 fn dispatch_route(
     method: &str,
     path: &str,
+    headers: &[(String, String)],
     body: &[u8],
     state: &Arc<Mutex<MissionControl>>,
 ) -> (u16, &'static str, Value) {
@@ -119,8 +135,43 @@ fn dispatch_route(
                     "pending_tasks": mc.pending.len(),
                     "audit_entries": mc.audit.len(),
                     "sha256_chain_intact": mc.audit.verify_integrity(),
+                    "metrics": server_metrics().snapshot(),
                 }),
             )
+        }
+        ("POST", "/mcp/gateway") => {
+            let hdr_refs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let routing = match McpRoutingHeaders::from_headers(hdr_refs) {
+                Ok(r) => r,
+                Err(e) => return (400, "Bad Request", json!({ "authorized": false, "error": e.to_string() })),
+            };
+            let granted: Vec<String> = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("x-nexa-scopes"))
+                .map(|(_, v)| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+                .unwrap_or_default();
+            let guard = ScopeGuard::new(granted);
+            match routing.authorize_gateway(&guard) {
+                Ok(()) => (
+                    200,
+                    "OK",
+                    json!({
+                        "authorized": true,
+                        "method": routing.method,
+                        "name": routing.name,
+                        "required_scope": routing.required_scope(),
+                    }),
+                ),
+                Err(e) => (
+                    403,
+                    "Forbidden",
+                    json!({
+                        "authorized": false,
+                        "required_scope": routing.required_scope(),
+                        "error": e.to_string(),
+                    }),
+                ),
+            }
         }
         ("GET", "/audit") => {
             let mc = state.lock().unwrap();
@@ -234,7 +285,7 @@ mod tests {
 
         let handle = thread::spawn(move || {
             // Serve 6 sequential requests in this integration test
-            for _ in 0..6 {
+            for _ in 0..8 {
                 let (stream, _) = listener.accept().unwrap();
                 handle_connection(stream, &st).unwrap();
             }
@@ -333,6 +384,22 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(body["sha256_chain_intact"], true);
         assert!(body["count"].as_u64().unwrap() >= 3);
+
+        // 7. POST /mcp/gateway (authorized via Mcp-Method/Mcp-Name + X-Nexa-Scopes)
+        let (code, body) = send_http(
+            addr,
+            "POST /mcp/gateway HTTP/1.1\r\nHost: localhost\r\nMcp-Method: tools/call\r\nMcp-Name: meter_read\r\nX-Nexa-Scopes: tool:meter_read\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert_eq!(code, 200);
+        assert_eq!(body["authorized"], true);
+
+        // 8. POST /mcp/gateway (unauthorized tool rejected at header layer -> 403)
+        let (code, body) = send_http(
+            addr,
+            "POST /mcp/gateway HTTP/1.1\r\nHost: localhost\r\nMcp-Method: tools/call\r\nMcp-Name: meter_write\r\nX-Nexa-Scopes: tool:meter_read\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert_eq!(code, 403);
+        assert_eq!(body["authorized"], false);
 
         handle.join().unwrap();
     }
