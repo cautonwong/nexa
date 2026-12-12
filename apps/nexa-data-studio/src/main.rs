@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use engine::{DataStudioEngine, classify_sql, export_csv_rfc4180};
+use engine::{DataStudioEngine, classify_sql, export_csv_rfc4180, export_ndjson};
 use nexa_sdk::core::{AppArchetype, InspectorCardData};
 use nexa_sdk::gpui_host::{LiveActionSpec, LiveDataRow, LiveShellData};
 use std::sync::{Arc, Mutex};
@@ -34,6 +34,10 @@ fn main() -> anyhow::Result<()> {
     let mut dump_ddl = false;
     let mut dump_stats = false;
     let mut backup_dest: Option<PathBuf> = None;
+    let mut wal_stats = false;
+    let mut wal_ckpt = false;
+    let mut run_vacuum = false;
+    let mut out_ndjson = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -41,6 +45,26 @@ fn main() -> anyhow::Result<()> {
             "--query" => {
                 query = Some(args.get(i + 1).context("--query requires SQL")?.clone());
                 i += 2;
+            }
+            "--wal-stats" => {
+                wal_stats = true;
+                headless = true;
+                i += 1;
+            }
+            "--wal-checkpoint" => {
+                wal_ckpt = true;
+                headless = true;
+                i += 1;
+            }
+            "--vacuum" => {
+                run_vacuum = true;
+                headless = true;
+                i += 1;
+            }
+            "--export-ndjson" => {
+                out_ndjson = true;
+                headless = true;
+                i += 1;
             }
             "--ddl" => {
                 dump_ddl = true;
@@ -101,7 +125,23 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    if let Some(ref dest) = backup_dest {
+    if wal_stats {
+        let src = source_path.as_ref().context("--wal-stats requires a SQLite .db source path")?;
+        println!("{}", serde_json::to_string_pretty(&nexa_sdk::storage::inspect_sqlite_page_stats(src)?)?);
+        return Ok(());
+    }
+    if wal_ckpt {
+        let src = source_path.as_ref().context("--wal-checkpoint requires a SQLite .db source path")?;
+        let res = nexa_sdk::storage::checkpoint_sqlite_wal(src, nexa_sdk::storage::WalCheckpointMode::Truncate)?;
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
+    if run_vacuum {
+        let src = source_path.as_ref().context("--vacuum requires a SQLite .db source path")?;
+        println!("{}", serde_json::to_string_pretty(&nexa_sdk::storage::vacuum_sqlite_compact(src)?)?);
+        return Ok(());
+    }
+        if let Some(ref dest) = backup_dest {
         let src = source_path.as_ref().context("--backup requires a SQLite .db source path")?;
         let manifest = nexa_sdk::storage::backup_sqlite_snapshot(src, dest)?;
         println!("{}", serde_json::to_string_pretty(&manifest)?);
@@ -126,6 +166,10 @@ fn main() -> anyhow::Result<()> {
 
     let risk = classify_sql(&active_sql);
     let page = engine.query_read_only(&active_sql)?;
+    if out_ndjson {
+        println!("{}", export_ndjson(&page));
+        return Ok(());
+    }
     let _plan = engine.explain_query_plan(&active_sql).unwrap_or_default();
     let _csv_preview = export_csv_rfc4180(&page);
     let _first_page = schema.first().and_then(|t| engine.query_table_page(&t.name, 10, 0).ok());
