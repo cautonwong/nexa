@@ -81,6 +81,35 @@ impl LiveShellData {
     }
 
     /// Returns a structured Inspector card summarizing the currently selected row.
+
+    /// Sorts `self.rows` by key, label, or natural numeric-first value ordering (e.g. `220.4 V` < `1280.0 V`).
+    pub fn sort_rows_by(&mut self, field: LiveSortField, ascending: bool) {
+        self.rows.sort_by(|a, b| {
+            let ord = match field {
+                LiveSortField::Key => a.key.cmp(&b.key),
+                LiveSortField::Label => a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()),
+                LiveSortField::ValueNumericOrText => {
+                    match (leading_number(&a.value), leading_number(&b.value)) {
+                        (Some(na), Some(nb)) => na.total_cmp(&nb),
+                        _ => a.value.cmp(&b.value),
+                    }
+                }
+            };
+            if ascending { ord } else { ord.reverse() }
+        });
+    }
+
+    /// Case-insensitive fuzzy lookup of a toolbar action by ID or label for command-palette routing.
+    pub fn find_action_by_query(&self, query: &str) -> Option<&LiveActionSpec> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        self.actions.iter().find(|a| {
+            a.id.to_ascii_lowercase().contains(&q) || a.label.to_ascii_lowercase().contains(&q)
+        })
+    }
+
     pub fn selected_row_card(&self) -> Option<InspectorCardData> {
         let idx = self.selected_row?;
         let row = self.rows.get(idx)?;
@@ -96,6 +125,20 @@ impl LiveShellData {
             ],
         })
     }
+}
+
+
+/// Column selector for sorting live data rows in GPUI tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveSortField {
+    Key,
+    Label,
+    ValueNumericOrText,
+}
+
+fn leading_number(s: &str) -> Option<f64> {
+    let token = s.split_whitespace().next()?;
+    token.parse::<f64>().ok()
 }
 
 #[cfg(test)]
@@ -134,5 +177,33 @@ mod tests {
         let card = data.selected_row_card().unwrap();
         assert_eq!(card.badge, "DLT645");
         assert_eq!(card.rows[0].1, "0x0201");
+    }
+
+    #[test]
+    fn sorts_rows_with_numeric_first_ordering_and_matches_toolbar_actions() {
+        let mut data = LiveShellData {
+            rows: vec![
+                LiveDataRow { key: "B".into(), label: "High".into(), value: "1000.5 V".into(), tag: None, highlight: false },
+                LiveDataRow { key: "A".into(), label: "Low".into(), value: "220.4 V".into(), tag: None, highlight: false },
+                LiveDataRow { key: "C".into(), label: "Mid".into(), value: "480.0 V".into(), tag: None, highlight: false },
+            ],
+            actions: vec![
+                LiveActionSpec { id: "export-csv".into(), label: "Export RFC-4180 CSV".into(), primary: true },
+                LiveActionSpec { id: "vacuum-backup".into(), label: "Online SQLite Backup".into(), primary: false },
+            ],
+            ..Default::default()
+        };
+
+        data.sort_rows_by(LiveSortField::ValueNumericOrText, true);
+        assert_eq!(data.rows[0].key, "A");
+        assert_eq!(data.rows[1].key, "C");
+        assert_eq!(data.rows[2].key, "B");
+
+        data.sort_rows_by(LiveSortField::ValueNumericOrText, false);
+        assert_eq!(data.rows[0].key, "B");
+
+        let act = data.find_action_by_query("backup").unwrap();
+        assert_eq!(act.id, "vacuum-backup");
+        assert!(data.find_action_by_query("nonexistent").is_none());
     }
 }
