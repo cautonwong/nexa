@@ -11,6 +11,7 @@ fn main() -> anyhow::Result<()> {
         "meter_id,voltage_v,current_a\nM-001,220.4,1.520\nM-002,220.6,1.495\n",
     )?;
     let schema = engine.introspect_schema()?;
+    let _preview = engine.query_read_only("SELECT meter_id, voltage_v FROM telemetry_samples")?;
     eprintln!(
         "[nexa-data-studio] loaded {} table(s) ({} rows)",
         schema.len(),

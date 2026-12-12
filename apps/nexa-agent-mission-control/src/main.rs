@@ -2,7 +2,7 @@ mod control;
 
 use control::MissionControl;
 use nexa_sdk::core::AppArchetype;
-use nexa_sdk::mcp::McpTaskPolicy;
+use nexa_sdk::mcp::{ElicitationRequest, McpTaskPolicy};
 use nexa_sdk::NexaAppBuilder;
 
 fn main() -> anyhow::Result<()> {
@@ -14,6 +14,7 @@ fn main() -> anyhow::Result<()> {
         30_000,
     )?;
     mc.resolve_action(&tid, true)?;
+    mc.check_elicitation("agent-firmware-01", &ElicitationRequest { request_id: "init-1".into(), prompt: "Confirm port".into(), fields: vec![] })?;
     eprintln!(
         "[nexa-agent-mission-control] audit chain intact={} ({} entries)",
         mc.audit.verify_integrity(),

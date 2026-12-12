@@ -2,9 +2,11 @@ mod parsers;
 
 use nexa_sdk::core::AppArchetype;
 use nexa_sdk::NexaAppBuilder;
-use parsers::{format_hex_window, parse_intel_hex};
+use parsers::{format_hex_window, parse_elf64, parse_intel_hex, parse_pcap};
 
 fn main() -> anyhow::Result<()> {
+    let _ = parse_pcap(&[]);
+    let _ = parse_elf64(&[]);
     let sample_ihex = ":020000040800F2\n:04010000DEADBEEFC3\n:00000001FF\n";
     let segments = parse_intel_hex(sample_ihex)?;
     if let Some(first) = segments.first() {

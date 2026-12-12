@@ -1,0 +1,80 @@
+name: Nexa Cross-Platform Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            ext: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            ext: ".exe"
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux Wayland/Vulkan dev packages
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libvulkan-dev libfontconfig1-dev
+
+      - name: Build Nexa CLI & 4 Flagship Apps (Release)
+        run: |
+          cargo build --release --target ${{ matrix.target }} \
+            -p nexa-cli \
+            -p nexa-meter-studio \
+            -p nexa-binary-inspector \
+            -p nexa-data-studio \
+            -p nexa-agent-mission-control
+
+      - name: Package Release Bundle & SHA-256 Checksums
+        shell: bash
+        run: |
+          STAGE="nexa-${{ github.ref_name }}-${{ matrix.target }}"
+          mkdir -p "$STAGE"
+          for bin in nexa-cli nexa-meter-studio nexa-binary-inspector nexa-data-studio nexa-agent-mission-control; do
+            cp "target/${{ matrix.target }}/release/${bin}${{ matrix.ext }}" "$STAGE/"
+          done
+          cp -r catalogue "$STAGE/"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a "${STAGE}.zip" "$STAGE"
+            sha256sum "${STAGE}.zip" > "${STAGE}.zip.sha256"
+          else
+            tar -czf "${STAGE}.tar.gz" "$STAGE"
+            sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
+          fi
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-${{ matrix.target }}
+          path: |
+            nexa-*.tar.gz
+            nexa-*.tar.gz.sha256
+            nexa-*.zip
+            nexa-*.zip.sha256
