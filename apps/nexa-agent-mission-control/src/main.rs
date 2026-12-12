@@ -1,4 +1,5 @@
 mod control;
+mod server;
 
 use std::env;
 use std::path::PathBuf;
@@ -18,6 +19,7 @@ fn main() -> anyhow::Result<()> {
     let mut verify_only = false;
     let mut headless = false;
     let mut json_out = false;
+    let mut serve_addr: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -33,6 +35,11 @@ fn main() -> anyhow::Result<()> {
                 i += 1;
                 i += 1;
             }
+            "--serve" => {
+                serve_addr = Some(args.get(i + 1).context("--serve requires <host:port>")?.clone());
+                headless = true;
+                i += 2;
+            }
             "--headless" => {
                 headless = true;
                 i += 1;
@@ -46,7 +53,7 @@ fn main() -> anyhow::Result<()> {
                 println!(
                     "nexa-agent-mission-control — Multi-Agent MCP 2026-07-28 Approval & SHA-256 Audit Console\n\n\
                      USAGE:\n\
-                     \tnexa-agent-mission-control [--audit-log <file.json>] [--verify-audit <file.json>] [--headless] [--json]"
+                     \tnexa-agent-mission-control [--audit-log <file.json>] [--verify-audit <file.json>] [--serve <127.0.0.1:8787>] [--headless] [--json]"
                 );
                 return Ok(());
             }
@@ -77,6 +84,11 @@ fn main() -> anyhow::Result<()> {
         if p.exists() {
             mc.audit = AuditChain::load_json(p)?;
         }
+    }
+
+    if let Some(addr) = serve_addr {
+        let state = Arc::new(Mutex::new(mc));
+        return server::serve_http(&addr, state);
     }
 
     let tid = mc.submit_destructive_action(
