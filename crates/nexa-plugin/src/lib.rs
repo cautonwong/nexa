@@ -1,5 +1,7 @@
 pub mod process_host;
+pub mod wasm_host;
 pub use process_host::ProcessPluginHost;
+pub use wasm_host::{WasmComponentDescriptor, WasmComponentExecutor, WasmHostError, WasmSandboxPolicy, validate_wasm_component};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -18,6 +20,8 @@ pub enum PluginRuntimeKind {
     GpuiShellJs,
     /// Isolated out-of-process JSON-RPC extension over stdio.
     OutOfProcessRpc,
+    /// Sandboxed WASI / WIT WASM Component plugin.
+    WasmComponent,
 }
 
 /// Capability-gated permissions inspired by gpui-shell's least-privilege model.

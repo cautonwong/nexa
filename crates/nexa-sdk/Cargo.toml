@@ -20,5 +20,6 @@ nexa-plugin.workspace = true
 nexa-os.workspace = true
 nexa-runtime.workspace = true
 nexa-storage.workspace = true
+nexa-mcp.workspace = true
 nexa-gpui.workspace = true
 serde_json.workspace = true

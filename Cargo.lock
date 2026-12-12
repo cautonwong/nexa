@@ -4340,6 +4340,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nexa-os"
 version = "0.1.0"
 dependencies = [
@@ -4379,6 +4389,7 @@ dependencies = [
  "nexa-command",
  "nexa-core",
  "nexa-gpui",
+ "nexa-mcp",
  "nexa-os",
  "nexa-plugin",
  "nexa-runtime",

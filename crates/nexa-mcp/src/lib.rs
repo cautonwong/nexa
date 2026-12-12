@@ -1,0 +1,88 @@
+//! Model Context Protocol (MCP) Host runtime for Nexa desktop applications.
+
+pub mod host;
+pub mod protocol;
+pub mod transport;
+
+pub use host::{ApprovalCallback, ConsentPolicy, McpAuditRecord, McpHost, McpHostError};
+pub use protocol::{
+    InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse, MCP_PROTOCOL_VERSION,
+    PromptDescriptor, ResourceDescriptor, ServerCapabilities, ToolCallResult, ToolDescriptor,
+};
+pub use transport::{McpTransport, McpTransportError, StdioMcpTransport, StreamableHttpConfig};
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn stdio_mcp_host_end_to_end_handshake_call_and_consent_enforcement() {
+        // Real subprocess mock MCP server speaking newline-delimited JSON-RPC 2.0 over stdio.
+        let py_server = r#"
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    mid = req["id"]
+    m = req["method"]
+    if m == "initialize":
+        res = {
+            "protocol_version": "2025-11-25",
+            "server_name": "meter-diag-mcp",
+            "server_version": "0.3.0",
+            "capabilities": {"tools": True, "resources": False, "prompts": False}
+        }
+    elif m == "tools/list":
+        res = {
+            "tools": [
+                {"name": "read_register", "description": "Read DL/T645 register", "input_schema": {}, "destructive": False},
+                {"name": "write_calibration", "description": "Write meter calibration", "input_schema": {}, "destructive": True}
+            ]
+        }
+    elif m == "tools/call":
+        name = req["params"]["name"]
+        args = req["params"].get("arguments", {})
+        res = {"content": [{"type": "text", "text": f"ok:{name}:{args.get('reg', '0x00')}"}], "is_error": False}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
+    sys.stdout.flush()
+"#;
+        let transport =
+            Arc::new(StdioMcpTransport::spawn("python3", &["-u", "-c", py_server], &[]).unwrap());
+        let host = McpHost::new(ConsentPolicy::ApproveDestructiveOnly);
+
+        let info = host.connect_server("meter-diag", transport).unwrap();
+        assert_eq!(info.server_name, "meter-diag-mcp");
+        assert_eq!(host.list_all_tools().len(), 2);
+
+        // Read-only tool executes automatically.
+        let read_res = host
+            .call_tool("meter-diag", "read_register", json!({"reg": "00010000"}))
+            .unwrap();
+        assert!(!read_res.is_error);
+        assert_eq!(read_res.content[0]["text"], "ok:read_register:00010000");
+
+        // Destructive tool is blocked without an approver.
+        let err = host
+            .call_tool("meter-diag", "write_calibration", json!({"reg": "04000101"}))
+            .unwrap_err();
+        assert!(matches!(err, McpHostError::ConsentDenied(_, _)));
+
+        // Register an interactive approver and verify execution succeeds.
+        host.set_approver(Arc::new(|_srv, tool, _args| tool.name == "write_calibration"));
+        let write_res = host
+            .call_tool("meter-diag", "write_calibration", json!({"reg": "04000101"}))
+            .unwrap();
+        assert_eq!(write_res.content[0]["text"], "ok:write_calibration:04000101");
+
+        // Verify audit trail captured all 3 attempts (allow, deny, allow).
+        let log = host.audit_log();
+        assert_eq!(log.len(), 3);
+        assert!(log[0].allowed);
+        assert!(!log[1].allowed);
+        assert!(log[2].allowed);
+    }
+}

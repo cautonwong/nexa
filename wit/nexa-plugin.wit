@@ -1,0 +1,37 @@
+package nexa:plugin@0.3.0;
+
+/// Host capabilities exposed to sandboxed WASM Component plugins.
+interface host {
+    record command-invocation {
+        command-id: string,
+        payload-json: string,
+    }
+
+    /// Emit a structured log entry routed to Nexa's RotatingFileLogger.
+    log: func(level: string, message: string);
+
+    /// Read a setting value if the plugin holds `settings.read`.
+    get-setting: func(key: string) -> option<string>;
+
+    /// Invoke a host command if the plugin holds `command.execute`.
+    dispatch-command: func(inv: command-invocation) -> result<string, string>;
+}
+
+/// Lifecycle and command entrypoints exported by a Nexa WASM Component plugin.
+interface lifecycle {
+    record plugin-meta {
+        id: string,
+        name: string,
+        version: string,
+    }
+
+    describe: func() -> plugin-meta;
+    on-activate: func() -> result<_, string>;
+    on-command: func(command-id: string, payload-json: string) -> result<string, string>;
+    on-deactivate: func();
+}
+
+world nexa-plugin {
+    import host;
+    export lifecycle;
+}

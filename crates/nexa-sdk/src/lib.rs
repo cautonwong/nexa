@@ -3,6 +3,7 @@
 pub use nexa_command as command;
 pub use nexa_core as core;
 pub use nexa_gpui as gpui_host;
+pub use nexa_mcp as mcp;
 pub use nexa_os as os;
 pub use nexa_plugin as plugin;
 pub use nexa_runtime as runtime;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use nexa_command::{CommandRegistry, CommandSpec, UndoStack};
 use nexa_core::{AppArchetype, KernelContext, PlatformModule};
 use nexa_gpui::HostLaunchConfig;
+use nexa_mcp::McpHost;
 use nexa_os::{default_secret_store, SecretStore};
 use nexa_plugin::MultiPluginManager;
 use nexa_runtime::BackgroundRuntime;
@@ -65,6 +67,7 @@ impl NexaAppBuilder {
         let plugins = Arc::new(MultiPluginManager::new());
         let runtime = Arc::new(BackgroundRuntime::new());
         let storage = Arc::new(DocumentStore::new());
+        let mcp = Arc::new(McpHost::default());
         let secrets = default_secret_store();
 
         if matches!(
@@ -149,6 +152,7 @@ impl NexaAppBuilder {
         ctx.services.register_arc(Arc::clone(&plugins));
         ctx.services.register_arc(Arc::clone(&runtime));
         ctx.services.register_arc(Arc::clone(&storage));
+        ctx.services.register_arc(Arc::clone(&mcp));
         ctx.services.register(Arc::clone(&secrets));
 
         for module in &self.modules {
@@ -170,6 +174,7 @@ impl NexaAppBuilder {
             plugins,
             runtime,
             storage,
+            mcp,
             secrets,
             modules: self.modules,
         })
@@ -188,6 +193,7 @@ pub struct NexaApp {
     pub plugins: Arc<MultiPluginManager>,
     pub runtime: Arc<BackgroundRuntime>,
     pub storage: Arc<DocumentStore>,
+    pub mcp: Arc<McpHost>,
     pub secrets: Arc<dyn SecretStore>,
     modules: Vec<Box<dyn PlatformModule>>,
 }
