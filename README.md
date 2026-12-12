@@ -117,3 +117,10 @@ cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
 - **配置 Schema 强校验与版本化幂等迁移**（`nexa-settings`）：`SettingsSchemaValidator` + `SettingsMigrator` 保障大版本升级时配置平滑迁移、越界值即时拦截。
 - **插件供应链安全**（`nexa-plugin`）：RFC 2104 HMAC-SHA256 多密钥发布者签名（通过 RFC 4231 官方向量）、吊销清单与升级提权检测。
 - **三端二进制 + 工业电表 + SQLite 运维闭环**：`nexa-binary-inspector` 覆盖 Linux ELF64 / Windows PE32+ / macOS Mach-O 64；`nexa-meter-studio` 内置 DL/T645-2007 标准 DI 字典与 BCD 工程量解码；`nexa-data-studio` 集成 `--wal-stats`/`--wal-checkpoint`/`--vacuum`/`--export-ndjson`；`nexa-agent-mission-control` 接入 `POST /mcp/gateway` 网关头鉴权与实时 `RuntimeMetrics` 延迟分位遥测。
+
+## v7.0 企业级权限体系、图标/WebView 接缝与自动发布闭环
+
+- **企业级用户、角色与权限引擎（RBAC）**（`nexa-core::rbac`）：内置 `RbacManager`、PBKDF2-HMAC-SHA256 密码加盐哈希（RFC 2898）、连续失败暴力破解锁定、会话令牌 TTL 与吊销、`Deny` 优先于 `Allow` 的细粒度权限判定、开箱即用的 `admin` / `operator` / `auditor` / `viewer` 四大角色以及脱敏原子持久化。
+- **语义化图标注册表与按需 WebView 接缝**（`nexa-gpui::icons` & `webview`）：`IconRegistry` 内置 16 个高频工程 SVG 图标并带 XSS 清洗校验；`WebViewHost` 默认零 CEF 侵入（原生系统 WebView 优先，仅按需启用独立进程 CEF 插件），严格受 `Capability::WebViewEmbed` 与 HTTPS/Loopback 白名单管控。
+- **WCAG 2.1 对比度门禁与 GPUI 视觉打磨**（`nexa-gpui::verify` & `archetypes`）：新增 `wcag_contrast_ratio` / `audit_theme_contrast` 自动化主题对比度审计；实时数据表支持斑马纹、选中行左侧高亮指示条、`Showing X / Y` 过滤计数与 `⌘K` 快捷键徽章。
+- **硬件串口轮询模板 + ELF64 符号与反汇编 + 自动发版 CI**：`nexa-meter-studio` 新增串口配置与 Modbus TCP 批量合并轮询告警模板（`--poll-template`）；`nexa-binary-inspector` 新增 ELF64 `.symtab`/`.dynsym` 符号检索（`--symbols`）与纯 Rust x86_64 指令反汇编器（`--disasm`）；`.github/workflows/release.yml` 配合 `nexa-cli release-manifest` 在推送 `v*.*.*` 标签时自动构建三端产物、汇总 `SHA256SUMS.txt` 并发布 GitHub Release。
