@@ -1,4 +1,6 @@
+pub mod rbac;
 pub mod seam;
+pub use rbac::{PasswordDigest, RbacError, RbacManager, Role, SessionToken, UserAccount, pbkdf2_hmac_sha256, permission_matches};
 pub use seam::{ArchetypeDescriptor, ArchetypeProvider, ArchetypeRegistry, CatalogueEntry, CatalogueManifest, DecodedFrame, InspectorCardData, InspectorRegistry, InspectorWidgetProvider, ProtocolCodec, ProtocolDescriptor, ProtocolRegistry, SeamError};
 pub mod diagnostics;
 pub use diagnostics::{RotatingFileLogger, install_crash_hook, write_crash_report};
