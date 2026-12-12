@@ -1,3 +1,4 @@
+mod advisor;
 mod engine;
 
 use std::env;
@@ -24,6 +25,20 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         print_usage();
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--advise") {
+        let db = args.get(1).context("--advise requires <file.db> <sql>")?;
+        let sql = args.get(2).context("--advise requires <file.db> <sql>")?;
+        let report = advisor::advise_file_query(db, sql)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--schema-diff") {
+        let db_a = args.get(1).context("--schema-diff requires <before.db> <after.db>")?;
+        let db_b = args.get(2).context("--schema-diff requires <before.db> <after.db>")?;
+        let diff = advisor::diff_file_schemas(db_a, db_b)?;
+        println!("{}", serde_json::to_string_pretty(&diff)?);
         return Ok(());
     }
 
