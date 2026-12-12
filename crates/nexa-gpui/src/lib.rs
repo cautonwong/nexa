@@ -60,6 +60,15 @@ pub struct StatusBarItem {
 }
 
 /// An open workspace tab rendered by the interactive `TabBar`.
+/// Pending destructive MCP tool call awaiting explicit user consent in the desktop shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMcpApproval {
+    pub server_id: String,
+    pub tool_name: String,
+    pub summary: String,
+    pub ttl_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceTab {
     pub id: String,
@@ -141,6 +150,8 @@ pub struct ShellViewModel {
     pub show_inspector: bool,
     pub show_bottom_drawer: bool,
     pub is_dark: bool,
+    pub pending_mcp_approval: Option<PendingMcpApproval>,
+    pub last_approval_decision: Option<bool>,
     pub toast_message: Option<String>,
 }
 
@@ -223,6 +234,8 @@ impl ShellViewModel {
             show_inspector: true,
             show_bottom_drawer: true,
             is_dark,
+            pending_mcp_approval: None,
+            last_approval_decision: None,
             toast_message: None,
         }
     }
@@ -254,6 +267,16 @@ impl ShellViewModel {
                 self.active_tab_index = self.open_tabs.len() - 1;
             }
         }
+    }
+
+    pub fn request_mcp_approval(&mut self, req: PendingMcpApproval) {
+        self.pending_mcp_approval = Some(req);
+        self.last_approval_decision = None;
+    }
+
+    pub fn resolve_mcp_approval(&mut self, approved: bool) -> Option<PendingMcpApproval> {
+        self.last_approval_decision = Some(approved);
+        self.pending_mcp_approval.take()
     }
 
     pub fn toggle_sidebar(&mut self) -> bool {
@@ -349,7 +372,7 @@ impl HostLaunchConfig {
 pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     extern crate gpui_kit as gpui;
     use gpui_kit::assets::Assets;
-    use gpui_kit::component::button::Button;
+    use gpui_kit::component::button::{Button, ButtonVariants};
     use gpui_kit::component::label::Label;
     use gpui_kit::component::resizable::{h_resizable, resizable_panel};
     use gpui_kit::component::sidebar::{
@@ -612,6 +635,55 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                             })),
                     );
                 root = root.child(palette_modal);
+            }
+
+            if let Some(req) = self.vm.pending_mcp_approval.clone() {
+                let approval_modal = div()
+                    .absolute()
+                    .top(px(96.0))
+                    .left(px(360.0))
+                    .w(px(460.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().popover)
+                    .p_4()
+                    .child(
+                        v_flex()
+                            .gap_3()
+                            .child(Label::new(format!(
+                                "MCP Approval Required: {}/{}",
+                                req.server_id, req.tool_name
+                            )))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{} (Max TTL: {}ms)", req.summary, req.ttl_ms)),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(Button::new("mcp-deny").small().label("Deny").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.vm.resolve_mcp_approval(false);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(
+                                        Button::new("mcp-approve")
+                                            .small()
+                                            .primary()
+                                            .label("Approve")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.vm.resolve_mcp_approval(true);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    );
+                root = root.child(approval_modal);
             }
 
             root

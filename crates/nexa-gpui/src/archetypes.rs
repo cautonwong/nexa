@@ -6,7 +6,9 @@ extern crate gpui_kit as gpui;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::chart::LineChart;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme, *};
 use gpui_kit::*;
 use nexa_core::AppArchetype;
@@ -526,6 +528,12 @@ fn render_ai_workspace(
     root
 }
 
+#[derive(Clone)]
+struct VoltageSample {
+    tick: &'static str,
+    volts: f64,
+}
+
 fn render_hardware_console(
     is_dark: bool,
     show_inspector: bool,
@@ -537,34 +545,70 @@ fn render_hardware_console(
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
 
+    let samples = vec![
+        VoltageSample { tick: "00s", volts: 219.8 },
+        VoltageSample { tick: "05s", volts: 220.1 },
+        VoltageSample { tick: "10s", volts: 220.4 },
+        VoltageSample { tick: "15s", volts: 220.9 },
+        VoltageSample { tick: "20s", volts: 220.6 },
+        VoltageSample { tick: "25s", volts: 221.2 },
+        VoltageSample { tick: "30s", volts: 220.4 },
+    ];
+
+    let waveform = v_flex()
+        .h(px(145.0))
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(term_bg))
+        .gap_1()
+        .child(
+            h_flex()
+                .justify_between()
+                .child(section_title("LIVE AC VOLTAGE WAVEFORM (DL/T645-2007 · 120 FPS GPU)", muted))
+                .child(badge("220.4 V RMS · 50.00 Hz", 0x1c3d5a, 0x58a6ff)),
+        )
+        .child(
+            div().flex_1().w_full().child(
+                LineChart::new(samples)
+                    .id("hw-voltage-waveform")
+                    .x(|s| s.tick)
+                    .y(|s| s.volts)
+                    .dot()
+                    .appear(false),
+            ),
+        );
+
     let regs = [
         ("0x0000", "CTRL_REG", "0x0001", false),
         ("0x0004", "CFG_MODE", "0x00FF  (was 0x0010)", true),
-        ("0x0008", "BAUD_DIV", "0x01C2", false),
-        ("0x000C", "ADC_VREF", "0x0CE4  (3.30V)", false),
-        ("0x0010", "TEMP_RAW", "0x01A8  (42.4 C)", false),
-        ("0x0014", "CRC_STAT", "0xA4F2  (OK)", false),
+        ("0x0201", "DI_VOLT_A", "220.4 V  (DL/T645 BCD)", false),
+        ("0x0202", "DI_CURR_A", "1.520 A  (DL/T645 BCD)", false),
+        ("0x0014", "MODBUS_CRC", "0xA4F2  (CRC-16 OK)", false),
     ];
 
     let reg_grid = v_flex()
-        .flex_1()
+        .size_full()
         .p_3()
         .rounded_md()
         .border_1()
         .border_color(border_col)
         .bg(rgb(surface))
         .gap_2()
+        .overflow_hidden()
         .child(
             h_flex()
                 .justify_between()
-                .child(section_title("STM32H743 REGISTER MAP · /dev/ttyACM0 @ 115200", muted))
-                .child(badge("CONNECTED", 0x1b4721, 0x56d364)),
+                .child(section_title("SMART METER REGISTER MAP · /dev/pts · 2400 8E1", muted))
+                .child(badge("CONNECTED · SYNCED", 0x1b4721, 0x56d364)),
         )
+        .child(waveform)
         .children(regs.iter().map(|(addr, name, val, modified)| {
             let row_bg = if *modified { 0x2d2211 } else { term_bg };
             h_flex()
                 .px_3()
-                .py_2()
+                .py_1()
                 .rounded_sm()
                 .border_1()
                 .border_color(border_col)
@@ -575,7 +619,7 @@ fn render_hardware_console(
                     h_flex()
                         .gap_3()
                         .child(div().w(px(64.0)).text_color(rgb(0x79c0ff)).child(*addr))
-                        .child(div().w(px(96.0)).font_weight(FontWeight::SEMIBOLD).child(*name)),
+                        .child(div().w(px(110.0)).font_weight(FontWeight::SEMIBOLD).child(*name)),
                 )
                 .child(
                     h_flex()
@@ -587,14 +631,27 @@ fn render_hardware_console(
         }));
 
     let undo_panel = v_flex()
-        .w(px(270.0))
+        .size_full()
         .p_3()
         .rounded_md()
         .border_1()
         .border_color(border_col)
         .bg(rgb(surface))
         .gap_2()
-        .child(section_title("UNDO / REDO TRANSACTION STACK", muted))
+        .overflow_hidden()
+        .child(section_title("MCP 2026-07-28 SECURITY GATE", muted))
+        .child(
+            v_flex()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .gap_1()
+                .child(Label::new("dlt645/write_calibration"))
+                .child(div().text_xs().text_color(muted).child("Task TTL <= 30s · Caller Bound"))
+                .child(badge("Consent Guard Active", 0x1b4721, 0x56d364)),
+        )
+        .child(section_title("UNDO / REDO STACK", muted))
         .child(
             v_flex()
                 .p_2()
@@ -606,31 +663,50 @@ fn render_hardware_console(
                 .child(div().text_xs().text_color(muted).child("0x0010 -> 0x00FF · Reversible"))
                 .child(badge("Undo Verified (cmd-z)", 0x1c3d5a, 0x58a6ff)),
         )
-        .child(section_title("LIVE POWER TELEMETRY", muted))
-        .child(div().text_xs().text_color(muted).child("VDD: 3.30V   |   Current: 48.2 mA   |   Temp: 42.4 C"));
+        .child(section_title("LOCAL-FIRST SQLITE SYNC", muted))
+        .child(div().text_xs().text_color(muted).child("WAL + HLC · 0 pending ops · WASM Fuel OK"));
 
     let uart = v_flex()
-        .h(px(130.0))
+        .size_full()
         .p_3()
         .rounded_md()
         .border_1()
         .border_color(border_col)
         .bg(rgb(term_bg))
         .gap_1()
-        .child(section_title("UART SERIAL TELEMETRY STREAM", muted))
-        .child(div().text_xs().text_color(rgb(0x79c0ff)).child("[TX 17:42:01.104] WRITE REG 0x0004 <= 0x00FF"))
-        .child(div().text_xs().text_color(rgb(0x56d364)).child("[RX 17:42:01.108] ACK 0x0004 == 0x00FF (CRC16=0xA4F2)"))
-        .child(div().text_xs().text_color(rgb(0xf2cc60)).child("[UNDO 17:42:01.115] REVERT REG 0x0004 <= 0x0010 (OK)"));
+        .overflow_hidden()
+        .child(section_title("PROTOCOL STREAM (DL/T645-2007 · MODBUS RTU · MCP)", muted))
+        .child(div().text_xs().text_color(rgb(0x79c0ff)).child("[DLT645 TX] FE FE FE FE 68 01 00 00 00 00 20 68 11 04 33 34 34 35 B7 16"))
+        .child(div().text_xs().text_color(rgb(0x56d364)).child("[DLT645 RX] 68 ... 91 06 ... -> Phase A = 220.4 V (CS OK · Persisted HLC)"))
+        .child(div().text_xs().text_color(rgb(0xf2cc60)).child("[MODBUS RTU] Slave=0x01 FC=0x03 Reg=0x0004 Val=0x00FF (CRC16=0xA4F2 OK)"));
 
-    let mut top = h_flex().flex_1().min_w_0().items_stretch().gap_3().child(reg_grid);
-    if show_inspector {
-        top = top.child(undo_panel);
-    }
-    let mut root = v_flex().flex_1().gap_3().child(top);
+    let top = if show_inspector {
+        h_resizable("hw-main-split")
+            .child(resizable_panel().child(div().size_full().overflow_hidden().pr_1().child(reg_grid)))
+            .child(
+                resizable_panel()
+                    .size(px(270.0))
+                    .size_range(px(200.0)..px(400.0))
+                    .child(div().size_full().overflow_hidden().pl_1().child(undo_panel)),
+            )
+            .into_any_element()
+    } else {
+        reg_grid.into_any_element()
+    };
+
     if show_bottom {
-        root = root.child(uart);
+        v_resizable("hw-vert-split")
+            .child(resizable_panel().child(div().size_full().overflow_hidden().pb_1().child(top)))
+            .child(
+                resizable_panel()
+                    .size(px(120.0))
+                    .size_range(px(80.0)..px(240.0))
+                    .child(div().size_full().overflow_hidden().pt_1().child(uart)),
+            )
+            .into_any_element()
+    } else {
+        top
     }
-    root
 }
 
 fn render_enterprise_app(
