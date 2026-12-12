@@ -1,4 +1,5 @@
 mod codecs;
+mod dlms;
 mod dlt645_dict;
 mod polling;
 mod session;
@@ -73,6 +74,30 @@ fn main() -> anyhow::Result<()> {
                 let tpl = polling::load_poll_template(tpl_path)?;
                 let report = polling::execute_tcp_poll_template(endpoint, &tpl, 3000)?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            "--decode-obis" => {
+                let code_str = args.get(i + 1).context("--decode-obis requires <OBIS_CODE_OR_HEX>")?;
+                let obis = dlms::ObisCode::parse(code_str)?;
+                let meta = dlms::lookup_obis(obis);
+                println!("{}", serde_json::to_string_pretty(&meta)?);
+                return Ok(());
+            }
+            "--encode-hdlc" => {
+                let dst = u8::from_str_radix(args.get(i + 1).context("--encode-hdlc requires <dst_hex> <src_hex> <ctrl_hex> <info_hex>")?.trim_start_matches("0x"), 16)?;
+                let src_a = u8::from_str_radix(args.get(i + 2).context("--encode-hdlc requires <src_hex>")?.trim_start_matches("0x"), 16)?;
+                let ctrl = u8::from_str_radix(args.get(i + 3).context("--encode-hdlc requires <ctrl_hex>")?.trim_start_matches("0x"), 16)?;
+                let info = parse_hex_bytes(args.get(i + 4).context("--encode-hdlc requires <info_hex>")?)?;
+                let wire = dlms::encode_hdlc_frame(dst, src_a, ctrl, &info);
+                let hex: String = wire.iter().map(|b| format!("{b:02X}")).collect();
+                println!("{hex}");
+                return Ok(());
+            }
+            "--decode-hdlc" => {
+                let hex_str = args.get(i + 1).context("--decode-hdlc requires <HDLC_HEX>")?;
+                let bytes = parse_hex_bytes(hex_str)?;
+                let frame = dlms::decode_hdlc_frame(&bytes)?;
+                println!("{}", serde_json::to_string_pretty(&frame)?);
                 return Ok(());
             }
             "--decode-di" => {
