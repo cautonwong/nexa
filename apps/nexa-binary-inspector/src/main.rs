@@ -1,4 +1,5 @@
 mod analysis;
+mod cortex_m;
 mod parsers;
 mod symbols;
 
@@ -278,6 +279,19 @@ fn main() -> anyhow::Result<()> {
                 let raw = fs::read(&target)?;
                 let strings = analysis::extract_strings(&raw, 6, 200);
                 println!("{}", serde_json::to_string_pretty(&strings)?);
+                return Ok(());
+            }
+            "--cortex-m" => {
+                let target = PathBuf::from(args.get(1).context("--cortex-m requires <firmware.bin> [--base <hex>]")?);
+                let base_addr = if args.get(2).map(|s| s.as_str()) == Some("--base") {
+                    let s = args.get(3).context("--base requires hex address like 0x08000000")?;
+                    u32::from_str_radix(s.trim_start_matches("0x").trim_start_matches("0X"), 16)?
+                } else {
+                    0x0800_0000
+                };
+                let raw = fs::read(&target)?;
+                let report = cortex_m::analyze_cortex_m_firmware(&raw, base_addr, 16)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
             }
             "--symbols" => {

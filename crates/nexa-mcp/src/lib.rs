@@ -3,6 +3,8 @@
 pub mod host;
 pub mod http;
 pub mod protocol;
+pub mod resilience;
+pub use resilience::{CircuitBreaker, CircuitState, TokenBucketLimiter};
 pub mod spec_2026;
 pub mod transport;
 

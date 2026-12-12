@@ -164,6 +164,62 @@ pub fn verify_and_apply_staged_update(
     Ok(backup_path)
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateTxState {
+    PendingVerification,
+    Committed,
+    RolledBack,
+}
+
+/// Anti-brick transactional desktop updater (aligned with Tauri v2 #3578 rollback discipline).
+/// Preserves `<target>.bak` across restart until `confirm_healthy()` succeeds; if the new
+/// binary fails post-update self-check, `rollback_to_previous()` atomically restores the prior build.
+#[derive(Debug, Clone)]
+pub struct TransactionalUpdater {
+    pub target_file: PathBuf,
+    pub backup_file: PathBuf,
+    pub state: UpdateTxState,
+}
+
+impl TransactionalUpdater {
+    /// Verifies `staged_file` against `expected_sha256`, backs up `target_file`, and swaps atomically.
+    pub fn apply_with_rollback_guard(
+        staged_file: &Path,
+        target_file: &Path,
+        expected_sha256: &str,
+    ) -> anyhow::Result<Self> {
+        let backup_file = verify_and_apply_staged_update(staged_file, target_file, expected_sha256)?;
+        Ok(Self {
+            target_file: target_file.to_path_buf(),
+            backup_file,
+            state: UpdateTxState::PendingVerification,
+        })
+    }
+
+    /// Marks the new version healthy and cleans up the previous backup copy.
+    pub fn confirm_healthy(&mut self) -> anyhow::Result<()> {
+        if self.backup_file.exists() {
+            let _ = fs::remove_file(&self.backup_file);
+        }
+        self.state = UpdateTxState::Committed;
+        Ok(())
+    }
+
+    /// Atomically restores the previous working binary if post-update startup/health check fails.
+    pub fn rollback_to_previous(&mut self) -> anyhow::Result<()> {
+        if !self.backup_file.exists() {
+            anyhow::bail!("previous backup `{}` missing; cannot roll back", self.backup_file.display());
+        }
+        let tmp_restore = self.target_file.with_extension("restore.tmp");
+        fs::copy(&self.backup_file, &tmp_restore)?;
+        fs::rename(&tmp_restore, &self.target_file)?;
+        self.state = UpdateTxState::RolledBack;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopNotification {
     pub title: String,
@@ -346,6 +402,41 @@ mod tests {
         let backup = verify_and_apply_staged_update(&staged, &target, &good_hash).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new-version-2.0");
         assert_eq!(fs::read(&backup).unwrap(), b"old-version-1.0");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transactional_updater_rolls_back_on_unhealthy_release_and_commits_on_healthy() {
+        let dir = std::env::temp_dir().join("nexa-os-tx-updater-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join("nexa-app.bin");
+        let staged_bad = dir.join("staged-bad.bin");
+        let staged_good = dir.join("staged-good.bin");
+
+        fs::write(&target, b"v9-working-binary").unwrap();
+        fs::write(&staged_bad, b"v10-broken-binary").unwrap();
+        fs::write(&staged_good, b"v10-healthy-binary").unwrap();
+
+        let bad_sha = sha256_hex(b"v10-broken-binary");
+        let mut tx = TransactionalUpdater::apply_with_rollback_guard(&staged_bad, &target, &bad_sha).unwrap();
+        assert_eq!(tx.state, UpdateTxState::PendingVerification);
+        assert_eq!(fs::read(&target).unwrap(), b"v10-broken-binary");
+
+        // Post-update health check fails -> rollback restores v9 working binary
+        tx.rollback_to_previous().unwrap();
+        assert_eq!(tx.state, UpdateTxState::RolledBack);
+        assert_eq!(fs::read(&target).unwrap(), b"v9-working-binary");
+
+        // Next update succeeds health check -> commit cleans up backup
+        let good_sha = sha256_hex(b"v10-healthy-binary");
+        let mut tx2 = TransactionalUpdater::apply_with_rollback_guard(&staged_good, &target, &good_sha).unwrap();
+        tx2.confirm_healthy().unwrap();
+        assert_eq!(tx2.state, UpdateTxState::Committed);
+        assert_eq!(fs::read(&target).unwrap(), b"v10-healthy-binary");
+        assert!(!tx2.backup_file.exists());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

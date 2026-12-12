@@ -15,7 +15,7 @@ pub use serial::{DiscoveredSerialPort, Dlt645StreamFramer, LoopbackSerialTranspo
 pub use gpu_guard::{GpuAdapterInfo, GpuAdapterPreference, GpuBackendKind, GpuDeviceError, GpuDeviceGuard, RecoverySnapshot};
 pub use ipc::{IpcActivationPayload, SingleInstanceIpcServer};
 pub use menu::{AppMenuSpec, KeyringBackendKind, MenuEntry, MenuSection, OsKeyringBridge};
-pub use vault::{DesktopBridge, DesktopNotification, EncryptedFileSecretStore, FileDialogSpec, SystemDesktopBridge, sha256_hex, verify_and_apply_staged_update};
+pub use vault::{DesktopBridge, DesktopNotification, EncryptedFileSecretStore, FileDialogSpec, SystemDesktopBridge, TransactionalUpdater, UpdateTxState, sha256_hex, verify_and_apply_staged_update};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};

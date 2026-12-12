@@ -6,7 +6,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use nexa_sdk::core::{AuditLog, RbacError, RbacManager, authorize_and_audit};
 
 use anyhow::Context;
-use nexa_sdk::mcp::{ElicitationRequest, McpRoutingHeaders, ScopeGuard};
+use nexa_sdk::mcp::{ElicitationRequest, McpRoutingHeaders, ScopeGuard, TokenBucketLimiter};
 use std::collections::BTreeMap;
 use nexa_sdk::runtime::{RuntimeMetrics, SpanCollector, SpanRecord, TraceContext};
 use serde::Deserialize;
@@ -92,6 +92,11 @@ fn security_context() -> &'static Mutex<ControlPlaneSecurity> {
             audit: AuditLog::new(),
         })
     })
+}
+
+fn gateway_limiter() -> &'static Mutex<TokenBucketLimiter> {
+    static LIM: OnceLock<Mutex<TokenBucketLimiter>> = OnceLock::new();
+    LIM.get_or_init(|| Mutex::new(TokenBucketLimiter::new(5.0, 2.0)))
 }
 
 fn span_collector() -> &'static SpanCollector {
@@ -250,16 +255,38 @@ fn dispatch_route(
                 .unwrap_or_default();
             let guard = ScopeGuard::new(granted);
             match routing.authorize_gateway(&guard) {
-                Ok(()) => (
-                    200,
-                    "OK",
-                    json!({
-                        "authorized": true,
-                        "method": routing.method,
-                        "name": routing.name,
-                        "required_scope": routing.required_scope(),
-                    }),
-                ),
+                Ok(()) => {
+                    let caller = headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("x-agent-id"))
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("default-agent");
+                    let bucket_key = format!("{caller}:{}", routing.required_scope());
+                    let now = now_epoch_ms();
+                    match gateway_limiter().lock().unwrap().try_acquire(&bucket_key, 1.0, now) {
+                        Ok(remaining) => (
+                            200,
+                            "OK",
+                            json!({
+                                "authorized": true,
+                                "method": routing.method,
+                                "name": routing.name,
+                                "required_scope": routing.required_scope(),
+                                "remaining_tokens": remaining,
+                            }),
+                        ),
+                        Err(retry_after_ms) => (
+                            429,
+                            "Too Many Requests",
+                            json!({
+                                "authorized": false,
+                                "rate_limited": true,
+                                "retry_after_ms": retry_after_ms,
+                                "error": "MCP gateway token-bucket quota exceeded",
+                            }),
+                        ),
+                    }
+                }
                 Err(e) => (
                     403,
                     "Forbidden",

@@ -11,7 +11,7 @@ pub use a11y::{A11yNode, A11yPreferences, A11yRole, A11yViolation, FocusRing, au
 pub mod live_data;
 pub mod webview;
 pub use icons::{IconAsset, IconRegistry};
-pub use webview::{WebViewBackendKind, WebViewHost, WebViewPolicy};
+pub use webview::{WebViewBackendKind, WebViewHost, WebViewOverlayCoordinator, WebViewPolicy};
 pub mod verify;
 pub use live_data::{LiveActionHandler, LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData, LiveSortField, VirtualWindowSlice};
 pub use verify::{LayoutAudit, LayoutViolation, ParityReport, PixelParityOracle, PngArtifactInfo, RgbaFrame, UiRect, VerifyError, audit_theme_contrast, relative_luminance, verify_png_artifact, wcag_contrast_ratio};
