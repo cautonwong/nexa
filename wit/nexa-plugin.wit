@@ -1,10 +1,17 @@
-package nexa:plugin@0.3.0;
+package nexa:plugin@0.5.0;
 
-/// Host capabilities exposed to sandboxed WASM Component plugins.
+/// Host capabilities exposed to sandboxed WASM Component plugins (WASI 0.3 ready).
 interface host {
     record command-invocation {
         command-id: string,
         payload-json: string,
+    }
+
+    record telemetry-sample {
+        timestamp-ms: u64,
+        channel: string,
+        value: f64,
+        unit: string,
     }
 
     /// Emit a structured log entry routed to Nexa's RotatingFileLogger.
@@ -17,8 +24,10 @@ interface host {
     dispatch-command: func(inv: command-invocation) -> result<string, string>;
 }
 
-/// Lifecycle and command entrypoints exported by a Nexa WASM Component plugin.
+/// Lifecycle, command, and WASI 0.3 async streaming entrypoints.
 interface lifecycle {
+    use host.{telemetry-sample};
+
     record plugin-meta {
         id: string,
         name: string,
@@ -28,6 +37,8 @@ interface lifecycle {
     describe: func() -> plugin-meta;
     on-activate: func() -> result<_, string>;
     on-command: func(command-id: string, payload-json: string) -> result<string, string>;
+    /// WASI 0.3 native async stream for high-frequency device telemetry or LLM token streams.
+    stream-telemetry: async func(channel: string) -> stream<telemetry-sample>;
     on-deactivate: func();
 }
 

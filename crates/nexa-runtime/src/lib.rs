@@ -1,8 +1,12 @@
+
 //! Background task coordinator & cancellation bridge for Nexa apps.
 //!
 //! Keeps blocking IO, network streams, database queries, and hardware serial
 //! loops off the GPUI UI thread, while reporting structured task status back
 //! to the UI layer.
+
+pub mod snapshot;
+pub use snapshot::SnapshotChannel;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
