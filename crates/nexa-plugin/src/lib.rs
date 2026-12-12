@@ -1,5 +1,5 @@
 pub mod packaging;
-pub use packaging::{InstalledPluginIndex, PluginPackageManifest, REQUIRED_WIT_CONTRACT, install_plugin_package, pack_plugin, sha256_bytes_hex, verify_plugin_package};
+pub use packaging::{InstalledPluginIndex, PluginPackageManifest, REQUIRED_WIT_CONTRACT, install_plugin_package, is_semver_compatible, list_installed_plugins, pack_plugin, parse_semver, sha256_bytes_hex, uninstall_plugin_package, verify_plugin_package};
 pub mod process_host;
 pub mod wasm_host;
 pub use process_host::ProcessPluginHost;

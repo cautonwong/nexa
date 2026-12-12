@@ -8,7 +8,7 @@ use anyhow::{Context, bail};
 use craft::{CraftSpec, run_craft_pipeline};
 use nexa_core::{AppArchetype, ArchetypeRegistry};
 use nexa_gpui::verify_png_artifact;
-use nexa_plugin::{Capability, install_plugin_package, pack_plugin, verify_plugin_package};
+use nexa_plugin::{Capability, install_plugin_package, list_installed_plugins, pack_plugin, uninstall_plugin_package, verify_plugin_package};
 use nexa_workspace::WorkspacePerspective;
 
 fn print_usage() {
@@ -199,7 +199,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         "plugin" => {
-            let sub = args.get(1).context("missing plugin subcommand (pack|verify|install)")?;
+            let sub = args.get(1).context("missing plugin subcommand (pack|verify|install|list|uninstall)")?;
             match sub.as_str() {
                 "pack" => {
                     if args.len() < 8 {
@@ -227,6 +227,19 @@ fn main() -> anyhow::Result<()> {
                     let reg = args.get(4).context("usage: nexa-cli plugin install <pkg-dir> --registry <dir>")?;
                     let dest = install_plugin_package(pkg, reg)?;
                     println!("Installed plugin to {}", dest.display());
+                    Ok(())
+                }
+                "list" => {
+                    let reg = args.get(3).context("usage: nexa-cli plugin list --registry <dir>")?;
+                    let plugins = list_installed_plugins(reg)?;
+                    println!("{}", serde_json::to_string_pretty(&plugins)?);
+                    Ok(())
+                }
+                "uninstall" => {
+                    let id = args.get(2).context("missing <plugin-id>")?;
+                    let reg = args.get(4).context("usage: nexa-cli plugin uninstall <plugin-id> --registry <dir>")?;
+                    let removed = uninstall_plugin_package(id, reg)?;
+                    println!("{}", serde_json::to_string_pretty(&removed)?);
                     Ok(())
                 }
                 other => bail!("unknown plugin subcommand `{other}`"),
