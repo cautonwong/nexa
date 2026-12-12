@@ -385,6 +385,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .collect();
 
             let sidebar = Sidebar::new("nexa-sidebar")
+                .w_full()
                 .collapsible(SidebarCollapsible::Icon)
                 .collapsed(collapsed)
                 .header(
@@ -392,6 +393,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         div()
                             .font_weight(FontWeight::BOLD)
                             .text_sm()
+                            .truncate()
                             .child(self.vm.title.clone()),
                     ),
                 )
@@ -543,11 +545,11 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 h_resizable("nexa-shell-split")
                     .child(
                         resizable_panel()
-                            .size(px(220.0))
-                            .size_range(px(160.0)..px(360.0))
-                            .child(sidebar),
+                            .size(px(256.0))
+                            .size_range(px(200.0)..px(380.0))
+                            .child(div().size_full().overflow_hidden().child(sidebar)),
                     )
-                    .child(resizable_panel().child(main_column))
+                    .child(resizable_panel().child(div().size_full().overflow_hidden().child(main_column)))
                     .into_any_element()
             };
 
