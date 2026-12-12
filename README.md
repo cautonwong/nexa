@@ -138,3 +138,10 @@ cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
 - **GPUI 无障碍树审计与键盘焦点环导航**（`nexa-gpui::a11y`）：对齐 2026 年 12 月独立发布的 `zed-industries/gpui` 无障碍规范，实现 `A11yNode` / `FocusRing`（`Tab`/`Shift-Tab` 循环跳转并自动跳过禁用/隐藏控件）、`A11yPreferences`（`reduced_motion` 动画归零与字号缩放）以及 CI 级 `audit_a11y_tree` 门禁。
 - **零依赖 W3C TraceContext 与 OTLP JSONL 追踪**（`nexa-runtime::tracing` + `nexa-agent-mission-control`）：完整实现 W3C `traceparent` 解析/子 Span 派生与 `SpanCollector` JSONL 导出；Agent HTTP 控制面全链路透传 `traceparent` 响应头并开放 `GET /traces` 实时查询。
 - **国际电表标准 IEC 62056 DLMS/COSEM**（`nexa-meter-studio::dlms`）：新增 HDLC Type-3 成帧/解帧器（内置标准 CRC-16/X.25 `0x906E` 向量校验的 HCS/FCS）与 OBIS 6 字节字典解码（`--decode-obis` / `--encode-hdlc` / `--decode-hdlc`），实现 DL/T645-2007 + Modbus RTU/TCP + DLMS/COSEM 三大工业电力协议全覆盖。
+
+## v10.0 里程碑：100+ 测试全绿、WebView 遮挡协调、MCP 限流熔断、Cortex-M 固件分析与防变砖更新
+
+- **GPUI + OS WebView 覆盖层遮挡协调**（`nexa-gpui::webview`）：针对真实 GPUI 桌面应用中原生 OS WebView 遮挡命令面板与模态弹窗的 Z-Order 痛点，落地引用计数 `WebViewOverlayCoordinator`，首个弹窗打开时自动隐藏 WebView，全部弹窗关闭后精准恢复。
+- **MCP 网关令牌桶限流与三态熔断器**（`nexa-mcp::resilience` + `nexa-agent-mission-control`）：对标 Linux Foundation `agentgateway`，内置按调用方/工具隔离的 `TokenBucketLimiter` 与 `Closed/Open/HalfOpen` 熔断器；`POST /mcp/gateway` 超限时实时返回 HTTP `429 Too Many Requests` 与 `retry_after_ms`。
+- **ARM Cortex-M 固件向量表与 Thumb-16 反汇编**（`nexa-binary-inspector::cortex_m`）：支持 `--cortex-m <bin> [--base <hex>]`，校验初始主栈指针 `MSP` SRAM 合法性、自动识别并掩码异常向量表 Thumb 位（`addr & !1`），并反汇编 `Reset_Handler` 处的 16 位 Thumb 指令。
+- **防变砖事务化桌面更新器**（`nexa-os::vault::TransactionalUpdater`）：对标 Tauri v2 原子回滚机制，更新前先做 SHA-256 校验并保留 `.bak` 备份；新版本健康检查通过后 `confirm_healthy()` 提交清理，失败则 `rollback_to_previous()` 原子回退至上一可用版本。
