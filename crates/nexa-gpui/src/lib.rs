@@ -5,7 +5,9 @@
 //! from pre-1.0 GPUI breaking changes and allowing feature-based switching
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
+pub mod a11y;
 pub mod icons;
+pub use a11y::{A11yNode, A11yPreferences, A11yRole, A11yViolation, FocusRing, audit_a11y_tree};
 pub mod live_data;
 pub mod webview;
 pub use icons::{IconAsset, IconRegistry};
