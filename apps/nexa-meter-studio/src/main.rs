@@ -1,5 +1,6 @@
 mod codecs;
 mod dlt645_dict;
+mod polling;
 mod session;
 
 use std::collections::BTreeMap;
@@ -65,6 +66,14 @@ fn main() -> anyhow::Result<()> {
             "--record" => {
                 record_path = Some(PathBuf::from(args.get(i + 1).context("--record requires <file.jsonl>")?));
                 i += 2;
+            }
+            "--poll-template" => {
+                let tpl_path = args.get(i + 1).context("--poll-template requires <template.json> <host:port>")?;
+                let endpoint = args.get(i + 2).context("--poll-template requires <template.json> <host:port>")?;
+                let tpl = polling::load_poll_template(tpl_path)?;
+                let report = polling::execute_tcp_poll_template(endpoint, &tpl, 3000)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
             }
             "--decode-di" => {
                 let di_str = args.get(i + 1).context("--decode-di requires <DI_HEX> <DATA_HEX_LE>")?;
