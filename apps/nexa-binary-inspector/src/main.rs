@@ -1,5 +1,6 @@
 mod analysis;
 mod parsers;
+mod symbols;
 
 use std::env;
 use std::fs;
@@ -277,6 +278,48 @@ fn main() -> anyhow::Result<()> {
                 let raw = fs::read(&target)?;
                 let strings = analysis::extract_strings(&raw, 6, 200);
                 println!("{}", serde_json::to_string_pretty(&strings)?);
+                return Ok(());
+            }
+            "--symbols" => {
+                let target = PathBuf::from(args.get(1).context("--symbols requires <elf-file> [--filter <q>]")?);
+                let filter = if args.get(2).map(|s| s.as_str()) == Some("--filter") {
+                    args.get(3).map(|s| s.as_str())
+                } else {
+                    None
+                };
+                let raw = fs::read(&target)?;
+                let all = symbols::parse_elf64_symbols(&raw)?;
+                let matched = symbols::search_symbols(&all, filter, 100);
+                println!("{}", serde_json::to_string_pretty(&matched)?);
+                return Ok(());
+            }
+            "--disasm" => {
+                let target = PathBuf::from(args.get(1).context("--disasm requires <file> [--offset <hex>] [--count <n>]")?);
+                let raw = fs::read(&target)?;
+                let mut off = 0usize;
+                let mut count = 32usize;
+                let mut k = 2;
+                while k < args.len() {
+                    match args[k].as_str() {
+                        "--offset" => {
+                            let s = args.get(k + 1).context("--offset requires hex/dec value")?;
+                            off = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                                usize::from_str_radix(h, 16)?
+                            } else {
+                                s.parse()?
+                            };
+                            k += 2;
+                        }
+                        "--count" => {
+                            count = args.get(k + 1).context("--count requires value")?.parse()?;
+                            k += 2;
+                        }
+                        other => anyhow::bail!("unknown --disasm flag `{other}`"),
+                    }
+                }
+                let slice = raw.get(off..).unwrap_or(&[]);
+                let insns = symbols::disassemble_x86_64(slice, off as u64, count);
+                println!("{}", serde_json::to_string_pretty(&insns)?);
                 return Ok(());
             }
             "--diff" => {
