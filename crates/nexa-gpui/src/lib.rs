@@ -7,7 +7,7 @@
 
 pub mod live_data;
 pub mod verify;
-pub use live_data::{LiveActionHandler, LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData};
+pub use live_data::{LiveActionHandler, LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData, LiveSortField, VirtualWindowSlice};
 pub use verify::{LayoutAudit, LayoutViolation, ParityReport, PixelParityOracle, PngArtifactInfo, RgbaFrame, UiRect, VerifyError, verify_png_artifact};
 
 #[cfg(feature = "gpui-host")]

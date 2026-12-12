@@ -95,6 +95,58 @@ fn main() -> anyhow::Result<()> {{
 }
 
 
+
+fn build_mcp_2026_manifest() -> serde_json::Value {
+    serde_json::json!({
+        "protocol_version": "2026-07-28",
+        "platform": "nexa",
+        "version": env!("CARGO_PKG_VERSION"),
+        "routing_headers": ["Mcp-Method", "Mcp-Name"],
+        "tools": [
+            {
+                "name": "meter/probe_tcp",
+                "binary": "nexa-meter-studio",
+                "cli_args": ["--probe-tcp", "<host:port>"],
+                "scope": "meter:read",
+                "destructive": false,
+                "ndjson_supported": true
+            },
+            {
+                "name": "binary/entropy_scan",
+                "binary": "nexa-binary-inspector",
+                "cli_args": ["--entropy", "<file>"],
+                "scope": "binary:inspect",
+                "destructive": false,
+                "ndjson_supported": false
+            },
+            {
+                "name": "binary/diff",
+                "binary": "nexa-binary-inspector",
+                "cli_args": ["--diff", "<file-a>", "<file-b>"],
+                "scope": "binary:inspect",
+                "destructive": false,
+                "ndjson_supported": false
+            },
+            {
+                "name": "data/online_backup",
+                "binary": "nexa-data-studio",
+                "cli_args": ["<source.db>", "--backup", "<dest.db>"],
+                "scope": "db:backup",
+                "destructive": false,
+                "ndjson_supported": false
+            },
+            {
+                "name": "mission_control/serve",
+                "binary": "nexa-agent-mission-control",
+                "cli_args": ["--serve", "127.0.0.1:8787"],
+                "scope": "agent:audit",
+                "destructive": true,
+                "ndjson_supported": false
+            }
+        ]
+    })
+}
+
 fn collect_doctor_report() -> serde_json::Value {
     let rustc_ver = std::process::Command::new("rustc")
         .arg("--version")
@@ -311,6 +363,10 @@ fn main() -> anyhow::Result<()> {
                 other => bail!("unknown plugin subcommand `{other}`"),
             }
         }
+        "mcp-manifest" => {
+            println!("{}", serde_json::to_string_pretty(&build_mcp_2026_manifest())?);
+            Ok(())
+        }
         "doctor" => {
             println!("{}", serde_json::to_string_pretty(&collect_doctor_report())?);
             Ok(())
@@ -388,5 +444,14 @@ mod tests {
         assert!(validate_catalogue_file(&bad_path).is_err());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn emits_valid_mcp_2026_07_28_flagship_tool_manifest() {
+        let m = build_mcp_2026_manifest();
+        assert_eq!(m["protocol_version"], "2026-07-28");
+        let tools = m["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 5);
+        assert!(tools.iter().all(|t| t["scope"].as_str().is_some()));
     }
 }

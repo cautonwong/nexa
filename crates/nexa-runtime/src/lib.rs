@@ -5,7 +5,9 @@
 //! loops off the GPUI UI thread, while reporting structured task status back
 //! to the UI layer.
 
+pub mod metrics;
 pub mod snapshot;
+pub use metrics::{MetricsSnapshot, RuntimeMetrics};
 pub use snapshot::SnapshotChannel;
 
 use std::collections::HashMap;

@@ -341,6 +341,144 @@ impl ScopeGuard {
     }
 }
 
+
+/// Official MCP `2026-07-28` GA HTTP header carrying the JSON-RPC method for gateway routing.
+pub const MCP_HEADER_METHOD: &str = "Mcp-Method";
+/// Official MCP `2026-07-28` GA HTTP header carrying the tool/resource name for header-level auth.
+pub const MCP_HEADER_NAME: &str = "Mcp-Name";
+
+/// Parsed MCP `2026-07-28` routing headers allowing reverse proxies/gateways to authorize before body parsing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpRoutingHeaders {
+    pub method: String,
+    pub name: Option<String>,
+}
+
+impl McpRoutingHeaders {
+    pub fn from_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, McpSecurityError> {
+        let mut method: Option<String> = None;
+        let mut name: Option<String> = None;
+        for (k, v) in headers {
+            if k.eq_ignore_ascii_case(MCP_HEADER_METHOD) {
+                let val = v.trim();
+                if !val.is_empty() {
+                    method = Some(val.to_string());
+                }
+            } else if k.eq_ignore_ascii_case(MCP_HEADER_NAME) {
+                let val = v.trim();
+                if !val.is_empty() {
+                    name = Some(val.to_string());
+                }
+            }
+        }
+        let method = method.ok_or_else(|| {
+            McpSecurityError::InvalidOAuthConfig("missing required `Mcp-Method` HTTP routing header".into())
+        })?;
+        Ok(Self { method, name })
+    }
+
+    /// Maps the header pair into a least-privilege OAuth 2.1 scope string.
+    pub fn required_scope(&self) -> String {
+        match (self.method.as_str(), self.name.as_deref()) {
+            ("tools/call", Some(tool)) => format!("tool:{tool}"),
+            ("tasks/get", _) => "tasks:read".into(),
+            ("tasks/update", _) => "tasks:write".into(),
+            (m, _) => format!("mcp:{m}"),
+        }
+    }
+
+    /// Authorizes the request purely from HTTP headers before deserializing the JSON-RPC body.
+    pub fn authorize_gateway(&self, guard: &ScopeGuard) -> Result<(), McpSecurityError> {
+        let scope = self.required_scope();
+        guard.authorize(&scope)
+    }
+}
+
+/// MCP `2026-07-28` Client ID Metadata Document (replacing OAuth 2.0 Dynamic Client Registration RFC 7591).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClientIdMetadataDocument {
+    pub client_id: String,
+    pub client_name: String,
+    pub redirect_uris: Vec<String>,
+    pub grant_types: Vec<String>,
+    pub token_endpoint_auth_method: String,
+}
+
+impl ClientIdMetadataDocument {
+    pub fn validate(&self) -> Result<(), McpSecurityError> {
+        if !self.client_id.starts_with("https://") {
+            return Err(McpSecurityError::InvalidOAuthConfig(
+                "Client ID Metadata Document `client_id` must be an HTTPS URL".into(),
+            ));
+        }
+        if self.redirect_uris.is_empty() {
+            return Err(McpSecurityError::InvalidOAuthConfig(
+                "Client ID Metadata Document requires at least one redirect_uri".into(),
+            ));
+        }
+        for uri in &self.redirect_uris {
+            let ok = uri.starts_with("https://")
+                || uri.starts_with("http://127.0.0.1")
+                || uri.starts_with("http://localhost");
+            if !ok {
+                return Err(McpSecurityError::InvalidOAuthConfig(format!(
+                    "insecure redirect_uri `{uri}`: must be HTTPS or loopback"
+                )));
+            }
+        }
+        if !self.grant_types.iter().any(|g| g == "authorization_code") {
+            return Err(McpSecurityError::InvalidOAuthConfig(
+                "grant_types must include `authorization_code`".into(),
+            ));
+        }
+        if self.grant_types.iter().any(|g| g == "implicit") {
+            return Err(McpSecurityError::InvalidOAuthConfig(
+                "OAuth 2.1 forbids `implicit` grant_type".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Stateless Multi Round-Trip Request (MRTR / SEP-2663) envelope for `tasks/get` and `tasks/update`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MultiRoundTripTask {
+    pub task_id: String,
+    pub round: u32,
+    pub awaiting_client_input: bool,
+    pub prompt: Option<String>,
+    pub last_client_payload: Option<String>,
+}
+
+impl MultiRoundTripTask {
+    pub fn start(task_id: impl Into<String>, prompt: impl Into<String>) -> Self {
+        Self {
+            task_id: task_id.into(),
+            round: 1,
+            awaiting_client_input: true,
+            prompt: Some(prompt.into()),
+            last_client_payload: None,
+        }
+    }
+
+    /// Processes a stateless `tasks/update` client response and advances the round counter.
+    pub fn apply_client_update(&mut self, payload: impl Into<String>, done: bool) -> Result<(), McpSecurityError> {
+        if !self.awaiting_client_input {
+            return Err(McpSecurityError::InvalidOAuthConfig(format!(
+                "task `{}` is not awaiting client input",
+                self.task_id
+            )));
+        }
+        self.round += 1;
+        self.last_client_payload = Some(payload.into());
+        self.awaiting_client_input = !done;
+        if done {
+            self.prompt = None;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,5 +572,45 @@ mod tests {
         assert!(guard.authorize("meter:write").is_err());
         assert!(guard.authorize("db:query").is_ok());
         assert!(guard.authorize("system:shutdown").is_err());
+    }
+
+    #[test]
+    fn validates_2026_07_28_header_routing_client_id_metadata_and_mrtr_tasks() {
+        let headers = McpRoutingHeaders::from_headers([
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "dlt645_read"),
+        ])
+        .unwrap();
+        assert_eq!(headers.required_scope(), "tool:dlt645_read");
+        let guard = ScopeGuard::new(["tool:dlt645_read", "tasks:read"]);
+        assert!(headers.authorize_gateway(&guard).is_ok());
+
+        let write_headers = McpRoutingHeaders::from_headers([
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "dlt645_write_calib"),
+        ])
+        .unwrap();
+        assert!(write_headers.authorize_gateway(&guard).is_err());
+
+        let doc = ClientIdMetadataDocument {
+            client_id: "https://nexa.dev/oauth/client.json".into(),
+            client_name: "Nexa Desktop".into(),
+            redirect_uris: vec!["http://127.0.0.1:49152/callback".into()],
+            grant_types: vec!["authorization_code".into()],
+            token_endpoint_auth_method: "none".into(),
+        };
+        assert!(doc.validate().is_ok());
+
+        let bad_doc = ClientIdMetadataDocument {
+            client_id: "http://insecure.example/client.json".into(),
+            ..doc
+        };
+        assert!(bad_doc.validate().is_err());
+
+        let mut mrtr = MultiRoundTripTask::start("task-99", "Confirm calibration write?");
+        assert!(mrtr.awaiting_client_input);
+        mrtr.apply_client_update("approved:operator-1", true).unwrap();
+        assert_eq!(mrtr.round, 2);
+        assert!(!mrtr.awaiting_client_input);
     }
 }

@@ -1,4 +1,5 @@
 mod codecs;
+mod session;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -39,13 +40,31 @@ fn parse_hex_bytes(hex: &str) -> anyhow::Result<Vec<u8>> {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut decode_hex: Option<String> = None;
+    let mut probe_tcp: Option<String> = None;
+    let mut replay_path: Option<PathBuf> = None;
+    let mut record_path: Option<PathBuf> = None;
     let mut db_path = env::temp_dir().join("nexa-meter-studio-v3.db");
     let mut headless = false;
     let mut json_out = false;
+    let mut ndjson_out = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--probe-tcp" => {
+                probe_tcp = Some(args.get(i + 1).context("--probe-tcp requires <host:port>")?.clone());
+                headless = true;
+                i += 2;
+            }
+            "--replay" => {
+                replay_path = Some(PathBuf::from(args.get(i + 1).context("--replay requires <file.jsonl>")?));
+                headless = true;
+                i += 2;
+            }
+            "--record" => {
+                record_path = Some(PathBuf::from(args.get(i + 1).context("--record requires <file.jsonl>")?));
+                i += 2;
+            }
             "--decode-hex" => {
                 decode_hex = Some(args.get(i + 1).context("--decode-hex requires hex bytes")?.clone());
                 i += 2;
@@ -55,6 +74,11 @@ fn main() -> anyhow::Result<()> {
                 i += 2;
             }
             "--headless" => {
+                headless = true;
+                i += 1;
+            }
+            "--ndjson" => {
+                ndjson_out = true;
                 headless = true;
                 i += 1;
             }
@@ -79,6 +103,25 @@ fn main() -> anyhow::Result<()> {
     protocols.register(Arc::new(Dlt645Codec))?;
     protocols.register(Arc::new(ModbusRtuCodec))?;
     protocols.register(Arc::new(ModbusTcpCodec))?;
+
+    if let Some(ref endpoint) = probe_tcp {
+        let res = session::probe_modbus_tcp(endpoint, 1, 1, 0, 4, 3000)?;
+        if let Some(ref rec_path) = record_path {
+            let mut rec = session::FrameRecorder::open(rec_path)?;
+            let tx = session::decode_hex(&res.tx_hex)?;
+            let rx = session::decode_hex(&res.rx_hex)?;
+            rec.record("TX", "modbus-tcp", &tx, "FC03 probe")?;
+            rec.record("RX", "modbus-tcp", &rx, &format!("regs={:?}", res.registers))?;
+        }
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
+
+    if let Some(ref rep_path) = replay_path {
+        let frames = session::replay_jsonl(rep_path, &protocols)?;
+        println!("{}", serde_json::to_string_pretty(&frames)?);
+        return Ok(());
+    }
 
     let mut decoded_frames = Vec::new();
     if let Some(hex) = decode_hex {
@@ -128,6 +171,29 @@ fn main() -> anyhow::Result<()> {
     )?;
 
     if headless {
+        if ndjson_out {
+        for (seq, frame) in decoded_frames.iter().enumerate() {
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "event": "frame_decoded",
+                    "seq": seq + 1,
+                    "protocol": frame.protocol_id,
+                    "summary": frame.summary,
+                    "metrics": frame.metrics,
+                }))?
+            );
+        }
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "event": "session_complete",
+                "decoded_count": decoded_frames.len(),
+                "exit_code": 0,
+            }))?
+        );
+        return Ok(());
+    }
         if json_out {
             println!("{}", serde_json::to_string_pretty(&decoded_frames)?);
         } else {

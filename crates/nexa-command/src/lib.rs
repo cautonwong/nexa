@@ -1,3 +1,6 @@
+pub mod keymap;
+pub use keymap::{ContextKeymap, KeymapAction, KeymapConflict, ContextKeymapLayer, KeymapRule};
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
