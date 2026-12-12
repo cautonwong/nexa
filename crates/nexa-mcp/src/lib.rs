@@ -1,12 +1,21 @@
 //! Model Context Protocol (MCP) Host runtime for Nexa desktop applications.
 
+pub mod enterprise;
 pub mod host;
 pub mod http;
 pub mod protocol;
 pub mod resilience;
+pub use enterprise::{
+    AccessGroup, CostCatalog, CrossServerToolset, EnterpriseDecision, EnterpriseMcpGovernor,
+    RiskTier, TeamPolicy, TeamSpendSnapshot,
+};
 pub use resilience::{CircuitBreaker, CircuitState, TokenBucketLimiter};
 pub mod spec_2026;
 pub mod transport;
+pub mod trifecta;
+pub use trifecta::{
+    CapabilityFlag, DeterministicPolicyEngine, PolicyDecision, ToolCallPolicy, ToolRiskProfile,
+};
 
 pub use http::StreamableHttpMcpTransport;
 pub use host::{ApprovalCallback, ConsentPolicy, McpAuditRecord, McpHost, McpHostError};
