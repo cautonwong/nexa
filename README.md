@@ -77,3 +77,29 @@ cargo run -p nexa-cli -- new my-console --archetype hardware --output ./my-conso
 ## License
 
 Apache-2.0
+
+## v4.0 旗舰生产级桌面套件与 CLI 工具链
+
+除 12 个核心微内核 crate 外，`apps/` 下提供 4 款生产级原生桌面与 CLI 双模应用（支持 GPUI 实时表格筛选、选中记录检查器联动、交互工具栏与 Toast 反馈）：
+
+- **`nexa-meter-studio`**：DL/T645-2007、Modbus RTU 与 Modbus TCP（7 字节 MBAP 头）协议编解码器，接入 `ProtocolRegistry` 接缝。
+- **`nexa-binary-inspector`**：PCAP、PCAPng（SHB/EPB 流）、ELF64（含 `.shstrtab` 节表解析）与 Intel HEX 固件校验分析器。
+- **`nexa-data-studio`**：SQLite WAL 引擎、只读安全 SQL 拦截、`EXPLAIN QUERY PLAN` 查询计划分析、游标分页、RFC-4180 CSV 导入/导出与 `VACUUM INTO` SHA-256 在线热备份。
+- **`nexa-agent-mission-control`**：MCP `2026-07-28` 多智能体审批控制台、SHA-256 防篡改审计链、OAuth 2.1 PKCE `S256`（RFC 7636）+ 最小权限 `ScopeGuard`，以及本地 HTTP/1.1 控制面服务（`--serve 127.0.0.1:8787`）。
+
+### 常用 CLI 命令
+
+```bash
+# 环境与 GPU/显示诊断
+cargo run -p nexa-cli -- doctor
+
+# 校验应用目录清单
+cargo run -p nexa-cli -- catalogue validate catalogue/nexa-apps.json
+
+# 插件生命周期管理（WASI 0.3 + SHA-256 + SemVer）
+cargo run -p nexa-cli -- plugin list --registry ./plugins
+cargo run -p nexa-cli -- plugin uninstall <plugin-id> --registry ./plugins
+
+# 启动 Agent 控制面 HTTP 服务
+cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
+```
