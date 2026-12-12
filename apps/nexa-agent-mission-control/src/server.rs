@@ -7,7 +7,8 @@ use nexa_sdk::core::{AuditLog, RbacError, RbacManager, authorize_and_audit};
 
 use anyhow::Context;
 use nexa_sdk::mcp::{ElicitationRequest, McpRoutingHeaders, ScopeGuard};
-use nexa_sdk::runtime::RuntimeMetrics;
+use std::collections::BTreeMap;
+use nexa_sdk::runtime::{RuntimeMetrics, SpanCollector, SpanRecord, TraceContext};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -93,6 +94,11 @@ fn security_context() -> &'static Mutex<ControlPlaneSecurity> {
     })
 }
 
+fn span_collector() -> &'static SpanCollector {
+    static SPANS: OnceLock<SpanCollector> = OnceLock::new();
+    SPANS.get_or_init(|| SpanCollector::new(256))
+}
+
 fn server_metrics() -> &'static RuntimeMetrics {
     static METRICS: OnceLock<RuntimeMetrics> = OnceLock::new();
     METRICS.get_or_init(|| RuntimeMetrics::new(256))
@@ -167,9 +173,34 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
         reader.read_exact(&mut body)?;
     }
 
+    let parent_ctx = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("traceparent"))
+        .and_then(|(_, v)| TraceContext::parse_traceparent(v).ok());
+    let span_ctx = match &parent_ctx {
+        Some(p) => p.child(),
+        None => TraceContext::new_root(),
+    };
+
     let (status, reason, payload) = dispatch_route(method, path, &headers, &body, state);
-    server_metrics().op_finished(started.elapsed().as_micros() as u64, status < 400);
-    write_json_response(&mut stream, status, reason, &payload)
+    let dur_us = started.elapsed().as_micros() as u64;
+    server_metrics().op_finished(dur_us, status < 400);
+
+    let mut attrs = BTreeMap::new();
+    attrs.insert("http.method".into(), method.to_string());
+    attrs.insert("http.route".into(), path.to_string());
+    attrs.insert("http.status_code".into(), status.to_string());
+    span_collector().record(SpanRecord {
+        trace_id: span_ctx.trace_id.clone(),
+        span_id: span_ctx.span_id.clone(),
+        parent_span_id: parent_ctx.map(|p| p.span_id),
+        name: format!("{method} {path}"),
+        duration_us: dur_us,
+        ok: status < 400,
+        attributes: attrs,
+    });
+
+    write_json_response_with_trace(&mut stream, status, reason, &payload, Some(&span_ctx.to_traceparent()))
 }
 
 fn dispatch_route(
@@ -180,6 +211,17 @@ fn dispatch_route(
     state: &Arc<Mutex<MissionControl>>,
 ) -> (u16, &'static str, Value) {
     match (method, path) {
+        ("GET", "/traces") => {
+            let spans = span_collector().snapshot();
+            (
+                200,
+                "OK",
+                json!({
+                    "count": spans.len(),
+                    "spans": spans,
+                }),
+            )
+        }
         ("GET", "/health") => {
             let mc = state.lock().unwrap();
             (
@@ -381,9 +423,22 @@ fn dispatch_route(
 }
 
 fn write_json_response(stream: &mut TcpStream, status: u16, reason: &str, body: &Value) -> anyhow::Result<()> {
+    write_json_response_with_trace(stream, status, reason, body, None)
+}
+
+fn write_json_response_with_trace(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    body: &Value,
+    traceparent: Option<&str>,
+) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec(body)?;
+    let trace_hdr = traceparent
+        .map(|tp| format!("traceparent: {tp}\r\n"))
+        .unwrap_or_default();
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2026-07-28\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2026-07-28\r\n{trace_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     stream.write_all(header.as_bytes())?;
@@ -614,6 +669,46 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(body["chain_valid"], true);
         assert!(body["count"].as_u64().unwrap() >= 3);
+
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn propagates_w3c_traceparent_header_and_exposes_recorded_spans() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(MissionControl::new(McpTaskPolicy::default())));
+        let st = Arc::clone(&state);
+
+        let handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                handle_connection(stream, &st).unwrap();
+            }
+        });
+
+        let incoming_tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(
+            format!("GET /health HTTP/1.1\r\nHost: localhost\r\ntraceparent: {incoming_tp}\r\n\r\n").as_bytes(),
+        )
+        .unwrap();
+        let mut raw = String::new();
+        s.read_to_string(&mut raw).unwrap();
+        let (head, _) = raw.split_once("\r\n\r\n").unwrap();
+        let resp_tp = head
+            .lines()
+            .find_map(|l| l.strip_prefix("traceparent: "))
+            .expect("response must include traceparent header");
+        let parsed = TraceContext::parse_traceparent(resp_tp).unwrap();
+        assert_eq!(parsed.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_ne!(parsed.span_id, "00f067aa0ba902b7");
+
+        let (code, body) = send_http(addr, "GET /traces HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert_eq!(code, 200);
+        assert!(body["count"].as_u64().unwrap() >= 1);
+        let spans = body["spans"].as_array().unwrap();
+        assert!(spans.iter().any(|sp| sp["trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"));
 
         handle.join().unwrap();
     }
