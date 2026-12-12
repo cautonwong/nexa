@@ -1,3 +1,5 @@
+pub mod seam;
+pub use seam::{ArchetypeDescriptor, ArchetypeProvider, ArchetypeRegistry, CatalogueEntry, CatalogueManifest, DecodedFrame, InspectorCardData, InspectorRegistry, InspectorWidgetProvider, ProtocolCodec, ProtocolDescriptor, ProtocolRegistry, SeamError};
 pub mod diagnostics;
 pub use diagnostics::{RotatingFileLogger, install_crash_hook, write_crash_report};
 use std::any::{Any, TypeId};
