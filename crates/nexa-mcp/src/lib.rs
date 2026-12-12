@@ -3,10 +3,12 @@
 pub mod host;
 pub mod http;
 pub mod protocol;
+pub mod spec_2026;
 pub mod transport;
 
 pub use http::StreamableHttpMcpTransport;
 pub use host::{ApprovalCallback, ConsentPolicy, McpAuditRecord, McpHost, McpHostError};
+pub use spec_2026::{ElicitationField, ElicitationRequest, MCP_PROTOCOL_VERSION_2026_07_28, McpSecurityError, McpTaskHandle, McpTaskPolicy, McpTaskRegistry, OAuth2PkceConfig, TaskStatus, validate_elicitation_request};
 pub use protocol::{
     InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse, MCP_PROTOCOL_VERSION,
     PromptDescriptor, ResourceDescriptor, ServerCapabilities, ToolCallResult, ToolDescriptor,
