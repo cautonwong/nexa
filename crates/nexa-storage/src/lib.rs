@@ -1,7 +1,9 @@
 //! Lightweight, atomic local KV / JSON document store with ordered schema migrations.
 
 pub mod sqlite;
+pub mod sync;
 pub use sqlite::{FtsSearchHit, SqliteDocumentStore};
+pub use sync::{ApplyReport, ChangeEntry, HlcClock, HlcTimestamp, LocalFirstStore, MergeStrategy, SyncBatch, SyncOpKind};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
