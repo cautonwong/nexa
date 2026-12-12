@@ -1,16 +1,17 @@
 {
-  "schema_version": "8.0.0",
+  "schema_version": "9.0.0",
   "entries": [
     {
       "id": "nexa-meter-studio",
       "kind": "app",
       "title": "Nexa Meter & Serial Studio",
-      "version": "8.0.0",
+      "version": "9.0.0",
       "archetype": "hardware-console",
       "protocols": [
         "dlt645-2007",
         "modbus-rtu",
-        "modbus-tcp"
+        "modbus-tcp",
+        "dlms-cosem-iec62056"
       ],
       "requires_mcp_consent": true
     },
@@ -18,7 +19,7 @@
       "id": "nexa-binary-inspector",
       "kind": "app",
       "title": "Nexa Binary & Packet Inspector",
-      "version": "8.0.0",
+      "version": "9.0.0",
       "archetype": "workbench",
       "protocols": [
         "pcap",
@@ -34,7 +35,7 @@
       "id": "nexa-data-studio",
       "kind": "app",
       "title": "Nexa Data & SQLite Studio",
-      "version": "8.0.0",
+      "version": "9.0.0",
       "archetype": "enterprise-app",
       "protocols": [
         "sqlite-wal",
@@ -46,7 +47,7 @@
       "id": "nexa-agent-mission-control",
       "kind": "app",
       "title": "Nexa Agent Mission Control",
-      "version": "8.0.0",
+      "version": "9.0.0",
       "archetype": "ai-workspace",
       "protocols": [
         "mcp-2026-07-28",

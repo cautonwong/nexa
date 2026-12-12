@@ -7,6 +7,8 @@
 
 pub mod metrics;
 pub mod snapshot;
+pub mod tracing;
+pub use tracing::{SpanCollector, SpanRecord, TraceContext, TraceContextError};
 pub use metrics::{MetricsSnapshot, RuntimeMetrics};
 pub use snapshot::SnapshotChannel;
 

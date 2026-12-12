@@ -132,3 +132,9 @@ cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
 - **离线加密快照封装与结构化 Diff**（`nexa-storage::snapshot_io`）：基于 Encrypt-then-MAC（`SHA256-CTR + HMAC-SHA256`）实现离线气隙环境下的配置/数据安全导出导入，并支持 `diff_snapshots` 键级差异分析。
 - **Agent 控制面 RBAC HTTP 闭环**（`nexa-agent-mission-control`）：实装 `POST /auth/login`（PBKDF2 签发 Bearer 令牌）、`POST /rbac/authorize` 与 `GET /rbac/audit`（实时返回 `chain_valid` 校验结果与防篡改日志）。
 - **SQLite 索引建议器与双库 Schema Diff**（`nexa-data-studio`）：新增 `--advise <db> <sql>`（解析 `EXPLAIN QUERY PLAN`，识别全表扫描与临时 B-Tree 排序并生成 `CREATE INDEX` 建议）和 `--schema-diff <db_a> <db_b>`（输出表/列/类型/索引差异与迁移 SQL 提示）。
+
+## v9.0 无障碍键盘焦点环、W3C 分布式追踪与国际电表 DLMS/COSEM
+
+- **GPUI 无障碍树审计与键盘焦点环导航**（`nexa-gpui::a11y`）：对齐 2026 年 12 月独立发布的 `zed-industries/gpui` 无障碍规范，实现 `A11yNode` / `FocusRing`（`Tab`/`Shift-Tab` 循环跳转并自动跳过禁用/隐藏控件）、`A11yPreferences`（`reduced_motion` 动画归零与字号缩放）以及 CI 级 `audit_a11y_tree` 门禁。
+- **零依赖 W3C TraceContext 与 OTLP JSONL 追踪**（`nexa-runtime::tracing` + `nexa-agent-mission-control`）：完整实现 W3C `traceparent` 解析/子 Span 派生与 `SpanCollector` JSONL 导出；Agent HTTP 控制面全链路透传 `traceparent` 响应头并开放 `GET /traces` 实时查询。
+- **国际电表标准 IEC 62056 DLMS/COSEM**（`nexa-meter-studio::dlms`）：新增 HDLC Type-3 成帧/解帧器（内置标准 CRC-16/X.25 `0x906E` 向量校验的 HCS/FCS）与 OBIS 6 字节字典解码（`--decode-obis` / `--encode-hdlc` / `--decode-hdlc`），实现 DL/T645-2007 + Modbus RTU/TCP + DLMS/COSEM 三大工业电力协议全覆盖。
