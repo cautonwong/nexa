@@ -59,6 +59,14 @@ pub struct StatusBarItem {
     pub align_right: bool,
 }
 
+/// An open workspace tab rendered by the interactive `TabBar`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceTab {
+    pub id: String,
+    pub title: String,
+    pub dirty: bool,
+}
+
 /// Interactive state machine for the global Command Palette (Cmd/Ctrl+K).
 #[derive(Debug, Clone, Default)]
 pub struct CommandPaletteState {
@@ -118,7 +126,7 @@ impl CommandPaletteState {
     }
 }
 
-/// Headless-testable view model driving the desktop shell (Sidebar, Dock, StatusBar, Palette).
+/// Headless-testable view model driving the desktop shell (Sidebar, Resizable Dock, TabBar, StatusBar, Palette).
 pub struct ShellViewModel {
     pub title: String,
     pub archetype: AppArchetype,
@@ -127,6 +135,8 @@ pub struct ShellViewModel {
     pub themes: Arc<ThemeRegistry>,
     pub palette: CommandPaletteState,
     pub status_items: Vec<StatusBarItem>,
+    pub open_tabs: Vec<WorkspaceTab>,
+    pub active_tab_index: usize,
     pub active_nav_item: String,
     pub show_inspector: bool,
     pub show_bottom_drawer: bool,
@@ -149,6 +159,16 @@ impl ShellViewModel {
             .cloned()
             .unwrap_or_else(|| "home".into());
         let is_dark = !matches!(archetype, AppArchetype::EnterpriseApp);
+        let engine_label = if cfg!(feature = "gpui-fast") {
+            "Engine: GPUI-Fast"
+        } else if cfg!(feature = "gpui-host") {
+            "Engine: GPUI-Kit"
+        } else {
+            "Engine: Headless"
+        };
+
+        let open_tabs = default_tabs_for_archetype(archetype);
+
         let status_items = vec![
             StatusBarItem {
                 id: "archetype".into(),
@@ -158,6 +178,11 @@ impl ShellViewModel {
             StatusBarItem {
                 id: "perspective".into(),
                 label: format!("Perspective: {}", perspective.name),
+                align_right: false,
+            },
+            StatusBarItem {
+                id: "engine".into(),
+                label: engine_label.into(),
                 align_right: false,
             },
             StatusBarItem {
@@ -192,11 +217,42 @@ impl ShellViewModel {
             themes,
             palette: CommandPaletteState::default(),
             status_items,
+            open_tabs,
+            active_tab_index: 0,
             active_nav_item,
             show_inspector: true,
             show_bottom_drawer: true,
             is_dark,
             toast_message: None,
+        }
+    }
+
+    pub fn open_tab(&mut self, id: impl Into<String>, title: impl Into<String>) {
+        let id = id.into();
+        if let Some(pos) = self.open_tabs.iter().position(|t| t.id == id) {
+            self.active_tab_index = pos;
+            return;
+        }
+        self.open_tabs.push(WorkspaceTab {
+            id,
+            title: title.into(),
+            dirty: false,
+        });
+        self.active_tab_index = self.open_tabs.len() - 1;
+    }
+
+    pub fn select_tab(&mut self, index: usize) {
+        if index < self.open_tabs.len() {
+            self.active_tab_index = index;
+        }
+    }
+
+    pub fn close_tab(&mut self, index: usize) {
+        if index < self.open_tabs.len() && self.open_tabs.len() > 1 {
+            self.open_tabs.remove(index);
+            if self.active_tab_index >= self.open_tabs.len() {
+                self.active_tab_index = self.open_tabs.len() - 1;
+            }
         }
     }
 
@@ -222,6 +278,33 @@ impl ShellViewModel {
         } else {
             self.status_items.push(item);
         }
+    }
+}
+
+fn default_tabs_for_archetype(archetype: AppArchetype) -> Vec<WorkspaceTab> {
+    match archetype {
+        AppArchetype::Workbench => vec![
+            WorkspaceTab { id: "lib.rs".into(), title: "crates/nexa-core/src/lib.rs".into(), dirty: true },
+            WorkspaceTab { id: "workspace.rs".into(), title: "crates/nexa-workspace/src/lib.rs".into(), dirty: false },
+            WorkspaceTab { id: "sync.rs".into(), title: "crates/nexa-storage/src/sync.rs".into(), dirty: false },
+        ],
+        AppArchetype::Dashboard => vec![
+            WorkspaceTab { id: "overview".into(), title: "Live Telemetry".into(), dirty: false },
+            WorkspaceTab { id: "alerts".into(), title: "Anomaly Alerts".into(), dirty: false },
+        ],
+        AppArchetype::AiWorkspace => vec![
+            WorkspaceTab { id: "agent".into(), title: "MCP Agent Thread".into(), dirty: false },
+            WorkspaceTab { id: "tools".into(), title: "Connected MCP Tools".into(), dirty: false },
+        ],
+        AppArchetype::HardwareConsole => vec![
+            WorkspaceTab { id: "dlt645".into(), title: "COM4 · DL/T645-2007 Live".into(), dirty: false },
+            WorkspaceTab { id: "registers".into(), title: "Calibration Registers".into(), dirty: true },
+            WorkspaceTab { id: "mcp-diag".into(), title: "MCP Diagnostics & Sync".into(), dirty: false },
+        ],
+        AppArchetype::EnterpriseApp => vec![
+            WorkspaceTab { id: "approvals".into(), title: "PO Approvals Queue".into(), dirty: false },
+            WorkspaceTab { id: "audit".into(), title: "Compliance Audit Log".into(), dirty: false },
+        ],
     }
 }
 
@@ -260,18 +343,23 @@ impl HostLaunchConfig {
     }
 }
 
-/// Launches the real GPU-accelerated desktop window using `gpui-kit` v0.13.0.
+/// Launches the real GPU-accelerated desktop window using `gpui-kit` v0.13.0,
+/// complete with native OS menus, draggable `h_resizable` split panes, and `TabBar`.
 #[cfg(feature = "gpui-host")]
 pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     extern crate gpui_kit as gpui;
     use gpui_kit::assets::Assets;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::label::Label;
+    use gpui_kit::component::resizable::{h_resizable, resizable_panel};
     use gpui_kit::component::sidebar::{
         Sidebar, SidebarCollapsible, SidebarHeader, SidebarMenu, SidebarMenuItem,
     };
+    use gpui_kit::component::tab::{Tab, TabBar};
     use gpui_kit::component::{ActiveTheme, IconName, Theme, ThemeMode, *};
     use gpui_kit::*;
+
+    gpui_kit::actions!(nexa_shell, [QuitApp, OpenCommandPalette, ToggleSidebarAction]);
 
     struct NexaShellRoot {
         vm: ShellViewModel,
@@ -378,6 +466,22 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         ),
                 );
 
+            let tab_bar = TabBar::new("nexa-workspace-tabs")
+                .underline()
+                .selected_index(self.vm.active_tab_index)
+                .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                    this.vm.select_tab(*idx);
+                    cx.notify();
+                }))
+                .children(self.vm.open_tabs.iter().map(|tab| {
+                    let label = if tab.dirty {
+                        format!("{} •", tab.title)
+                    } else {
+                        tab.title.clone()
+                    };
+                    Tab::new().label(label)
+                }));
+
             let body = archetypes::render_archetype_body(
                 self.vm.archetype,
                 self.vm.is_dark,
@@ -423,15 +527,44 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .flex_1()
                 .size_full()
                 .child(topbar)
+                .child(
+                    div()
+                        .px_3()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(tab_bar),
+                )
                 .child(div().flex_1().p_3().flex().flex_col().child(body))
                 .child(status_bar);
+
+            let workspace_split = if collapsed {
+                h_flex().flex_1().size_full().child(sidebar).child(main_column).into_any_element()
+            } else {
+                h_resizable("nexa-shell-split")
+                    .child(
+                        resizable_panel()
+                            .size(px(220.0))
+                            .size_range(px(160.0)..px(360.0))
+                            .child(sidebar),
+                    )
+                    .child(resizable_panel().child(main_column))
+                    .into_any_element()
+            };
 
             let mut root = v_flex()
                 .relative()
                 .size_full()
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
-                .child(h_flex().flex_1().size_full().child(sidebar).child(main_column));
+                .on_action(cx.listener(|this, _: &OpenCommandPalette, _, cx| {
+                    this.vm.open_command_palette();
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &ToggleSidebarAction, _, cx| {
+                    this.vm.toggle_sidebar();
+                    cx.notify();
+                }))
+                .child(workspace_split);
 
             if self.vm.palette.open {
                 let matches = self.vm.palette.matches.clone();
@@ -484,11 +617,28 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     }
 
     let initial_dark = !matches!(config.archetype, AppArchetype::EnterpriseApp);
+    let app_title = config.title.clone();
 
     gpui_kit::application()
         .with_assets(Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.on_action(|_: &QuitApp, cx| cx.quit());
+            cx.set_menus(vec![
+                Menu {
+                    name: app_title.clone().into(),
+                    disabled: false,
+                    items: vec![MenuItem::action("Quit", QuitApp)],
+                },
+                Menu {
+                    name: "View".into(),
+                    disabled: false,
+                    items: vec![
+                        MenuItem::action("Command Palette", OpenCommandPalette),
+                        MenuItem::action("Toggle Sidebar", ToggleSidebarAction),
+                    ],
+                },
+            ]);
             Theme::change(
                 if initial_dark {
                     ThemeMode::Dark
@@ -530,10 +680,11 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     );
     let palette = vm.color_palette();
     println!(
-        "[nexa-gpui:headless] Booted `{}` | archetype={} | perspective={} | sidebar={} | bg=#{:06x} | status_items={} | viewport={}x{}",
+        "[nexa-gpui:headless] Booted `{}` | archetype={} | perspective={} | tabs={} | sidebar={} | bg=#{:06x} | status_items={} | viewport={}x{}",
         vm.title,
         vm.archetype.as_str(),
         config.perspective.name,
+        vm.open_tabs.len(),
         vm.sidebar_visible(),
         palette.background,
         vm.status_items.len(),
@@ -556,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_view_model_drives_palette_and_sidebar() {
+    fn shell_view_model_drives_palette_tabs_and_sidebar() {
         let ws = Arc::new(WorkspaceManager::with_default_archetype(
             AppArchetype::Workbench,
         ));
@@ -578,6 +729,14 @@ mod tests {
         assert!(vm.sidebar_visible());
         assert!(!vm.toggle_sidebar());
         assert!(!vm.sidebar_visible());
+
+        assert_eq!(vm.open_tabs.len(), 3);
+        vm.open_tab("readme", "README.md");
+        assert_eq!(vm.open_tabs.len(), 4);
+        assert_eq!(vm.active_tab_index, 3);
+        vm.close_tab(3);
+        assert_eq!(vm.open_tabs.len(), 3);
+        assert_eq!(vm.active_tab_index, 2);
 
         vm.open_command_palette();
         assert!(vm.palette.open);

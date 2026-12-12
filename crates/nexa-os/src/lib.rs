@@ -7,8 +7,10 @@
 //! - Auto-updater manifest & semver comparison
 
 pub mod ipc;
+pub mod menu;
 pub mod vault;
 pub use ipc::{IpcActivationPayload, SingleInstanceIpcServer};
+pub use menu::{AppMenuSpec, KeyringBackendKind, MenuEntry, MenuSection, OsKeyringBridge};
 pub use vault::{DesktopBridge, DesktopNotification, EncryptedFileSecretStore, FileDialogSpec, SystemDesktopBridge, sha256_hex, verify_and_apply_staged_update};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
