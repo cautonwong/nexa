@@ -2,13 +2,13 @@ mod craft;
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use craft::{CraftSpec, run_craft_pipeline};
-use nexa_core::{AppArchetype, ArchetypeRegistry};
+use nexa_core::{AppArchetype, ArchetypeRegistry, CatalogueManifest};
 use nexa_gpui::verify_png_artifact;
-use nexa_plugin::{Capability, install_plugin_package, list_installed_plugins, pack_plugin, uninstall_plugin_package, verify_plugin_package};
+use nexa_plugin::{Capability, install_plugin_package, list_installed_plugins, pack_plugin, parse_semver, uninstall_plugin_package, verify_plugin_package};
 use nexa_workspace::WorkspacePerspective;
 
 fn print_usage() {
@@ -92,6 +92,72 @@ fn main() -> anyhow::Result<()> {{
         out_dir.display()
     );
     Ok(())
+}
+
+
+fn collect_doctor_report() -> serde_json::Value {
+    let rustc_ver = std::process::Command::new("rustc")
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "unavailable".into());
+    let cargo_ver = std::process::Command::new("cargo")
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "unavailable".into());
+    let wayland = env::var("WAYLAND_DISPLAY").ok();
+    let x11 = env::var("DISPLAY").ok();
+    let vulkan_icd_dir = Path::new("/usr/share/vulkan/icd.d").exists();
+    serde_json::json!({
+        "nexa_cli_version": env!("CARGO_PKG_VERSION"),
+        "os": env::consts::OS,
+        "arch": env::consts::ARCH,
+        "rustc": rustc_ver,
+        "cargo": cargo_ver,
+        "display": {
+            "wayland": wayland,
+            "x11": x11,
+            "headless_mode_recommended": wayland.is_none() && x11.is_none(),
+        },
+        "gpu": {
+            "vulkan_icd_dir_present": vulkan_icd_dir,
+        }
+    })
+}
+
+fn validate_catalogue_file(path: &Path) -> anyhow::Result<serde_json::Value> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("failed to read catalogue file {}", path.display()))?;
+    let manifest: CatalogueManifest = serde_json::from_str(&raw)
+        .with_context(|| format!("invalid catalogue JSON in {}", path.display()))?;
+    manifest
+        .validate()
+        .map_err(|e| anyhow::anyhow!("catalogue validation failed: {e}"))?;
+    parse_semver(&manifest.schema_version)
+        .map_err(|e| anyhow::anyhow!("invalid schema_version: {e}"))?;
+    for entry in &manifest.entries {
+        parse_semver(&entry.version)
+            .map_err(|e| anyhow::anyhow!("invalid version on `{}`: {e}", entry.id))?;
+        let valid_arch = matches!(
+            entry.archetype.as_str(),
+            "workbench" | "ai-workspace" | "hardware-console" | "enterprise-app" | "creative-studio"
+        );
+        if !valid_arch {
+            bail!("unknown archetype `{}` on catalogue entry `{}`", entry.archetype, entry.id);
+        }
+    }
+    Ok(serde_json::json!({
+        "valid": true,
+        "path": path.display().to_string(),
+        "schema_version": manifest.schema_version,
+        "entries_count": manifest.entries.len(),
+        "entry_ids": manifest.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+    }))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -245,6 +311,22 @@ fn main() -> anyhow::Result<()> {
                 other => bail!("unknown plugin subcommand `{other}`"),
             }
         }
+        "doctor" => {
+            println!("{}", serde_json::to_string_pretty(&collect_doctor_report())?);
+            Ok(())
+        }
+        "catalogue" => {
+            let sub = args.get(1).context("missing catalogue subcommand (validate)")?;
+            match sub.as_str() {
+                "validate" => {
+                    let path = PathBuf::from(args.get(2).context("usage: nexa-cli catalogue validate <path.json>")?);
+                    let report = validate_catalogue_file(&path)?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                    Ok(())
+                }
+                other => bail!("unknown catalogue subcommand `{other}`"),
+            }
+        }
         other => bail!("unknown subcommand `{other}`. Run `nexa-cli --help`."),
     }
 }
@@ -274,6 +356,37 @@ mod tests {
             assert_eq!(perspective.archetype, archetype);
             perspective.validate().unwrap();
         }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn doctor_and_catalogue_validator_verify_real_manifest_and_reject_bad_archetype() {
+        let report = collect_doctor_report();
+        assert_eq!(report["os"], env::consts::OS);
+        assert!(report["nexa_cli_version"].as_str().is_some());
+
+        let base = std::env::temp_dir().join("nexa-cli-catalogue-test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let good_path = base.join("good.json");
+        fs::write(
+            &good_path,
+            r#"{"schema_version":"4.0.0","entries":[{"id":"demo-app","kind":"app","title":"Demo","version":"4.0.0","archetype":"workbench","protocols":["elf64"],"requires_mcp_consent":false}]}"#,
+        )
+        .unwrap();
+        let ok_res = validate_catalogue_file(&good_path).unwrap();
+        assert_eq!(ok_res["valid"], true);
+        assert_eq!(ok_res["entries_count"], 1);
+
+        let bad_path = base.join("bad.json");
+        fs::write(
+            &bad_path,
+            r#"{"schema_version":"4.0.0","entries":[{"id":"bad-app","kind":"app","title":"Bad","version":"4.0.0","archetype":"nonexistent","protocols":[],"requires_mcp_consent":false}]}"#,
+        )
+        .unwrap();
+        assert!(validate_catalogue_file(&bad_path).is_err());
+
         let _ = fs::remove_dir_all(&base);
     }
 }
