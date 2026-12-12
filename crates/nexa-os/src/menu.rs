@@ -145,14 +145,75 @@ impl OsKeyringBridge {
 
 impl SecretStore for OsKeyringBridge {
     fn set_secret(&self, service: &str, account: &str, secret: &str) -> anyhow::Result<()> {
+        match self.backend {
+            KeyringBackendKind::MacOsKeychain => {
+                let status = Command::new("security")
+                    .args(["add-generic-password", "-U", "-s", service, "-a", account, "-w", secret])
+                    .status()?;
+                if status.success() {
+                    return Ok(());
+                }
+            }
+            KeyringBackendKind::LinuxSecretService => {
+                use std::io::Write;
+                use std::process::Stdio;
+                if let Ok(mut child) = Command::new("secret-tool")
+                    .args(["store", "--label", service, "service", service, "account", account])
+                    .stdin(Stdio::piped())
+                    .spawn()
+                {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(secret.as_bytes());
+                    }
+                    if child.wait().map(|s| s.success()).unwrap_or(false) {
+                        return Ok(());
+                    }
+                }
+            }
+            KeyringBackendKind::WindowsCredentialManager | KeyringBackendKind::EncryptedFileFallback => {}
+        }
         self.fallback.set_secret(service, account, secret)
     }
 
     fn get_secret(&self, service: &str, account: &str) -> Result<String, OsError> {
+        match self.backend {
+            KeyringBackendKind::MacOsKeychain => {
+                if let Ok(out) = Command::new("security")
+                    .args(["find-generic-password", "-s", service, "-a", account, "-w"])
+                    .output()
+                    && out.status.success()
+                {
+                    return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+                }
+            }
+            KeyringBackendKind::LinuxSecretService => {
+                if let Ok(out) = Command::new("secret-tool")
+                    .args(["lookup", "service", service, "account", account])
+                    .output()
+                    && out.status.success()
+                {
+                    return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+                }
+            }
+            KeyringBackendKind::WindowsCredentialManager | KeyringBackendKind::EncryptedFileFallback => {}
+        }
         self.fallback.get_secret(service, account)
     }
 
     fn delete_secret(&self, service: &str, account: &str) -> anyhow::Result<()> {
+        match self.backend {
+            KeyringBackendKind::MacOsKeychain => {
+                let _ = Command::new("security")
+                    .args(["delete-generic-password", "-s", service, "-a", account])
+                    .status();
+            }
+            KeyringBackendKind::LinuxSecretService => {
+                let _ = Command::new("secret-tool")
+                    .args(["clear", "service", service, "account", account])
+                    .status();
+            }
+            KeyringBackendKind::WindowsCredentialManager | KeyringBackendKind::EncryptedFileFallback => {}
+        }
         self.fallback.delete_secret(service, account)
     }
 }

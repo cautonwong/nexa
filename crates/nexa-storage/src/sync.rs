@@ -189,6 +189,11 @@ impl LocalFirstStore {
             );
             CREATE TABLE IF NOT EXISTS _nexa_lf_applied_ops (
                 op_id TEXT PRIMARY KEY
+            );
+            CREATE TABLE IF NOT EXISTS _nexa_sync_peers (
+                peer_id TEXT PRIMARY KEY,
+                last_pushed_seq INTEGER NOT NULL DEFAULT 0,
+                last_pulled_seq INTEGER NOT NULL DEFAULT 0
             );",
         )?;
         Ok(Self {
@@ -273,6 +278,69 @@ impl LocalFirstStore {
             Some((Some(raw), 0)) => Ok(Some(serde_json::from_str(&raw)?)),
             _ => Ok(None),
         }
+    }
+
+
+    pub fn get_peer_cursors(&self, peer_id: &str) -> anyhow::Result<(i64, i64)> {
+        let guard = self.inner.lock().expect("sync lock poisoned");
+        let row: Option<(i64, i64)> = guard
+            .conn
+            .query_row(
+                "SELECT last_pushed_seq, last_pulled_seq FROM _nexa_sync_peers WHERE peer_id = ?1",
+                params![peer_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.unwrap_or((0, 0)))
+    }
+
+    pub fn set_peer_cursors(
+        &self,
+        peer_id: &str,
+        last_pushed_seq: i64,
+        last_pulled_seq: i64,
+    ) -> anyhow::Result<()> {
+        let guard = self.inner.lock().expect("sync lock poisoned");
+        guard.conn.execute(
+            "INSERT INTO _nexa_sync_peers (peer_id, last_pushed_seq, last_pulled_seq)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(peer_id) DO UPDATE SET
+                last_pushed_seq = excluded.last_pushed_seq,
+                last_pulled_seq = excluded.last_pulled_seq",
+            params![peer_id, last_pushed_seq, last_pulled_seq],
+        )?;
+        Ok(())
+    }
+
+    /// Re-records an applied remote entry into this hub's changelog so other peers can pull it.
+    pub fn record_replicated_entry(
+        &self,
+        entry: &ChangeEntry,
+        resolved_payload: Option<Value>,
+    ) -> anyhow::Result<()> {
+        let guard = self.inner.lock().expect("sync lock poisoned");
+        let kind_str = match entry.kind {
+            SyncOpKind::Upsert => "upsert",
+            SyncOpKind::Delete => "delete",
+        };
+        let payload_str = resolved_payload
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let hlc_str = entry.hlc.encode();
+        guard.conn.execute(
+            "INSERT OR IGNORE INTO _nexa_lf_changelog (op_id, collection, doc_id, kind, payload, hlc)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                entry.op_id,
+                entry.collection,
+                entry.doc_id,
+                kind_str,
+                payload_str,
+                hlc_str
+            ],
+        )?;
+        Ok(())
     }
 
     /// Exports all local changes strictly after `since_seq`.

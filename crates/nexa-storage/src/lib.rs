@@ -2,7 +2,9 @@
 
 pub mod sqlite;
 pub mod sync;
+pub mod sync_http;
 pub use sqlite::{FtsSearchHit, SqliteDocumentStore};
+pub use sync_http::{SyncHttpClient, SyncHttpServer};
 pub use sync::{ApplyReport, ChangeEntry, HlcClock, HlcTimestamp, LocalFirstStore, MergeStrategy, SyncBatch, SyncOpKind};
 use std::collections::BTreeMap;
 use std::fs;

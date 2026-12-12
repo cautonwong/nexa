@@ -1,9 +1,11 @@
 //! Model Context Protocol (MCP) Host runtime for Nexa desktop applications.
 
 pub mod host;
+pub mod http;
 pub mod protocol;
 pub mod transport;
 
+pub use http::StreamableHttpMcpTransport;
 pub use host::{ApprovalCallback, ConsentPolicy, McpAuditRecord, McpHost, McpHostError};
 pub use protocol::{
     InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse, MCP_PROTOCOL_VERSION,

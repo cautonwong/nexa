@@ -13,3 +13,4 @@ gpui-fast = ["nexa-sdk/gpui-fast"]
 anyhow.workspace = true
 nexa-sdk.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true

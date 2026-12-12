@@ -1,3 +1,6 @@
+pub mod dlt645;
+pub mod serial;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 

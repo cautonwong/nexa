@@ -177,14 +177,16 @@ pub struct FileDialogSpec {
     pub multiple: bool,
 }
 
-/// Cross-platform OS desktop actions (URL launcher, file reveal, notifications).
+/// Cross-platform OS desktop actions (URL launcher, file reveal, native dialogs, notifications).
 pub trait DesktopBridge: Send + Sync + 'static {
     fn open_external_url(&self, url: &str) -> anyhow::Result<()>;
     fn reveal_in_file_manager(&self, path: &Path) -> anyhow::Result<()>;
     fn send_notification(&self, notification: DesktopNotification) -> anyhow::Result<()>;
+    fn open_file_dialog(&self, spec: &FileDialogSpec) -> anyhow::Result<Vec<PathBuf>>;
 }
 
-/// Production desktop bridge delegating URL/path launching to the OS (`open` crate).
+/// Production desktop bridge delegating URL/path launching, native file dialogs,
+/// and OS notifications to native platform utilities (`open`, `osascript`, `zenity`/`notify-send`, PowerShell).
 #[derive(Default)]
 pub struct SystemDesktopBridge;
 
@@ -200,12 +202,95 @@ impl DesktopBridge for SystemDesktopBridge {
     }
 
     fn send_notification(&self, notification: DesktopNotification) -> anyhow::Result<()> {
-        // Non-blocking fallback log when desktop notification daemon is unavailable.
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!(
+                "display notification {:?} with title {:?}",
+                notification.body, notification.title
+            );
+            if std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                return Ok(());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                if std::process::Command::new("notify-send")
+                    .args([&notification.title, &notification.body])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+                {
+                    return Ok(());
+                }
+            }
+        }
         eprintln!(
             "[nexa-os:notify] {} — {}",
             notification.title, notification.body
         );
         Ok(())
+    }
+
+    fn open_file_dialog(&self, spec: &FileDialogSpec) -> anyhow::Result<Vec<PathBuf>> {
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!("POSIX path of (choose file with prompt {:?})", spec.title);
+            if let Ok(out) = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .output()
+                && out.status.success()
+            {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !p.is_empty() {
+                    return Ok(vec![PathBuf::from(p)]);
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                let mut args = vec!["--file-selection", "--title", &spec.title];
+                if spec.multiple {
+                    args.push("--multiple");
+                }
+                if let Ok(out) = std::process::Command::new("zenity").args(&args).output()
+                    && out.status.success()
+                {
+                    let paths: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
+                        .trim()
+                        .split('|')
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                        .collect();
+                    return Ok(paths);
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let ps = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = {:?}; if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}",
+                spec.title
+            );
+            if let Ok(out) = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &ps])
+                .output()
+                && out.status.success()
+            {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !p.is_empty() {
+                    return Ok(vec![PathBuf::from(p)]);
+                }
+            }
+        }
+        let _ = spec;
+        Ok(Vec::new())
     }
 }
 
