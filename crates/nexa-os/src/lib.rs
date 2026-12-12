@@ -6,6 +6,10 @@
 //! - Credential store trait (Keyring / Credential Manager / Secret Service)
 //! - Auto-updater manifest & semver comparison
 
+pub mod ipc;
+pub mod vault;
+pub use ipc::{IpcActivationPayload, SingleInstanceIpcServer};
+pub use vault::{DesktopBridge, DesktopNotification, EncryptedFileSecretStore, FileDialogSpec, SystemDesktopBridge, sha256_hex, verify_and_apply_staged_update};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};

@@ -1,3 +1,5 @@
+pub mod diagnostics;
+pub use diagnostics::{RotatingFileLogger, install_crash_hook, write_crash_report};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};

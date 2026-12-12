@@ -1,0 +1,737 @@
+//! Archetype-specific rich GPUI views rendered inside `NexaShellRoot`.
+//! Each of the 5 target PC software archetypes gets a tailored multi-pane desktop UI
+//! built with real `gpui-kit` components and native GPUI flexbox/color primitives.
+
+extern crate gpui_kit as gpui;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme, *};
+use gpui_kit::*;
+use nexa_core::AppArchetype;
+
+fn badge(text: impl Into<SharedString>, bg: u32, fg: u32) -> impl IntoElement {
+    div()
+        .px_2()
+        .py(px(2.0))
+        .rounded_sm()
+        .bg(rgb(bg))
+        .text_color(rgb(fg))
+        .text_xs()
+        .child(text.into())
+}
+
+fn section_title(text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
+    div()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(text.into())
+}
+
+pub fn render_archetype_body(
+    archetype: AppArchetype,
+    is_dark: bool,
+    show_inspector: bool,
+    show_bottom: bool,
+    cx: &App,
+) -> AnyElement {
+    match archetype {
+        AppArchetype::Workbench => {
+            render_workbench(is_dark, show_inspector, show_bottom, cx).into_any_element()
+        }
+        AppArchetype::Dashboard => {
+            render_dashboard(is_dark, show_inspector, show_bottom, cx).into_any_element()
+        }
+        AppArchetype::AiWorkspace => {
+            render_ai_workspace(is_dark, show_inspector, show_bottom, cx).into_any_element()
+        }
+        AppArchetype::HardwareConsole => {
+            render_hardware_console(is_dark, show_inspector, show_bottom, cx).into_any_element()
+        }
+        AppArchetype::EnterpriseApp => {
+            render_enterprise_app(is_dark, show_inspector, show_bottom, cx).into_any_element()
+        }
+    }
+}
+
+fn render_workbench(
+    is_dark: bool,
+    show_inspector: bool,
+    show_bottom: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
+    let editor_bg = if is_dark { 0x0d1117 } else { 0xffffff };
+    let border_col = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
+
+    let code_lines: &[(&str, &str, u32)] = &[
+        ("01", "use nexa_sdk::{NexaAppBuilder, core::AppArchetype};", 0x79c0ff),
+        ("02", "use nexa_sdk::storage::SqliteDocumentStore;", 0x79c0ff),
+        ("03", "", 0x8b949e),
+        ("04", "// Microkernel service wiring + FTS5 full-text index", 0x8b949e),
+        ("05", "pub fn boot_workbench() -> anyhow::Result<()> {", 0xff7b72),
+        ("06", "    let app = NexaAppBuilder::new(\"com.nexa.ide\", \"Nexa IDE\",", 0xe6edf3),
+        ("07", "        AppArchetype::Workbench).build()?;", 0xd2a8ff),
+        ("08", "    let db = SqliteDocumentStore::open_in_memory()?;", 0xa5d6ff),
+        ("09", "    let hits = db.search_fts(\"Lavapipe\", 10)?;", 0x7ee787),
+        ("10", "    app.run()", 0xffa657),
+        ("11", "}", 0xff7b72),
+    ];
+
+    let editor = v_flex()
+        .flex_1()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(editor_bg))
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .bg(rgb(surface))
+                .border_b_1()
+                .border_color(border_col)
+                .child(badge("lib.rs  ●", 0x1f6feb, 0xffffff))
+                .child(badge("sqlite.rs", 0x21262d, 0x8b949e))
+                .child(badge("process_host.rs", 0x21262d, 0x8b949e)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .p_3()
+                .gap_1()
+                .children(code_lines.iter().map(|(ln, code, col)| {
+                    let text_col = if is_dark { *col } else { 0x1f2328 };
+                    h_flex()
+                        .gap_3()
+                        .text_sm()
+                        .child(div().w(px(28.0)).text_color(muted).child(*ln))
+                        .child(div().text_color(rgb(text_col)).child(*code))
+                })),
+        );
+
+    let inspector = v_flex()
+        .w(px(260.0))
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .p_3()
+        .gap_2()
+        .child(section_title("PLUGIN & RUNTIME INSPECTOR", muted))
+        .child(
+            v_flex()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .gap_1()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(Label::new("JS Inspector Panel"))
+                        .child(badge("Active", 0x1b4721, 0x56d364)),
+                )
+                .child(div().text_xs().text_color(muted).child("Cap: DockPanelMount")),
+        )
+        .child(
+            v_flex()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .gap_1()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(Label::new("Out-of-Process RPC"))
+                        .child(badge("Isolated", 0x1c3d5a, 0x58a6ff)),
+                )
+                .child(div().text_xs().text_color(muted).child("Crash boundary enabled")),
+        )
+        .child(
+            v_flex()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .gap_1()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(Label::new("SQLite + FTS5"))
+                        .child(badge("WAL Mode", 0x3b2e13, 0xe3b341)),
+                )
+                .child(div().text_xs().text_color(muted).child("Full-text index ready")),
+        );
+
+    let bottom = v_flex()
+        .h(px(140.0))
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(editor_bg))
+        .p_3()
+        .gap_1()
+        .child(
+            h_flex()
+                .justify_between()
+                .child(section_title("TERMINAL · LIVE TELEMETRY", muted))
+                .child(badge("32 passed · 0 failed", 0x1b4721, 0x56d364)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(0x7ee787))
+                .child("$ cargo test --workspace"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child("   nexa-os::ipc::tests ... ok  |  nexa-plugin::process_host ... ok  |  nexa-storage::sqlite ... ok"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(0x79c0ff))
+                .child("[demo.inspect_workspace] status=healthy panels=3 plugins=1"),
+        );
+
+    let mut top_row = h_flex().flex_1().min_w_0().items_stretch().gap_3().child(editor);
+    if show_inspector {
+        top_row = top_row.child(inspector);
+    }
+    let mut root = v_flex().flex_1().gap_3().child(top_row);
+    if show_bottom {
+        root = root.child(bottom);
+    }
+    root
+}
+
+fn render_dashboard(
+    is_dark: bool,
+    show_inspector: bool,
+    show_bottom: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
+    let border_col = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
+
+    let kpis = [
+        ("NVDA", "$142.85", "+3.42%", 0x1b4721, 0x56d364),
+        ("BTC-USD", "$98,420", "+1.85%", 0x1b4721, 0x56d364),
+        ("FEED LATENCY", "3.8 ms", "P99 6.1ms", 0x1c3d5a, 0x58a6ff),
+        ("ORDERBOOK", "12,000", "Synced", 0x3b2e13, 0xe3b341),
+    ];
+
+    let kpi_row = h_flex().gap_3().children(kpis.iter().map(|(k, v, d, bg, fg)| {
+        v_flex()
+            .flex_1()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(border_col)
+            .bg(rgb(surface))
+            .gap_1()
+            .child(div().text_xs().text_color(muted).child(*k))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_lg().font_weight(FontWeight::BOLD).child(*v))
+                    .child(badge(*d, *bg, *fg)),
+            )
+    }));
+
+    let watchlist_rows = [
+        ("NVDA", "NVIDIA Corp.", "$142.85", "+3.42%", true),
+        ("AAPL", "Apple Inc.", "$238.10", "+0.84%", true),
+        ("MSFT", "Microsoft", "$452.30", "-0.41%", false),
+        ("BTC-USD", "Bitcoin Spot", "$98,420", "+1.85%", true),
+        ("ETH-USD", "Ethereum Spot", "$3,680", "-0.92%", false),
+    ];
+
+    let watchlist = v_flex()
+        .flex_1()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .gap_2()
+        .child(section_title("LIVE WATCHLIST · COMPACT DENSITY", muted))
+        .children(watchlist_rows.iter().map(|(sym, name, price, chg, up)| {
+            let (bg, fg) = if *up {
+                (0x1b4721, 0x56d364)
+            } else {
+                (0x4c1d24, 0xff7b72)
+            };
+            h_flex()
+                .py_1()
+                .px_2()
+                .justify_between()
+                .items_center()
+                .border_b_1()
+                .border_color(border_col)
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().w(px(72.0)).font_weight(FontWeight::SEMIBOLD).child(*sym))
+                        .child(div().text_sm().text_color(muted).child(*name)),
+                )
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(div().text_sm().child(*price))
+                        .child(badge(*chg, bg, fg)),
+                )
+        }));
+
+    let depth_levels = [
+        ("ASK 142.92", 180.0_f32, 0x7f1d1d, "1,420"),
+        ("ASK 142.90", 130.0_f32, 0x991b1b, "980"),
+        ("ASK 142.88", 90.0_f32, 0xb91c1c, "640"),
+        ("BID 142.85", 150.0_f32, 0x166534, "1,280"),
+        ("BID 142.83", 195.0_f32, 0x15803d, "1,850"),
+        ("BID 142.80", 220.0_f32, 0x14532d, "2,410"),
+    ];
+
+    let orderbook = v_flex()
+        .w(px(300.0))
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .gap_2()
+        .child(section_title("ORDERBOOK DEPTH (NVDA)", muted))
+        .children(depth_levels.iter().map(|(lvl, w, col, qty)| {
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_xs()
+                .child(div().w(px(76.0)).text_color(muted).child(*lvl))
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(14.0))
+                        .rounded_xs()
+                        .bg(rgb(0x0d1117))
+                        .child(div().w(px(*w * 0.65)).h_full().rounded_xs().bg(rgb(*col))),
+                )
+                .child(div().w(px(42.0)).child(*qty))
+        }));
+
+    let mut mid = h_flex().flex_1().min_w_0().items_stretch().gap_3().child(watchlist);
+    if show_inspector {
+        mid = mid.child(orderbook);
+    }
+
+    let bottom = v_flex()
+        .h(px(110.0))
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .gap_1()
+        .child(section_title("MARKET TELEMETRY STREAM", muted))
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(0x56d364))
+                .child("[market.subscribe] subscribed=NVDA latency_ms=4 background_job=market-snapshot"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child("[nexa-runtime] BackgroundRuntime worker pool healthy · 0 dropped ticks"),
+        );
+
+    let mut root = v_flex().flex_1().gap_3().child(kpi_row).child(mid);
+    if show_bottom {
+        root = root.child(bottom);
+    }
+    root
+}
+
+fn render_ai_workspace(
+    is_dark: bool,
+    show_inspector: bool,
+    show_bottom: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
+    let border_col = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
+
+    let chat = v_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .p_3()
+        .gap_3()
+        .child(
+            h_flex()
+                .justify_between()
+                .child(section_title("SESSION · GPUI ARCHITECTURE REVIEW", muted))
+                .child(badge("gemini-2.5-pro", 0x1c3d5a, 0x58a6ff)),
+        )
+        .child(
+            v_flex()
+                .p_3()
+                .rounded_md()
+                .bg(rgb(0x1f2937))
+                .gap_1()
+                .child(div().text_xs().text_color(rgb(0x93c5fd)).child("YOU"))
+                .child(Label::new(
+                    "Verify SQLite FTS5 indexing and ProcessPluginHost crash isolation.",
+                )),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(border_col)
+                .bg(rgb(0x0d1117))
+                .gap_2()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(div().text_xs().text_color(rgb(0x56d364)).child("NEXA AGENT"))
+                        .child(badge("3 tool calls verified", 0x1b4721, 0x56d364)),
+                )
+                .child(Label::new(
+                    "All 11 crates pass (32 tests, 0 warnings). SQLite FTS5 and ProcessPluginHost isolation are active.",
+                ))
+                .child(
+                    div()
+                        .p_2()
+                        .rounded_sm()
+                        .bg(rgb(0x161b22))
+                        .text_xs()
+                        .text_color(rgb(0x79c0ff))
+                        .child("• nexa-storage::SqliteDocumentStore -> WAL + FTS5 MATCH verified\n• nexa-plugin::ProcessPluginHost -> stdio JSON-RPC + Faulted isolation"),
+                ),
+        )
+        .child(
+            h_flex()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(border_col)
+                .bg(rgb(0x0d1117))
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child("Ask Nexa Agent or type /command..."),
+                )
+                .child(Button::new("ai-send").primary().small().label("Run Agent")),
+        );
+
+    let trace = v_flex()
+        .w(px(280.0))
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .p_3()
+        .gap_2()
+        .child(section_title("MCP TOOL TRACE INSPECTOR", muted))
+        .child(
+            v_flex()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .gap_1()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(Label::new("sqlite.fts_search"))
+                        .child(badge("4 ms", 0x1b4721, 0x56d364)),
+                )
+                .child(div().text_xs().text_color(muted).child("Matched session-001")),
+        )
+        .child(
+            v_flex()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .gap_1()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(Label::new("com.nexa.ai.mcp-card"))
+                        .child(badge("Active", 0x1c3d5a, 0x58a6ff)),
+                )
+                .child(div().text_xs().text_color(muted).child("Panel: tool-trace")),
+        )
+        .child(
+            v_flex()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .gap_1()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(Label::new("vault.get_secret"))
+                        .child(badge("0600 Vault", 0x3b2e13, 0xe3b341)),
+                )
+                .child(div().text_xs().text_color(muted).child("default-provider key loaded")),
+        );
+
+    let mut top = h_flex().flex_1().min_w_0().items_stretch().gap_3().child(chat);
+    if show_inspector {
+        top = top.child(trace);
+    }
+    let mut root = v_flex().flex_1().gap_3().child(top);
+    if show_bottom {
+        root = root.child(
+            h_flex()
+                .h(px(42.0))
+                .px_3()
+                .items_center()
+                .justify_between()
+                .rounded_md()
+                .border_1()
+                .border_color(border_col)
+                .bg(rgb(surface))
+                .child(div().text_xs().text_color(muted).child("Context Window: 18% used · Sessions persisted in DocumentStore"))
+                .child(badge("MCP Connected", 0x1b4721, 0x56d364)),
+        );
+    }
+    root
+}
+
+fn render_hardware_console(
+    is_dark: bool,
+    show_inspector: bool,
+    show_bottom: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
+    let term_bg = if is_dark { 0x0d1117 } else { 0xffffff };
+    let border_col = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
+
+    let regs = [
+        ("0x0000", "CTRL_REG", "0x0001", false),
+        ("0x0004", "CFG_MODE", "0x00FF  (was 0x0010)", true),
+        ("0x0008", "BAUD_DIV", "0x01C2", false),
+        ("0x000C", "ADC_VREF", "0x0CE4  (3.30V)", false),
+        ("0x0010", "TEMP_RAW", "0x01A8  (42.4 C)", false),
+        ("0x0014", "CRC_STAT", "0xA4F2  (OK)", false),
+    ];
+
+    let reg_grid = v_flex()
+        .flex_1()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .gap_2()
+        .child(
+            h_flex()
+                .justify_between()
+                .child(section_title("STM32H743 REGISTER MAP · /dev/ttyACM0 @ 115200", muted))
+                .child(badge("CONNECTED", 0x1b4721, 0x56d364)),
+        )
+        .children(regs.iter().map(|(addr, name, val, modified)| {
+            let row_bg = if *modified { 0x2d2211 } else { term_bg };
+            h_flex()
+                .px_3()
+                .py_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .bg(rgb(row_bg))
+                .justify_between()
+                .items_center()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().w(px(64.0)).text_color(rgb(0x79c0ff)).child(*addr))
+                        .child(div().w(px(96.0)).font_weight(FontWeight::SEMIBOLD).child(*name)),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().text_sm().child(*val))
+                        .when(*modified, |el| el.child(badge("MODIFIED", 0x5a3e0a, 0xf2cc60))),
+                )
+        }));
+
+    let undo_panel = v_flex()
+        .w(px(270.0))
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .gap_2()
+        .child(section_title("UNDO / REDO TRANSACTION STACK", muted))
+        .child(
+            v_flex()
+                .p_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .gap_1()
+                .child(Label::new("write-register-0x04"))
+                .child(div().text_xs().text_color(muted).child("0x0010 -> 0x00FF · Reversible"))
+                .child(badge("Undo Verified (cmd-z)", 0x1c3d5a, 0x58a6ff)),
+        )
+        .child(section_title("LIVE POWER TELEMETRY", muted))
+        .child(div().text_xs().text_color(muted).child("VDD: 3.30V   |   Current: 48.2 mA   |   Temp: 42.4 C"));
+
+    let uart = v_flex()
+        .h(px(130.0))
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(term_bg))
+        .gap_1()
+        .child(section_title("UART SERIAL TELEMETRY STREAM", muted))
+        .child(div().text_xs().text_color(rgb(0x79c0ff)).child("[TX 17:42:01.104] WRITE REG 0x0004 <= 0x00FF"))
+        .child(div().text_xs().text_color(rgb(0x56d364)).child("[RX 17:42:01.108] ACK 0x0004 == 0x00FF (CRC16=0xA4F2)"))
+        .child(div().text_xs().text_color(rgb(0xf2cc60)).child("[UNDO 17:42:01.115] REVERT REG 0x0004 <= 0x0010 (OK)"));
+
+    let mut top = h_flex().flex_1().min_w_0().items_stretch().gap_3().child(reg_grid);
+    if show_inspector {
+        top = top.child(undo_panel);
+    }
+    let mut root = v_flex().flex_1().gap_3().child(top);
+    if show_bottom {
+        root = root.child(uart);
+    }
+    root
+}
+
+fn render_enterprise_app(
+    is_dark: bool,
+    show_inspector: bool,
+    show_bottom: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let surface = if is_dark { 0x161b22 } else { 0xffffff };
+    let border_col = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
+
+    let tickets = [
+        ("PO-2026-0091", "Cloud GPU Cluster Renewal", "$48,200", "Pending", 0xfef3c7, 0x92400e),
+        ("PO-2026-0092", "STM32 Eval Board Batch", "$6,450", "Approved", 0xdcfce7, 0x166534),
+        ("EXP-2026-0418", "Q4 Security Audit", "$12,800", "Urgent", 0xfee2e2, 0x991b1b),
+        ("INV-2026-1102", "Enterprise SSO License", "$19,500", "Approved", 0xdcfce7, 0x166534),
+    ];
+
+    let table = v_flex()
+        .flex_1()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .gap_2()
+        .child(
+            h_flex()
+                .justify_between()
+                .child(section_title("APPROVAL WORKFLOW QUEUE", muted))
+                .child(badge("4 Records · Deep-Link Active", 0xdbeafe, 0x1e40af)),
+        )
+        .children(tickets.iter().map(|(id, title, amt, status, bg, fg)| {
+            h_flex()
+                .px_3()
+                .py_2()
+                .justify_between()
+                .items_center()
+                .border_b_1()
+                .border_color(border_col)
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().w(px(136.0)).font_weight(FontWeight::SEMIBOLD).child(*id))
+                        .child(div().text_sm().child(*title)),
+                )
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(*amt))
+                        .child(badge(*status, *bg, *fg)),
+                )
+        }));
+
+    let inspector = v_flex()
+        .w(px(290.0))
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .gap_2()
+        .child(section_title("DEEP-LINK TICKET INSPECTOR", muted))
+        .child(Label::new("Ticket: PO-2026-0091"))
+        .child(div().text_xs().text_color(muted).child("nexa://approval/detail?ticket=PO-2026-0091"))
+        .child(div().text_sm().child("Amount: $48,200.00"))
+        .child(div().text_sm().child("Plugin: Legacy Approval WebView"))
+        .child(
+            h_flex()
+                .gap_2()
+                .pt_2()
+                .child(Button::new("erp-approve").primary().small().label("Approve"))
+                .child(Button::new("erp-reject").small().label("Request Revision")),
+        );
+
+    let bottom = h_flex()
+        .h(px(46.0))
+        .px_3()
+        .items_center()
+        .justify_between()
+        .rounded_md()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(surface))
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child("[SingleInstanceIpc] Ready on Unix socket · RotatingFileLogger active"),
+        )
+        .child(badge("WebViewEmbed Granted", 0xdcfce7, 0x166534));
+
+    let mut top = h_flex().flex_1().min_w_0().items_stretch().gap_3().child(table);
+    if show_inspector {
+        top = top.child(inspector);
+    }
+    let mut root = v_flex().flex_1().gap_3().child(top);
+    if show_bottom {
+        root = root.child(bottom);
+    }
+    root
+}

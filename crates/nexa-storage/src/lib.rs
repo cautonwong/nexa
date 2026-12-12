@@ -1,5 +1,7 @@
 //! Lightweight, atomic local KV / JSON document store with ordered schema migrations.
 
+pub mod sqlite;
+pub use sqlite::{FtsSearchHit, SqliteDocumentStore};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;

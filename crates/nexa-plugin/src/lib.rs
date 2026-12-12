@@ -1,3 +1,5 @@
+pub mod process_host;
+pub use process_host::ProcessPluginHost;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -14,6 +16,8 @@ pub enum PluginRuntimeKind {
     RustNative,
     /// JavaScript/TypeScript extension running inside gpui-shell (QuickJS).
     GpuiShellJs,
+    /// Isolated out-of-process JSON-RPC extension over stdio.
+    OutOfProcessRpc,
 }
 
 /// Capability-gated permissions inspired by gpui-shell's least-privilege model.

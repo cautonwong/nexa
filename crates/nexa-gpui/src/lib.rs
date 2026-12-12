@@ -5,6 +5,9 @@
 //! from pre-1.0 GPUI breaking changes and allowing feature-based switching
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
+#[cfg(feature = "gpui-host")]
+mod archetypes;
+
 use std::sync::Arc;
 
 use nexa_command::{CommandRegistry, CommandSpec};
@@ -125,6 +128,10 @@ pub struct ShellViewModel {
     pub palette: CommandPaletteState,
     pub status_items: Vec<StatusBarItem>,
     pub active_nav_item: String,
+    pub show_inspector: bool,
+    pub show_bottom_drawer: bool,
+    pub is_dark: bool,
+    pub toast_message: Option<String>,
 }
 
 impl ShellViewModel {
@@ -141,20 +148,30 @@ impl ShellViewModel {
             .first()
             .cloned()
             .unwrap_or_else(|| "home".into());
+        let is_dark = !matches!(archetype, AppArchetype::EnterpriseApp);
         let status_items = vec![
             StatusBarItem {
                 id: "archetype".into(),
-                label: archetype.as_str().into(),
+                label: format!("Archetype: {}", archetype.as_str()),
                 align_right: false,
             },
             StatusBarItem {
                 id: "perspective".into(),
-                label: perspective.name.clone(),
+                label: format!("Perspective: {}", perspective.name),
                 align_right: false,
             },
             StatusBarItem {
+                id: "commands".into(),
+                label: format!("{} Commands", commands.list_all().len()),
+                align_right: true,
+            },
+            StatusBarItem {
                 id: "theme".into(),
-                label: themes.active().name,
+                label: if is_dark {
+                    "Nexa Dark".into()
+                } else {
+                    "Nexa Light".into()
+                },
                 align_right: true,
             },
             StatusBarItem {
@@ -176,6 +193,10 @@ impl ShellViewModel {
             palette: CommandPaletteState::default(),
             status_items,
             active_nav_item,
+            show_inspector: true,
+            show_bottom_drawer: true,
+            is_dark,
+            toast_message: None,
         }
     }
 
@@ -233,8 +254,8 @@ impl HostLaunchConfig {
             workspace,
             commands,
             themes,
-            width_px: 1440.0,
-            height_px: 900.0,
+            width_px: 1280.0,
+            height_px: 800.0,
         }
     }
 }
@@ -249,7 +270,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     use gpui_kit::component::sidebar::{
         Sidebar, SidebarCollapsible, SidebarHeader, SidebarMenu, SidebarMenuItem,
     };
-    use gpui_kit::component::{ActiveTheme, IconName, *};
+    use gpui_kit::component::{ActiveTheme, IconName, Theme, ThemeMode, *};
     use gpui_kit::*;
 
     struct NexaShellRoot {
@@ -264,73 +285,219 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .left_dock
                 .iter()
                 .map(|id| {
+                    let nav_id = id.clone();
                     SidebarMenuItem::new(id.clone())
                         .icon(IconName::LayoutDashboard)
                         .active(self.vm.active_nav_item == *id)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.vm.active_nav_item = nav_id.clone();
+                            cx.notify();
+                        }))
                 })
                 .collect();
 
             let sidebar = Sidebar::new("nexa-sidebar")
                 .collapsible(SidebarCollapsible::Icon)
                 .collapsed(collapsed)
-                .header(SidebarHeader::new().child(Label::new(self.vm.title.clone())))
+                .header(
+                    SidebarHeader::new().child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_sm()
+                            .child(self.vm.title.clone()),
+                    ),
+                )
                 .child(SidebarMenu::new().children(nav_items));
 
-            let main_content = div()
-                .v_flex()
-                .flex_1()
-                .size_full()
-                .p_4()
-                .gap_3()
+            let topbar = h_flex()
+                .px_4()
+                .py_2()
+                .justify_between()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().border)
                 .child(
                     h_flex()
-                        .justify_between()
+                        .gap_2()
                         .items_center()
-                        .child(Label::new(format!(
-                            "{} — {}",
-                            self.vm.title, perspective.name
-                        )))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_sm()
+                                .child(format!("{} — {}", self.vm.title, perspective.name)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("cmd-palette")
+                                .small()
+                                .label("⌘K Palette")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.vm.palette.open {
+                                        this.vm.palette.close();
+                                    } else {
+                                        this.vm.open_command_palette();
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("toggle-inspector")
+                                .small()
+                                .label("Inspector")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vm.show_inspector = !this.vm.show_inspector;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("toggle-theme")
+                                .small()
+                                .label(if self.vm.is_dark { "Light" } else { "Dark" })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vm.is_dark = !this.vm.is_dark;
+                                    let mode = if this.vm.is_dark {
+                                        ThemeMode::Dark
+                                    } else {
+                                        ThemeMode::Light
+                                    };
+                                    Theme::change(mode, None, cx);
+                                    cx.notify();
+                                })),
+                        )
                         .child(
                             Button::new("toggle-sidebar")
                                 .small()
-                                .label(if collapsed {
-                                    "Show Sidebar"
-                                } else {
-                                    "Hide Sidebar"
-                                })
+                                .label(if collapsed { "Sidebar +" } else { "Sidebar −" })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.vm.toggle_sidebar();
                                     cx.notify();
                                 })),
                         ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .p_4()
-                        .child(Label::new(format!(
-                            "Archetype: {} | Commands: {} | Theme: {}",
-                            self.vm.archetype.as_str(),
-                            self.vm.commands.list_all().len(),
-                            self.vm.themes.active().name
-                        ))),
                 );
 
-            v_flex()
+            let body = archetypes::render_archetype_body(
+                self.vm.archetype,
+                self.vm.is_dark,
+                self.vm.show_inspector,
+                self.vm.show_bottom_drawer,
+                cx,
+            );
+
+            let left_status = self
+                .vm
+                .status_items
+                .iter()
+                .filter(|s| !s.align_right)
+                .map(|s| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(s.label.clone())
+                });
+            let right_status = self
+                .vm
+                .status_items
+                .iter()
+                .filter(|s| s.align_right)
+                .map(|s| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(s.label.clone())
+                });
+
+            let status_bar = h_flex()
+                .px_4()
+                .py_1()
+                .justify_between()
+                .items_center()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(h_flex().gap_4().children(left_status))
+                .child(h_flex().gap_4().children(right_status));
+
+            let main_column = v_flex()
+                .flex_1()
+                .size_full()
+                .child(topbar)
+                .child(div().flex_1().p_3().flex().flex_col().child(body))
+                .child(status_bar);
+
+            let mut root = v_flex()
+                .relative()
                 .size_full()
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
-                .child(h_flex().flex_1().size_full().child(sidebar).child(main_content))
+                .child(h_flex().flex_1().size_full().child(sidebar).child(main_column));
+
+            if self.vm.palette.open {
+                let matches = self.vm.palette.matches.clone();
+                let palette_modal = div()
+                    .absolute()
+                    .top(px(56.0))
+                    .left(px(320.0))
+                    .w(px(540.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().popover)
+                    .p_3()
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(Label::new("Command Palette"))
+                                    .child(Button::new("close-palette").small().label("Esc").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.vm.palette.close();
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                            .children(matches.into_iter().take(6).map(|spec| {
+                                h_flex()
+                                    .px_2()
+                                    .py_1()
+                                    .justify_between()
+                                    .rounded_sm()
+                                    .border_b_1()
+                                    .border_color(cx.theme().border)
+                                    .child(Label::new(format!("{} — {}", spec.category, spec.title)))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(spec.default_keystroke.unwrap_or_default()),
+                                    )
+                            })),
+                    );
+                root = root.child(palette_modal);
+            }
+
+            root
         }
     }
+
+    let initial_dark = !matches!(config.archetype, AppArchetype::EnterpriseApp);
 
     gpui_kit::application()
         .with_assets(Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            Theme::change(
+                if initial_dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                None,
+                cx,
+            );
             let vm = ShellViewModel::new(
                 config.title.clone(),
                 config.archetype,
@@ -338,10 +505,15 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 Arc::clone(&config.commands),
                 Arc::clone(&config.themes),
             );
-            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
-                cx.new(|_| NexaShellRoot { vm })
-            })
-            .detach_and_log_err(cx);
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some(config.title.clone().into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| NexaShellRoot { vm }))
+                .detach_and_log_err(cx);
         });
     Ok(())
 }
