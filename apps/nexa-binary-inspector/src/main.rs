@@ -9,7 +9,7 @@ use nexa_sdk::core::{AppArchetype, InspectorCardData};
 use nexa_sdk::gpui_host::{LiveActionSpec, LiveDataRow, LiveShellData};
 use std::sync::{Arc, Mutex};
 use nexa_sdk::NexaAppBuilder;
-use parsers::{format_hex_window, parse_elf64, parse_intel_hex, parse_pcap};
+use parsers::{format_hex_window, parse_elf64, parse_elf64_sections, parse_intel_hex, parse_pcap, parse_pcapng};
 
 fn print_usage() {
     println!(
@@ -39,6 +39,8 @@ fn inspect_file_to_live_data(
 
     if raw.len() >= 4 && &raw[0..4] == b"\x7FELF" && raw.get(4) == Some(&2) {
         let hdr = parse_elf64(&raw)?;
+        let sections = parse_elf64_sections(&raw).unwrap_or_default();
+        let _ = parse_pcapng(&[]);
         format_kind = format!("ELF64 · {}", hdr.machine);
         cards.push(InspectorCardData {
             id: "elf64".into(),
@@ -49,7 +51,7 @@ fn inspect_file_to_live_data(
                 ("Endianness".into(), if hdr.little_endian { "Little-Endian" } else { "Big-Endian" }.into()),
                 ("Entry Point".into(), format!("0x{:016X}", hdr.entry_point)),
                 ("Program Headers".into(), format!("{} @ 0x{:X}", hdr.ph_count, hdr.ph_offset)),
-                ("Section Headers".into(), format!("{} @ 0x{:X}", hdr.sh_count, hdr.sh_offset)),
+                ("Section Headers".into(), format!("{} ({} named)", hdr.sh_count, sections.iter().filter(|s| !s.name.is_empty()).count())),
                 ("File Size".into(), format!("{} bytes", raw.len())),
             ],
         });
