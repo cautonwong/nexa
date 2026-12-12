@@ -110,6 +110,42 @@ impl LiveShellData {
         })
     }
 
+
+    /// Computes an O(1) virtualized viewport slice (plus overscan) when unfiltered, or exact filtered window when a query is active.
+    pub fn virtual_window(&self, scroll_row: usize, viewport_rows: usize, overscan: usize) -> VirtualWindowSlice<'_> {
+        let q = self.filter_query.trim();
+        if q.is_empty() {
+            let total = self.rows.len();
+            if total == 0 || viewport_rows == 0 {
+                return VirtualWindowSlice { total_filtered: total, start_idx: 0, end_idx: 0, rows: Vec::new() };
+            }
+            let clamped_scroll = scroll_row.min(total.saturating_sub(1));
+            let start = clamped_scroll.saturating_sub(overscan);
+            let end = (clamped_scroll + viewport_rows + overscan).min(total);
+            let rows = self.rows[start..end]
+                .iter()
+                .enumerate()
+                .map(|(offset, r)| (start + offset, r))
+                .collect();
+            VirtualWindowSlice { total_filtered: total, start_idx: start, end_idx: end, rows }
+        } else {
+            let filtered = self.filtered_rows();
+            let total = filtered.len();
+            if total == 0 || viewport_rows == 0 {
+                return VirtualWindowSlice { total_filtered: total, start_idx: 0, end_idx: 0, rows: Vec::new() };
+            }
+            let clamped_scroll = scroll_row.min(total.saturating_sub(1));
+            let start = clamped_scroll.saturating_sub(overscan);
+            let end = (clamped_scroll + viewport_rows + overscan).min(total);
+            VirtualWindowSlice {
+                total_filtered: total,
+                start_idx: start,
+                end_idx: end,
+                rows: filtered[start..end].to_vec(),
+            }
+        }
+    }
+
     pub fn selected_row_card(&self) -> Option<InspectorCardData> {
         let idx = self.selected_row?;
         let row = self.rows.get(idx)?;
@@ -129,6 +165,15 @@ impl LiveShellData {
 
 
 /// Column selector for sorting live data rows in GPUI tables.
+/// Virtualized visible viewport slice for large GPUI tables (100k+ rows without O(N) UI allocation).
+#[derive(Debug, Clone)]
+pub struct VirtualWindowSlice<'a> {
+    pub total_filtered: usize,
+    pub start_idx: usize,
+    pub end_idx: usize,
+    pub rows: Vec<(usize, &'a LiveDataRow)>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveSortField {
     Key,
@@ -205,5 +250,26 @@ mod tests {
         let act = data.find_action_by_query("backup").unwrap();
         assert_eq!(act.id, "vacuum-backup");
         assert!(data.find_action_by_query("nonexistent").is_none());
+    }
+
+    #[test]
+    fn virtual_window_slices_100k_rows_in_constant_viewport_bounds() {
+        let rows: Vec<LiveDataRow> = (0..100_000usize)
+            .map(|i| LiveDataRow {
+                key: format!("0x{i:06X}"),
+                label: "SAMPLE".into(),
+                value: format!("{i}"),
+                tag: None,
+                highlight: false,
+            })
+            .collect();
+        let data = LiveShellData { rows, ..Default::default() };
+        let win = data.virtual_window(50_000, 30, 5);
+        assert_eq!(win.total_filtered, 100_000);
+        assert_eq!(win.start_idx, 49_995);
+        assert_eq!(win.end_idx, 50_035);
+        assert_eq!(win.rows.len(), 40);
+        assert_eq!(win.rows[0].0, 49_995);
+        assert_eq!(win.rows[0].1.key, "0x00C34B");
     }
 }
