@@ -1,6 +1,8 @@
 //! Lightweight, atomic local KV / JSON document store with ordered schema migrations.
 
 pub mod backup;
+pub mod snapshot_io;
+pub use snapshot_io::{EncryptedSnapshotEnvelope, SnapshotDiff, SnapshotIoError, diff_snapshots};
 pub mod wal_ops;
 pub mod sqlite;
 pub use wal_ops::{SqlitePageStats, WalCheckpointMode, WalCheckpointResult, checkpoint_sqlite_wal, inspect_sqlite_page_stats, vacuum_sqlite_compact};

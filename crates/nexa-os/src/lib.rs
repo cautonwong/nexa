@@ -9,7 +9,9 @@
 pub mod ipc;
 pub mod menu;
 pub mod gpu_guard;
+pub mod serial;
 pub mod vault;
+pub use serial::{DiscoveredSerialPort, Dlt645StreamFramer, LoopbackSerialTransport, SerialError, SerialPortKind, SerialTransport, discover_serial_ports, discover_serial_ports_in};
 pub use gpu_guard::{GpuAdapterInfo, GpuAdapterPreference, GpuBackendKind, GpuDeviceError, GpuDeviceGuard, RecoverySnapshot};
 pub use ipc::{IpcActivationPayload, SingleInstanceIpcServer};
 pub use menu::{AppMenuSpec, KeyringBackendKind, MenuEntry, MenuSection, OsKeyringBridge};

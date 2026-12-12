@@ -124,3 +124,11 @@ cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
 - **语义化图标注册表与按需 WebView 接缝**（`nexa-gpui::icons` & `webview`）：`IconRegistry` 内置 16 个高频工程 SVG 图标并带 XSS 清洗校验；`WebViewHost` 默认零 CEF 侵入（原生系统 WebView 优先，仅按需启用独立进程 CEF 插件），严格受 `Capability::WebViewEmbed` 与 HTTPS/Loopback 白名单管控。
 - **WCAG 2.1 对比度门禁与 GPUI 视觉打磨**（`nexa-gpui::verify` & `archetypes`）：新增 `wcag_contrast_ratio` / `audit_theme_contrast` 自动化主题对比度审计；实时数据表支持斑马纹、选中行左侧高亮指示条、`Showing X / Y` 过滤计数与 `⌘K` 快捷键徽章。
 - **硬件串口轮询模板 + ELF64 符号与反汇编 + 自动发版 CI**：`nexa-meter-studio` 新增串口配置与 Modbus TCP 批量合并轮询告警模板（`--poll-template`）；`nexa-binary-inspector` 新增 ELF64 `.symtab`/`.dynsym` 符号检索（`--symbols`）与纯 Rust x86_64 指令反汇编器（`--disasm`）；`.github/workflows/release.yml` 配合 `nexa-cli release-manifest` 在推送 `v*.*.*` 标签时自动构建三端产物、汇总 `SHA256SUMS.txt` 并发布 GitHub Release。
+
+## v8.0 零信任审计闭环、串口流重组、加密快照与 SQLite 索引顾问
+
+- **内核级防篡改 SHA-256 审计链与 RBAC 守卫**（`nexa-core::audit`）：`AuditLog` 串联每条安全事件的 `prev_hash -> entry_hash` 并支持 JSONL 原子持久化与篡改检测；`authorize_and_audit` 将会话校验、Deny-overrides-Allow 鉴权与自动审计记录收敛为单一原语。
+- **跨平台串口发现与 DL/T645 分片流重组**（`nexa-os::serial`）：新增 `discover_serial_ports`、`SerialTransport` 抽象与工业级 `Dlt645StreamFramer`，解决真实串口通信中粘包、拆包、`0xFE` 唤醒字节与噪声重同步问题。
+- **离线加密快照封装与结构化 Diff**（`nexa-storage::snapshot_io`）：基于 Encrypt-then-MAC（`SHA256-CTR + HMAC-SHA256`）实现离线气隙环境下的配置/数据安全导出导入，并支持 `diff_snapshots` 键级差异分析。
+- **Agent 控制面 RBAC HTTP 闭环**（`nexa-agent-mission-control`）：实装 `POST /auth/login`（PBKDF2 签发 Bearer 令牌）、`POST /rbac/authorize` 与 `GET /rbac/audit`（实时返回 `chain_valid` 校验结果与防篡改日志）。
+- **SQLite 索引建议器与双库 Schema Diff**（`nexa-data-studio`）：新增 `--advise <db> <sql>`（解析 `EXPLAIN QUERY PLAN`，识别全表扫描与临时 B-Tree 排序并生成 `CREATE INDEX` 建议）和 `--schema-diff <db_a> <db_b>`（输出表/列/类型/索引差异与迁移 SQL 提示）。
