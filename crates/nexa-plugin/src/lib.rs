@@ -1,4 +1,6 @@
 pub mod packaging;
+pub mod trust;
+pub use trust::{PluginRevocationList, PluginSignature, PublisherKeyring, diff_capability_escalation, hmac_sha256, hmac_sha256_hex, verify_hmac_sha256_hex};
 pub use packaging::{InstalledPluginIndex, PluginPackageManifest, REQUIRED_WIT_CONTRACT, install_plugin_package, is_semver_compatible, list_installed_plugins, pack_plugin, parse_semver, sha256_bytes_hex, uninstall_plugin_package, verify_plugin_package};
 pub mod process_host;
 pub mod wasm_host;
