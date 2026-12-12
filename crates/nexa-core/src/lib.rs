@@ -1,3 +1,5 @@
+pub mod audit;
+pub use audit::{AuditEntry, AuditError, AuditLog, AuditOutcome, AuditQuery, GENESIS_HASH, authorize_and_audit};
 pub mod rbac;
 pub mod seam;
 pub use rbac::{PasswordDigest, RbacError, RbacManager, Role, SessionToken, UserAccount, pbkdf2_hmac_sha256, permission_matches};
