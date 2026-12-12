@@ -315,6 +315,121 @@ pub fn format_hex_window(data: &[u8], start_offset: usize, max_rows: usize) -> V
     rows
 }
 
+
+/// Parsed ELF64 section header with resolved name from `.shstrtab`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Elf64Section {
+    pub name: String,
+    pub sh_type: u32,
+    pub addr: u64,
+    pub offset: u64,
+    pub size: u64,
+}
+
+pub fn parse_elf64_sections(data: &[u8]) -> Result<Vec<Elf64Section>, InspectError> {
+    let hdr = parse_elf64(data)?;
+    let r16 = |o: usize| -> u16 {
+        if hdr.little_endian {
+            u16::from_le_bytes([data[o], data[o + 1]])
+        } else {
+            u16::from_be_bytes([data[o], data[o + 1]])
+        }
+    };
+    let r32 = |o: usize| -> u32 {
+        let b = [data[o], data[o + 1], data[o + 2], data[o + 3]];
+        if hdr.little_endian { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    };
+    let r64 = |o: usize| -> u64 {
+        let b = [data[o], data[o + 1], data[o + 2], data[o + 3], data[o + 4], data[o + 5], data[o + 6], data[o + 7]];
+        if hdr.little_endian { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) }
+    };
+
+    let sh_entsize = r16(58) as usize;
+    let shstrndx = r16(62) as usize;
+    let sh_off = hdr.sh_offset as usize;
+    let sh_num = hdr.sh_count as usize;
+    if sh_off == 0 || sh_num == 0 || sh_entsize < 64 {
+        return Ok(Vec::new());
+    }
+
+    let strtab_slice: &[u8] = if shstrndx < sh_num {
+        let entry_off = sh_off + shstrndx * sh_entsize;
+        if entry_off + 64 <= data.len() {
+            let str_off = r64(entry_off + 24) as usize;
+            let str_size = r64(entry_off + 32) as usize;
+            if str_off + str_size <= data.len() {
+                &data[str_off..str_off + str_size]
+            } else {
+                &[]
+            }
+        } else {
+            &[]
+        }
+    } else {
+        &[]
+    };
+
+    let mut sections = Vec::new();
+    for i in 0..sh_num {
+        let off = sh_off + i * sh_entsize;
+        if off + 64 > data.len() {
+            break;
+        }
+        let name_off = r32(off) as usize;
+        let name = if name_off < strtab_slice.len() {
+            let end = strtab_slice[name_off..]
+                .iter()
+                .position(|&b| b == 0)
+                .map(|p| name_off + p)
+                .unwrap_or(strtab_slice.len());
+            String::from_utf8_lossy(&strtab_slice[name_off..end]).to_string()
+        } else {
+            format!(".sec{i}")
+        };
+        sections.push(Elf64Section {
+            name,
+            sh_type: r32(off + 4),
+            addr: r64(off + 16),
+            offset: r64(off + 24),
+            size: r64(off + 32),
+        });
+    }
+    Ok(sections)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PcapngSummary {
+    pub total_blocks: usize,
+    pub enhanced_packets: usize,
+}
+
+/// Parses PCAPng block stream (Section Header Block 0x0A0D0D0A + Enhanced Packet Block 0x00000006).
+pub fn parse_pcapng(data: &[u8]) -> Result<PcapngSummary, InspectError> {
+    if data.len() < 28 {
+        return Err(InspectError::Truncated { needed: 28, actual: data.len() });
+    }
+    let first_type = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    if first_type != 0x0A0D_0D0A {
+        return Err(InspectError::InvalidMagic(format!("expected PCAPng SHB 0x0A0D0D0A, got 0x{first_type:08X}")));
+    }
+    let mut off = 0usize;
+    let mut total_blocks = 0usize;
+    let mut enhanced_packets = 0usize;
+    while off + 12 <= data.len() {
+        let block_type = u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
+        let block_len = u32::from_le_bytes([data[off + 4], data[off + 5], data[off + 6], data[off + 7]]) as usize;
+        if block_len < 12 || off + block_len > data.len() {
+            break;
+        }
+        total_blocks += 1;
+        if block_type == 0x0000_0006 {
+            enhanced_packets += 1;
+        }
+        off += block_len;
+    }
+    Ok(PcapngSummary { total_blocks, enhanced_packets })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,5 +491,37 @@ mod tests {
         let hex_rows = format_hex_window(&elf, 0, 2);
         assert_eq!(hex_rows.len(), 2);
         assert!(hex_rows[0].contains("7F 45 4C 46"));
+    }
+
+    #[test]
+    fn parses_pcapng_shb_and_epb_blocks_and_real_elf64_sections() {
+        // Minimal PCAPng: 28-byte SHB + 32-byte EPB
+        let mut ng = Vec::new();
+        ng.extend_from_slice(&0x0A0D_0D0Au32.to_le_bytes());
+        ng.extend_from_slice(&28u32.to_le_bytes());
+        ng.extend_from_slice(&0x1A2B_3C4Du32.to_le_bytes());
+        ng.extend_from_slice(&1u16.to_le_bytes());
+        ng.extend_from_slice(&0u16.to_le_bytes());
+        ng.extend_from_slice(&(-1i64).to_le_bytes());
+        ng.extend_from_slice(&28u32.to_le_bytes());
+
+        ng.extend_from_slice(&0x0000_0006u32.to_le_bytes()); // EPB
+        ng.extend_from_slice(&32u32.to_le_bytes());
+        ng.extend_from_slice(&[0u8; 20]);
+        ng.extend_from_slice(&32u32.to_le_bytes());
+
+        let summary = parse_pcapng(&ng).unwrap();
+        assert_eq!(summary.total_blocks, 2);
+        assert_eq!(summary.enhanced_packets, 1);
+
+        // Parse real ELF64 sections of our own test binary on Linux!
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(bytes) = std::fs::read(exe) {
+                if bytes.starts_with(b"\x7FELF") {
+                    let secs = parse_elf64_sections(&bytes).unwrap();
+                    assert!(secs.iter().any(|s| s.name == ".text"));
+                }
+            }
+        }
     }
 }

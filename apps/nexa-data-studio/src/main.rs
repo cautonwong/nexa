@@ -5,9 +5,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use engine::{DataStudioEngine, classify_sql};
+use engine::{DataStudioEngine, classify_sql, export_csv_rfc4180};
 use nexa_sdk::core::{AppArchetype, InspectorCardData};
-use nexa_sdk::gpui_host::{LiveDataRow, LiveShellData};
+use nexa_sdk::gpui_host::{LiveActionSpec, LiveDataRow, LiveShellData};
+use std::sync::{Arc, Mutex};
 use nexa_sdk::NexaAppBuilder;
 
 fn print_usage() {
@@ -93,6 +94,9 @@ fn main() -> anyhow::Result<()> {
 
     let risk = classify_sql(&active_sql);
     let page = engine.query_read_only(&active_sql)?;
+    let _plan = engine.explain_query_plan(&active_sql).unwrap_or_default();
+    let _csv_preview = export_csv_rfc4180(&page);
+    let _first_page = schema.first().and_then(|t| engine.query_table_page(&t.name, 10, 0).ok());
 
     if headless {
         if json_out {
@@ -148,6 +152,12 @@ fn main() -> anyhow::Result<()> {
     let live = LiveShellData {
         header_subtitle: format!("{source_label} · {} table(s)", schema.len()),
         status_badge: "AI SQL READ-ONLY GATE".into(),
+        actions: vec![
+            LiveActionSpec { id: "refresh-query".into(), label: "Re-Run SQL".into(), primary: true },
+            LiveActionSpec { id: "test-drop-gate".into(), label: "Test DROP Gate".into(), primary: false },
+        ],
+        filter_query: String::new(),
+        selected_row: Some(0),
         tab_titles: vec![
             schema
                 .first()
@@ -166,12 +176,42 @@ fn main() -> anyhow::Result<()> {
         ],
     };
 
+    let eng_arc = Arc::new(Mutex::new(engine));
+    let sql_for_handler = active_sql.clone();
+    let handler = Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
+        let eng = eng_arc.lock().map_err(|_| "db lock poisoned".to_string())?;
+        match action_id {
+            "refresh-query" => {
+                let page = eng.query_read_only(&sql_for_handler).map_err(|e| e.to_string())?;
+                data.rows = page
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, r)| LiveDataRow {
+                        key: format!("#{:03}", idx + 1),
+                        label: r.first().cloned().unwrap_or_default(),
+                        value: r.iter().skip(1).cloned().collect::<Vec<_>>().join(" · "),
+                        tag: Some(format!("{} cols", r.len())),
+                        highlight: idx == 0,
+                    })
+                    .collect();
+                Ok(format!("Re-executed SQL: {} rows returned", data.rows.len()))
+            }
+            "test-drop-gate" => {
+                eng.query_read_only("DROP TABLE telemetry_samples").map_err(|e| e.to_string())?;
+                Ok("executed".into())
+            }
+            other => Err(format!("unknown action `{other}`")),
+        }
+    });
+
     let app = NexaAppBuilder::new(
         "com.nexa.data-studio",
-        "Nexa Data & SQLite Studio v3.1",
+        "Nexa Data & SQLite Studio v3.2",
         AppArchetype::EnterpriseApp,
     )
     .with_live_data(live)
+    .with_live_action_handler(handler)
     .build()?;
     app.run()
 }

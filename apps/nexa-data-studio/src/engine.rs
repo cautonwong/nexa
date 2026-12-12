@@ -113,6 +113,26 @@ impl DataStudioEngine {
         Ok(QueryPage { columns, rows })
     }
 
+
+    /// Returns SQLite's `EXPLAIN QUERY PLAN` lines for a safe read-only query.
+    pub fn explain_query_plan(&self, sql: &str) -> anyhow::Result<Vec<String>> {
+        if classify_sql(sql) != SqlRiskClass::ReadOnly {
+            bail!("EXPLAIN blocked on non-read-only SQL");
+        }
+        let mut stmt = self.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let lines = stmt
+            .query_map([], |r| r.get::<_, String>(3))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(lines)
+    }
+
+    /// Paginated read-only table query with LIMIT / OFFSET cursor.
+    pub fn query_table_page(&self, table: &str, limit: usize, offset: usize) -> anyhow::Result<QueryPage> {
+        let safe_tbl = table.replace('"', "");
+        let sql = format!("SELECT * FROM \"{safe_tbl}\" LIMIT {limit} OFFSET {offset}");
+        self.query_read_only(&sql)
+    }
+
     /// Imports an RFC-4180 CSV string into a new SQLite table inside an atomic transaction.
     pub fn import_csv(&mut self, table_name: &str, csv_text: &str) -> anyhow::Result<usize> {
         let parsed = parse_csv_rfc4180(csv_text);
@@ -196,6 +216,26 @@ pub fn parse_csv_rfc4180(input: &str) -> Vec<Vec<String>> {
     rows
 }
 
+
+/// Exports a `QueryPage` to RFC-4180 compliant CSV (quoting fields containing `,`, `"`, or newlines).
+pub fn export_csv_rfc4180(page: &QueryPage) -> String {
+    fn escape_field(s: &str) -> String {
+        if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s.to_string()
+        }
+    }
+    let mut out = String::new();
+    out.push_str(&page.columns.iter().map(|c| escape_field(c)).collect::<Vec<_>>().join(","));
+    out.push('\n');
+    for row in &page.rows {
+        out.push_str(&row.iter().map(|v| escape_field(v)).collect::<Vec<_>>().join(","));
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +266,15 @@ mod tests {
             SqlRiskClass::MutatingRequiresConsent
         );
         assert!(engine.query_read_only("DELETE FROM meters").is_err());
+
+        // EXPLAIN QUERY PLAN, cursor paging, and RFC-4180 CSV export roundtrip
+        let plan = engine.explain_query_plan("SELECT * FROM meters").unwrap();
+        assert!(!plan.is_empty());
+        let paged = engine.query_table_page("meters", 1, 1).unwrap();
+        assert_eq!(paged.rows.len(), 1);
+        assert_eq!(paged.rows[0][0], "M-002");
+        let exported = export_csv_rfc4180(&page);
+        assert!(exported.contains(r#""Substation, North""#));
+        assert!(exported.contains(r#""Lab ""A""""#));
     }
 }

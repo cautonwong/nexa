@@ -4,6 +4,7 @@
 //! - OAuth 2.1 + PKCE (`S256`) configuration validator
 
 use std::collections::HashMap;
+use sha2::{Digest, Sha256};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -243,6 +244,103 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+
+/// Encodes bytes using RFC 4648 Section 5 Base64URL alphabet without `=` padding.
+pub fn base64url_encode_nopad(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        }
+    }
+    out
+}
+
+/// Computes an RFC 7636 PKCE `S256` code challenge: `BASE64URL-ENCODE(SHA256(ASCII(code_verifier)))`.
+/// Enforces RFC 7636 verifier length (43..=128 chars) and unreserved character set.
+pub fn pkce_s256_challenge(code_verifier: &str) -> Result<String, McpSecurityError> {
+    if !(43..=128).contains(&code_verifier.len()) {
+        return Err(McpSecurityError::InvalidOAuthConfig(format!(
+            "PKCE code_verifier length {} must be within 43..=128 per RFC 7636",
+            code_verifier.len()
+        )));
+    }
+    if !code_verifier
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    {
+        return Err(McpSecurityError::InvalidOAuthConfig(
+            "PKCE code_verifier contains characters outside RFC 7636 unreserved set".into(),
+        ));
+    }
+    let digest = Sha256::digest(code_verifier.as_bytes());
+    Ok(base64url_encode_nopad(&digest))
+}
+
+/// Verifies a PKCE `code_verifier` against an expected `S256` `code_challenge` using constant-time byte comparison.
+pub fn verify_pkce_s256(code_verifier: &str, expected_challenge: &str) -> Result<bool, McpSecurityError> {
+    let computed = pkce_s256_challenge(code_verifier)?;
+    if computed.len() != expected_challenge.len() {
+        return Ok(false);
+    }
+    let mut diff: u8 = 0;
+    for (a, b) in computed.bytes().zip(expected_challenge.bytes()) {
+        diff |= a ^ b;
+    }
+    Ok(diff == 0)
+}
+
+/// Least-privilege OAuth 2.1 scope guard for MCP 2026-07-28 tool invocations (deny-by-default).
+#[derive(Debug, Clone, Default)]
+pub struct ScopeGuard {
+    granted_scopes: Vec<String>,
+}
+
+impl ScopeGuard {
+    pub fn new(granted_scopes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            granted_scopes: granted_scopes.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// Checks whether `required_scope` (e.g. `"meter:write"` or `"db:read"`) is authorized.
+    /// Supports exact match or namespace wildcard (`"meter:*"`), while rejecting global `"*"` wildcards.
+    pub fn authorize(&self, required_scope: &str) -> Result<(), McpSecurityError> {
+        let req = required_scope.trim();
+        if req.is_empty() {
+            return Err(McpSecurityError::InvalidOAuthConfig("required scope cannot be empty".into()));
+        }
+        let req_ns = req.split_once(':').map(|(ns, _)| ns);
+        for granted in &self.granted_scopes {
+            let g = granted.trim();
+            if g == "*" {
+                continue; // Least-privilege policy forbids blanket wildcard scopes
+            }
+            if g == req {
+                return Ok(());
+            }
+            if let (Some(ns), Some(g_ns)) = (req_ns, g.strip_suffix(":*")) {
+                if ns == g_ns {
+                    return Ok(());
+                }
+            }
+        }
+        Err(McpSecurityError::InvalidOAuthConfig(format!(
+            "missing required OAuth scope `{req}`"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,5 +415,24 @@ mod tests {
             ..bad_oauth
         };
         assert!(good_oauth.validate().is_ok());
+    }
+
+    #[test]
+    fn pkce_s256_matches_rfc7636_appendix_b_and_scope_guard_enforces_least_privilege() {
+        // Official RFC 7636 Appendix B test vector
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        let challenge = pkce_s256_challenge(verifier).unwrap();
+        assert_eq!(challenge, expected);
+        assert!(verify_pkce_s256(verifier, expected).unwrap());
+        assert!(!verify_pkce_s256(verifier, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cN").unwrap());
+        assert!(pkce_s256_challenge("too-short").is_err());
+
+        // Least-privilege ScopeGuard: exact match, namespace wildcard, and rejection of global '*'
+        let guard = ScopeGuard::new(["meter:read", "db:*", "*"]);
+        assert!(guard.authorize("meter:read").is_ok());
+        assert!(guard.authorize("meter:write").is_err());
+        assert!(guard.authorize("db:query").is_ok());
+        assert!(guard.authorize("system:shutdown").is_err());
     }
 }

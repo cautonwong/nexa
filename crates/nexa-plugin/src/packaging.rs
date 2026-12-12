@@ -154,6 +154,80 @@ pub fn install_plugin_package(
     Ok(target)
 }
 
+
+/// Parses a strict `MAJOR.MINOR.PATCH` semantic version string.
+pub fn parse_semver(version: &str) -> Result<(u64, u64, u64), PluginError> {
+    let core = version.trim().split(['-', '+']).next().unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return Err(PluginError::InvalidManifest(format!(
+            "invalid semver `{version}`: expected MAJOR.MINOR.PATCH"
+        )));
+    }
+    let major = parts[0].parse::<u64>().map_err(|_| PluginError::InvalidManifest(format!("invalid major in `{version}`")))?;
+    let minor = parts[1].parse::<u64>().map_err(|_| PluginError::InvalidManifest(format!("invalid minor in `{version}`")))?;
+    let patch = parts[2].parse::<u64>().map_err(|_| PluginError::InvalidManifest(format!("invalid patch in `{version}`")))?;
+    Ok((major, minor, patch))
+}
+
+/// Checks caret-style SemVer compatibility of `candidate` against `minimum_required`.
+pub fn is_semver_compatible(candidate: &str, minimum_required: &str) -> Result<bool, PluginError> {
+    let (c_maj, c_min, c_pat) = parse_semver(candidate)?;
+    let (m_maj, m_min, m_pat) = parse_semver(minimum_required)?;
+    if m_maj > 0 {
+        Ok(c_maj == m_maj && (c_min, c_pat) >= (m_min, m_pat))
+    } else {
+        Ok(c_maj == 0 && c_min == m_min && c_pat >= m_pat)
+    }
+}
+
+/// Lists all installed plugin manifests recorded in `<registry_dir>/installed.json`.
+pub fn list_installed_plugins(registry_dir: impl AsRef<Path>) -> Result<Vec<PluginPackageManifest>, PluginError> {
+    let index_path = registry_dir.as_ref().join("installed.json");
+    if !index_path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(&index_path)
+        .map_err(|e| PluginError::InvalidManifest(format!("failed to read installed.json: {e}")))?;
+    let index: InstalledPluginIndex = serde_json::from_str(&raw)
+        .map_err(|e| PluginError::InvalidManifest(format!("corrupt installed.json: {e}")))?;
+    Ok(index.plugins.into_values().collect())
+}
+
+/// Atomically uninstalls a plugin from `<registry_dir>`, updating `installed.json` and removing its directory.
+pub fn uninstall_plugin_package(
+    plugin_id: &str,
+    registry_dir: impl AsRef<Path>,
+) -> Result<PluginPackageManifest, PluginError> {
+    let reg = registry_dir.as_ref();
+    let index_path = reg.join("installed.json");
+    if !index_path.exists() {
+        return Err(PluginError::NotFound(plugin_id.to_string()));
+    }
+    let raw = fs::read_to_string(&index_path)
+        .map_err(|e| PluginError::InvalidManifest(format!("failed to read installed.json: {e}")))?;
+    let mut index: InstalledPluginIndex = serde_json::from_str(&raw)
+        .map_err(|e| PluginError::InvalidManifest(format!("corrupt installed.json: {e}")))?;
+    let removed = index
+        .plugins
+        .remove(plugin_id)
+        .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+
+    let tmp = index_path.with_extension("json.tmp");
+    let json = serde_json::to_string_pretty(&index)
+        .map_err(|e| PluginError::InvalidManifest(e.to_string()))?;
+    fs::write(&tmp, json)
+        .map_err(|e| PluginError::InvalidManifest(format!("failed to write index: {e}")))?;
+    fs::rename(&tmp, &index_path)
+        .map_err(|e| PluginError::InvalidManifest(format!("failed to commit index: {e}")))?;
+
+    let plugin_dir = reg.join(plugin_id);
+    if plugin_dir.exists() {
+        let _ = fs::remove_dir_all(&plugin_dir);
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +269,38 @@ mod tests {
         )
         .unwrap();
         assert!(verify_plugin_package(&pkg_dir).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn list_uninstall_and_semver_compatibility_work_cleanly() {
+        assert!(is_semver_compatible("1.4.2", "1.2.0").unwrap());
+        assert!(!is_semver_compatible("2.0.0", "1.2.0").unwrap());
+        assert!(is_semver_compatible("0.3.5", "0.3.2").unwrap());
+        assert!(!is_semver_compatible("0.4.0", "0.3.2").unwrap());
+        assert!(parse_semver("bad-ver").is_err());
+
+        let base = std::env::temp_dir().join("nexa-plugin-uninstall-test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let wasm_src = base.join("mod.wasm");
+        fs::write(&wasm_src, [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]).unwrap();
+        let pkg = base.join("pkg");
+        pack_plugin("modbus-ext", "Modbus TCP Ext", "1.2.0", &wasm_src, vec![Capability::DockPanelMount], &pkg).unwrap();
+
+        let reg = base.join("reg");
+        assert!(list_installed_plugins(&reg).unwrap().is_empty());
+        install_plugin_package(&pkg, &reg).unwrap();
+        let listed = list_installed_plugins(&reg).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "modbus-ext");
+
+        let removed = uninstall_plugin_package("modbus-ext", &reg).unwrap();
+        assert_eq!(removed.version, "1.2.0");
+        assert!(list_installed_plugins(&reg).unwrap().is_empty());
+        assert!(!reg.join("modbus-ext").exists());
+        assert!(uninstall_plugin_package("modbus-ext", &reg).is_err());
 
         let _ = fs::remove_dir_all(&base);
     }
