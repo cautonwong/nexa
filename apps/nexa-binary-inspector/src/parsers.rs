@@ -430,6 +430,132 @@ pub fn parse_pcapng(data: &[u8]) -> Result<PcapngSummary, InspectError> {
     Ok(PcapngSummary { total_blocks, enhanced_packets })
 }
 
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PeSection {
+    pub name: String,
+    pub virtual_size: u32,
+    pub virtual_address: u32,
+    pub raw_size: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PeSummary {
+    pub machine: String,
+    pub is_pe32_plus: bool,
+    pub entry_point_rva: u32,
+    pub section_count: u16,
+    pub sections: Vec<PeSection>,
+}
+
+/// Parses a Windows PE32 / PE32+ executable/DLL header (`MZ` -> `e_lfanew` -> `PE\0\0` COFF + Optional + Sections).
+pub fn parse_pe_header(bytes: &[u8]) -> anyhow::Result<PeSummary> {
+    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+        anyhow::bail!("not a DOS/PE image (missing MZ magic)");
+    }
+    let e_lfanew = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    if bytes.len() < e_lfanew + 24 || &bytes[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
+        anyhow::bail!("missing PE\\0\\0 signature at 0x{e_lfanew:X}");
+    }
+    let coff = e_lfanew + 4;
+    let machine_id = u16::from_le_bytes([bytes[coff], bytes[coff + 1]]);
+    let machine = match machine_id {
+        0x8664 => "x86_64 (AMD64)".to_string(),
+        0x014C => "x86 (I386)".to_string(),
+        0xAA64 => "AArch64 (ARM64)".to_string(),
+        other => format!("0x{other:04X}"),
+    };
+    let section_count = u16::from_le_bytes([bytes[coff + 2], bytes[coff + 3]]);
+    let opt_size = u16::from_le_bytes([bytes[coff + 16], bytes[coff + 17]]) as usize;
+    let opt_off = coff + 20;
+    let (is_pe32_plus, entry_point_rva) = if opt_size >= 20 && bytes.len() >= opt_off + 20 {
+        let magic = u16::from_le_bytes([bytes[opt_off], bytes[opt_off + 1]]);
+        let ep = u32::from_le_bytes([
+            bytes[opt_off + 16],
+            bytes[opt_off + 17],
+            bytes[opt_off + 18],
+            bytes[opt_off + 19],
+        ]);
+        (magic == 0x20B, ep)
+    } else {
+        (false, 0)
+    };
+
+    let sec_table = opt_off + opt_size;
+    let mut sections = Vec::new();
+    for i in 0..(section_count as usize) {
+        let off = sec_table + i * 40;
+        if off + 40 > bytes.len() {
+            break;
+        }
+        let raw_name = &bytes[off..off + 8];
+        let name = String::from_utf8_lossy(raw_name)
+            .trim_end_matches('\0')
+            .to_string();
+        let virtual_size = u32::from_le_bytes([bytes[off + 8], bytes[off + 9], bytes[off + 10], bytes[off + 11]]);
+        let virtual_address = u32::from_le_bytes([bytes[off + 12], bytes[off + 13], bytes[off + 14], bytes[off + 15]]);
+        let raw_size = u32::from_le_bytes([bytes[off + 16], bytes[off + 17], bytes[off + 18], bytes[off + 19]]);
+        sections.push(PeSection {
+            name,
+            virtual_size,
+            virtual_address,
+            raw_size,
+        });
+    }
+
+    Ok(PeSummary {
+        machine,
+        is_pe32_plus,
+        entry_point_rva,
+        section_count,
+        sections,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MachOSummary {
+    pub kind: &'static str,
+    pub cpu_arch: String,
+    pub ncmds: u32,
+}
+
+/// Parses a macOS Mach-O 64-bit (`0xCFFAEDFE` / `0xFEEDFACF`) or Universal FAT (`0xCAFEBABE`) header.
+pub fn parse_macho_header(bytes: &[u8]) -> anyhow::Result<MachOSummary> {
+    if bytes.len() < 28 {
+        anyhow::bail!("buffer too small for Mach-O header");
+    }
+    let magic_be = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    if magic_be == 0xCAFE_BABE {
+        let nfat = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        return Ok(MachOSummary {
+            kind: "Mach-O Universal FAT",
+            cpu_arch: format!("{nfat} architectures"),
+            ncmds: nfat,
+        });
+    }
+    let le = match magic_be {
+        0xCFFA_EDFE => true,  // MH_MAGIC_64 little-endian on disk
+        0xFEED_FACF => false, // MH_MAGIC_64 big-endian
+        _ => anyhow::bail!("unrecognized Mach-O magic 0x{magic_be:08X}"),
+    };
+    let rd32 = |off: usize| -> u32 {
+        let s = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
+        if le { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) }
+    };
+    let cputype = rd32(4);
+    let cpu_arch = match cputype {
+        0x0100_000C => "ARM64 (Apple Silicon)".into(),
+        0x0100_0007 => "x86_64".into(),
+        other => format!("0x{other:08X}"),
+    };
+    let ncmds = rd32(16);
+    Ok(MachOSummary {
+        kind: "Mach-O 64-bit",
+        cpu_arch,
+        ncmds,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,5 +649,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn parses_windows_pe32_plus_and_macos_macho64_headers() {
+        // Minimal valid PE32+ image with 1 `.text` section
+        let mut pe = vec![0u8; 0x140];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes()); // e_lfanew = 0x80
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes()); // AMD64
+        pe[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // 1 section
+        pe[0x94..0x96].copy_from_slice(&0x20u16.to_le_bytes()); // opt header size = 32
+        let opt = 0x98;
+        pe[opt..opt + 2].copy_from_slice(&0x20Bu16.to_le_bytes()); // PE32+
+        pe[opt + 16..opt + 20].copy_from_slice(&0x1000u32.to_le_bytes()); // EntryPoint RVA
+        let sec = opt + 0x20;
+        pe[sec..sec + 5].copy_from_slice(b".text");
+        pe[sec + 8..sec + 12].copy_from_slice(&0x400u32.to_le_bytes());
+        pe[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        pe[sec + 16..sec + 20].copy_from_slice(&0x200u32.to_le_bytes());
+
+        let parsed_pe = parse_pe_header(&pe).unwrap();
+        assert!(parsed_pe.is_pe32_plus);
+        assert_eq!(parsed_pe.machine, "x86_64 (AMD64)");
+        assert_eq!(parsed_pe.entry_point_rva, 0x1000);
+        assert_eq!(parsed_pe.sections.len(), 1);
+        assert_eq!(parsed_pe.sections[0].name, ".text");
+
+        // Minimal valid Apple Silicon Mach-O 64-bit header
+        let mut macho = vec![0u8; 32];
+        macho[0..4].copy_from_slice(&0xCFFA_EDFEu32.to_be_bytes());
+        macho[4..8].copy_from_slice(&0x0100_000Cu32.to_le_bytes()); // CPU_TYPE_ARM64
+        macho[16..20].copy_from_slice(&14u32.to_le_bytes()); // 14 load commands
+        let parsed_macho = parse_macho_header(&macho).unwrap();
+        assert_eq!(parsed_macho.kind, "Mach-O 64-bit");
+        assert_eq!(parsed_macho.cpu_arch, "ARM64 (Apple Silicon)");
+        assert_eq!(parsed_macho.ncmds, 14);
     }
 }

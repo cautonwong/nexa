@@ -1,4 +1,5 @@
 mod codecs;
+mod dlt645_dict;
 mod session;
 
 use std::collections::BTreeMap;
@@ -64,6 +65,15 @@ fn main() -> anyhow::Result<()> {
             "--record" => {
                 record_path = Some(PathBuf::from(args.get(i + 1).context("--record requires <file.jsonl>")?));
                 i += 2;
+            }
+            "--decode-di" => {
+                let di_str = args.get(i + 1).context("--decode-di requires <DI_HEX> <DATA_HEX_LE>")?;
+                let data_str = args.get(i + 2).context("--decode-di requires <DI_HEX> <DATA_HEX_LE>")?;
+                let di = u32::from_str_radix(di_str.trim_start_matches("0x").trim_start_matches("0X"), 16)?;
+                let data = parse_hex_bytes(data_str)?;
+                let decoded = dlt645_dict::decode_dlt645_di(di, &data, false)?;
+                println!("{}", serde_json::to_string_pretty(&decoded)?);
+                return Ok(());
             }
             "--decode-hex" => {
                 decode_hex = Some(args.get(i + 1).context("--decode-hex requires hex bytes")?.clone());

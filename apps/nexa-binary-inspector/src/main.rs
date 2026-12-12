@@ -10,7 +10,7 @@ use nexa_sdk::core::{AppArchetype, InspectorCardData};
 use nexa_sdk::gpui_host::{LiveActionSpec, LiveDataRow, LiveShellData};
 use std::sync::{Arc, Mutex};
 use nexa_sdk::NexaAppBuilder;
-use parsers::{format_hex_window, parse_elf64, parse_elf64_sections, parse_intel_hex, parse_pcap, parse_pcapng};
+use parsers::{format_hex_window, parse_elf64, parse_elf64_sections, parse_intel_hex, parse_macho_header, parse_pcap, parse_pcapng, parse_pe_header};
 
 fn print_usage() {
     println!(
@@ -73,6 +73,56 @@ fn inspect_file_to_live_data(
             "header": hdr,
             "hex_preview": format_hex_window(&raw, offset, max_rows),
         });
+    } else if raw.len() >= 0x40 && &raw[0..2] == b"MZ" {
+        let pe = parse_pe_header(&raw)?;
+        format_kind = format!("{} · {}", if pe.is_pe32_plus { "PE32+" } else { "PE32" }, pe.machine);
+        cards.push(InspectorCardData {
+            id: "pe".into(),
+            title: "WINDOWS PE EXECUTABLE".into(),
+            badge: pe.machine.clone(),
+            priority: 100,
+            rows: vec![
+                ("Format".into(), if pe.is_pe32_plus { "PE32+ (64-bit)" } else { "PE32 (32-bit)" }.into()),
+                ("Entry Point RVA".into(), format!("0x{:08X}", pe.entry_point_rva)),
+                ("Sections".into(), format!("{} ({})", pe.section_count, pe.sections.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))),
+            ],
+        });
+        for line in format_hex_window(&raw, offset, max_rows) {
+            let (addr, rest) = line.split_at(8);
+            rows.push(LiveDataRow {
+                key: format!("0x{addr}"),
+                label: rest.trim().to_string(),
+                value: "PE".into(),
+                tag: None,
+                highlight: addr == "00000000",
+            });
+        }
+        summary_json = serde_json::json!({ "format": "pe", "header": pe, "size_bytes": raw.len() });
+    } else if raw.len() >= 28 && (raw[0..4] == [0xCF, 0xFA, 0xED, 0xFE] || raw[0..4] == [0xFE, 0xED, 0xFA, 0xCF] || raw[0..4] == [0xCA, 0xFE, 0xBA, 0xBE]) {
+        let mo = parse_macho_header(&raw)?;
+        format_kind = format!("{} · {}", mo.kind, mo.cpu_arch);
+        cards.push(InspectorCardData {
+            id: "macho".into(),
+            title: "MACOS MACH-O BINARY".into(),
+            badge: mo.cpu_arch.clone(),
+            priority: 100,
+            rows: vec![
+                ("Kind".into(), mo.kind.into()),
+                ("Architecture".into(), mo.cpu_arch.clone()),
+                ("Load Commands".into(), mo.ncmds.to_string()),
+            ],
+        });
+        for line in format_hex_window(&raw, offset, max_rows) {
+            let (addr, rest) = line.split_at(8);
+            rows.push(LiveDataRow {
+                key: format!("0x{addr}"),
+                label: rest.trim().to_string(),
+                value: "Mach-O".into(),
+                tag: None,
+                highlight: addr == "00000000",
+            });
+        }
+        summary_json = serde_json::json!({ "format": "macho", "header": mo, "size_bytes": raw.len() });
     } else if raw.len() >= 24
         && matches!(
             u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]),
