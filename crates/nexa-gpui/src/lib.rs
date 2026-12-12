@@ -7,7 +7,7 @@
 
 pub mod live_data;
 pub mod verify;
-pub use live_data::{LiveChartPoint, LiveDataRow, LiveShellData};
+pub use live_data::{LiveActionHandler, LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData};
 pub use verify::{LayoutAudit, LayoutViolation, ParityReport, PixelParityOracle, PngArtifactInfo, RgbaFrame, UiRect, VerifyError, verify_png_artifact};
 
 #[cfg(feature = "gpui-host")]
@@ -159,6 +159,7 @@ pub struct ShellViewModel {
     pub last_approval_decision: Option<bool>,
     pub toast_message: Option<String>,
     pub live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
+    pub live_action_handler: Option<LiveActionHandler>,
 }
 
 impl ShellViewModel {
@@ -244,6 +245,7 @@ impl ShellViewModel {
             last_approval_decision: None,
             toast_message: None,
             live_data: None,
+            live_action_handler: None,
         }
     }
 
@@ -302,6 +304,38 @@ impl ShellViewModel {
         ThemeColorPalette::from_tokens(&self.themes.active())
     }
 
+    pub fn trigger_live_action(&mut self, action_id: &str) -> Result<String, String> {
+        let Some(ref ld) = self.live_data else {
+            return Err("no live data bound".into());
+        };
+        let Some(ref handler) = self.live_action_handler else {
+            return Err("no live action handler bound".into());
+        };
+        let mut guard = ld.write().map_err(|_| "live data lock poisoned".to_string())?;
+        let res = handler(action_id, &mut guard);
+        match &res {
+            Ok(msg) => {
+                self.toast_message = Some(msg.clone());
+                guard.bottom_log_lines.push(format!("[action:{action_id}] {msg}"));
+            }
+            Err(err) => {
+                self.toast_message = Some(format!("Blocked: {err}"));
+                guard.bottom_log_lines.push(format!("[action:{action_id}][ERR] {err}"));
+            }
+        }
+        res
+    }
+
+    pub fn select_live_row(&mut self, idx: usize) {
+        if let Some(ref ld) = self.live_data {
+            if let Ok(mut guard) = ld.write() {
+                if idx < guard.rows.len() {
+                    guard.selected_row = Some(idx);
+                }
+            }
+        }
+    }
+
     pub fn set_status_item(&mut self, item: StatusBarItem) {
         if let Some(existing) = self.status_items.iter_mut().find(|i| i.id == item.id) {
             *existing = item;
@@ -350,6 +384,7 @@ pub struct HostLaunchConfig {
     pub width_px: f32,
     pub height_px: f32,
     pub live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
+    pub live_action_handler: Option<LiveActionHandler>,
 }
 
 impl HostLaunchConfig {
@@ -371,6 +406,7 @@ impl HostLaunchConfig {
             width_px: 1280.0,
             height_px: 800.0,
             live_data: None,
+            live_action_handler: None,
         }
     }
 }
@@ -382,6 +418,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     extern crate gpui_kit as gpui;
     use gpui_kit::assets::Assets;
     use gpui_kit::component::button::{Button, ButtonVariants};
+    use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::component::label::Label;
     use gpui_kit::component::resizable::{h_resizable, resizable_panel};
     use gpui_kit::component::sidebar::{
@@ -521,9 +558,15 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .live_data
                 .as_ref()
                 .and_then(|ld| ld.read().ok().map(|g| g.clone()));
+            let live_actions = live_snapshot
+                .as_ref()
+                .map(|d| d.actions.clone())
+                .unwrap_or_default();
+            let toast_banner = self.vm.toast_message.clone();
             let body = archetypes::render_archetype_body(
                 self.vm.archetype,
                 live_snapshot.as_ref(),
+                self.vm.active_tab_index,
                 self.vm.is_dark,
                 self.vm.show_inspector,
                 self.vm.show_bottom_drawer,
@@ -568,12 +611,45 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .size_full()
                 .child(topbar)
                 .child(
-                    div()
+                    h_flex()
                         .px_3()
+                        .py_1()
+                        .justify_between()
+                        .items_center()
                         .border_b_1()
                         .border_color(cx.theme().border)
-                        .child(tab_bar),
+                        .child(tab_bar)
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .children(live_actions.into_iter().map(|act| {
+                                    let action_id = act.id.clone();
+                                    let mut btn = Button::new(SharedString::from(format!("live-act-{}", act.id)))
+                                        .small()
+                                        .label(act.label);
+                                    if act.primary {
+                                        btn = btn.primary();
+                                    }
+                                    btn.on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.vm.trigger_live_action(&action_id);
+                                        cx.notify();
+                                    }))
+                                })),
+                        ),
                 )
+                .when_some(toast_banner, |this, msg| {
+                    this.child(
+                        div()
+                            .px_4()
+                            .py_1()
+                            .text_xs()
+                            .bg(cx.theme().secondary)
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .child(msg),
+                    )
+                })
                 .child(div().flex_1().p_3().flex().flex_col().child(body))
                 .child(status_bar);
 

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use nexa_command::{CommandRegistry, CommandSpec, UndoStack};
 use nexa_core::{AppArchetype, KernelContext, PlatformModule};
-use nexa_gpui::{HostLaunchConfig, LiveShellData};
+use nexa_gpui::{HostLaunchConfig, LiveActionHandler, LiveShellData};
 use nexa_mcp::McpHost;
 use nexa_os::{default_secret_store, SecretStore};
 use nexa_plugin::MultiPluginManager;
@@ -34,6 +34,7 @@ pub struct NexaAppBuilder {
     archetype: AppArchetype,
     modules: Vec<Box<dyn PlatformModule>>,
     live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
+    live_action_handler: Option<LiveActionHandler>,
 }
 
 impl NexaAppBuilder {
@@ -48,7 +49,13 @@ impl NexaAppBuilder {
             archetype,
             modules: Vec::new(),
             live_data: None,
+            live_action_handler: None,
         }
+    }
+
+    pub fn with_live_action_handler(mut self, handler: LiveActionHandler) -> Self {
+        self.live_action_handler = Some(handler);
+        self
     }
 
     pub fn with_live_data(mut self, data: LiveShellData) -> Self {
@@ -185,6 +192,7 @@ impl NexaAppBuilder {
             secrets,
             modules: self.modules,
             live_data: self.live_data,
+            live_action_handler: self.live_action_handler,
         })
     }
 }
@@ -205,6 +213,7 @@ pub struct NexaApp {
     pub secrets: Arc<dyn SecretStore>,
     modules: Vec<Box<dyn PlatformModule>>,
     pub live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
+    pub live_action_handler: Option<LiveActionHandler>,
 }
 
 impl NexaApp {
@@ -217,6 +226,7 @@ impl NexaApp {
             Arc::clone(&self.themes),
         );
         launch_cfg.live_data = self.live_data;
+        launch_cfg.live_action_handler = self.live_action_handler;
         nexa_gpui::launch_desktop_host(launch_cfg)?;
         for module in self.modules.iter().rev() {
             module.on_shutdown(&self.ctx)?;

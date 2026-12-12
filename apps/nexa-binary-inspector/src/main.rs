@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use nexa_sdk::core::{AppArchetype, InspectorCardData};
-use nexa_sdk::gpui_host::{LiveDataRow, LiveShellData};
+use nexa_sdk::gpui_host::{LiveActionSpec, LiveDataRow, LiveShellData};
+use std::sync::{Arc, Mutex};
 use nexa_sdk::NexaAppBuilder;
 use parsers::{format_hex_window, parse_elf64, parse_intel_hex, parse_pcap};
 
@@ -176,6 +177,12 @@ fn inspect_file_to_live_data(
     let live = LiveShellData {
         header_subtitle: format!("{file_name} · {format_kind}"),
         status_badge: "ZERO-COPY VERIFIED".into(),
+        actions: vec![
+            LiveActionSpec { id: "prev-page".into(), label: "Prev Page".into(), primary: false },
+            LiveActionSpec { id: "next-page".into(), label: "Next Page (+192B)".into(), primary: true },
+            LiveActionSpec { id: "jump-zero".into(), label: "Jump 0x0".into(), primary: false },
+        ],
+        selected_row: Some(0),
         tab_titles: vec![
             format!("{file_name} ({format_kind})"),
             "Hex Viewport".into(),
@@ -256,12 +263,31 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let target_for_handler = target.clone();
+    let cursor = Arc::new(Mutex::new(offset));
+    let handler = Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
+        let mut off = cursor.lock().map_err(|_| "cursor lock poisoned".to_string())?;
+        match action_id {
+            "next-page" => *off = off.saturating_add(max_rows * 16),
+            "prev-page" => *off = off.saturating_sub(max_rows * 16),
+            "jump-zero" => *off = 0,
+            other => return Err(format!("unknown action `{other}`")),
+        }
+        let (refreshed, _) = inspect_file_to_live_data(&target_for_handler, *off, max_rows)
+            .map_err(|e| e.to_string())?;
+        data.header_subtitle = refreshed.header_subtitle;
+        data.rows = refreshed.rows;
+        data.inspector_cards = refreshed.inspector_cards;
+        Ok(format!("Viewport moved to offset 0x{:08X}", *off))
+    });
+
     let app = NexaAppBuilder::new(
         "com.nexa.binary-inspector",
-        "Nexa Binary & Packet Inspector v3.1",
+        "Nexa Binary & Packet Inspector v3.2",
         AppArchetype::Workbench,
     )
     .with_live_data(live)
+    .with_live_action_handler(handler)
     .build()?;
     app.run()
 }

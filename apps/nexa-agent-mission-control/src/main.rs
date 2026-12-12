@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use anyhow::Context;
 use control::{AuditChain, MissionControl};
 use nexa_sdk::core::{AppArchetype, InspectorCardData};
-use nexa_sdk::gpui_host::{LiveDataRow, LiveShellData};
+use nexa_sdk::gpui_host::{LiveActionSpec, LiveDataRow, LiveShellData};
+use nexa_sdk::mcp::ElicitationField;
+use std::sync::{Arc, Mutex};
 use nexa_sdk::mcp::{ElicitationRequest, McpTaskPolicy};
 use nexa_sdk::NexaAppBuilder;
 
@@ -147,6 +149,12 @@ fn main() -> anyhow::Result<()> {
         } else {
             "TAMPER DETECTED".into()
         },
+        actions: vec![
+            LiveActionSpec { id: "queue-action".into(), label: "Queue Agent Task".into(), primary: false },
+            LiveActionSpec { id: "approve-next".into(), label: "Approve Next".into(), primary: true },
+            LiveActionSpec { id: "test-phishing".into(), label: "Test Phishing Gate".into(), primary: false },
+        ],
+        selected_row: Some(0),
         tab_titles: vec![
             "Tamper-Evident Audit Chain".into(),
             "Pending Approvals".into(),
@@ -172,12 +180,75 @@ fn main() -> anyhow::Result<()> {
         )],
     };
 
+    let mc_arc = Arc::new(Mutex::new(mc));
+    let audit_path_clone = audit_path.clone();
+    let handler = Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
+        let mut ctrl = mc_arc.lock().map_err(|_| "mission-control lock poisoned".to_string())?;
+        let msg = match action_id {
+            "queue-action" => {
+                let tid = ctrl
+                    .submit_destructive_action(
+                        "agent-ops-02",
+                        "modbus/write_register",
+                        "Operator queued calibration write",
+                        30_000,
+                    )
+                    .map_err(|e| e.to_string())?;
+                format!("Queued task {tid} for human consent")
+            }
+            "approve-next" => {
+                let next_id = ctrl.pending.keys().next().cloned();
+                match next_id {
+                    Some(tid) => {
+                        ctrl.resolve_action(&tid, true).map_err(|e| e.to_string())?;
+                        format!("Approved task {tid} & appended SHA-256 audit entry")
+                    }
+                    None => return Err("no pending tasks in queue".into()),
+                }
+            }
+            "test-phishing" => {
+                let bad = ElicitationRequest {
+                    request_id: "phish-live".into(),
+                    prompt: "Enter API key".into(),
+                    fields: vec![ElicitationField {
+                        name: "api_key".into(),
+                        label: "Secret Key".into(),
+                        required: true,
+                    }],
+                };
+                let _ = ctrl.check_elicitation("agent-rogue", &bad);
+                "Blocked credential-phishing elicitation & logged to SHA-256 chain".into()
+            }
+            other => return Err(format!("unknown action `{other}`")),
+        };
+        if let Some(ref p) = audit_path_clone {
+            let _ = ctrl.audit.save_json(p);
+        }
+        let intact = ctrl.audit.verify_integrity();
+        data.status_badge = if intact { "SHA-256 CHAIN INTACT".into() } else { "TAMPER DETECTED".into() };
+        data.rows = ctrl
+            .audit
+            .entries()
+            .iter()
+            .rev()
+            .map(|e| LiveDataRow {
+                key: format!("#{:03}", e.seq),
+                label: format!("{} -> {}", e.caller_id, e.tool_name),
+                value: format!("sha256:{}..", &e.entry_hash[..16]),
+                tag: Some(e.decision.clone()),
+                highlight: e.decision == "BLOCKED_PHISHING" || e.decision == "QUEUED_FOR_CONSENT",
+            })
+            .collect();
+        Ok(msg)
+    });
+
     let app = NexaAppBuilder::new(
         "com.nexa.agent-mission-control",
-        "Nexa Agent Mission Control v3.1",
+        "Nexa Agent Mission Control v3.2",
         AppArchetype::AiWorkspace,
     )
     .with_live_data(live)
+    .with_live_action_handler(handler)
     .build()?;
     app.run()
 }

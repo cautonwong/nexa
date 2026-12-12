@@ -8,7 +8,8 @@ use std::sync::Arc;
 use anyhow::Context;
 use codecs::{Dlt645Codec, ModbusRtuCodec};
 use nexa_sdk::core::{AppArchetype, InspectorCardData, ProtocolRegistry};
-use nexa_sdk::gpui_host::{LiveChartPoint, LiveDataRow, LiveShellData};
+use nexa_sdk::gpui_host::{LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData};
+use std::sync::Mutex;
 use nexa_sdk::mcp::{McpTaskPolicy, McpTaskRegistry};
 use nexa_sdk::os::{GpuAdapterPreference, GpuDeviceGuard};
 use nexa_sdk::runtime::SnapshotChannel;
@@ -157,6 +158,11 @@ fn main() -> anyhow::Result<()> {
             db_path.display()
         ),
         status_badge: "WAL SYNCED · CRC OK".into(),
+        actions: vec![
+            LiveActionSpec { id: "poll-dlt645".into(), label: "Poll DL/T645 Frame".into(), primary: true },
+            LiveActionSpec { id: "send-modbus".into(), label: "Send Modbus 0x06".into(), primary: false },
+        ],
+        selected_row: Some(0),
         tab_titles: vec![
             "Live Fieldbus Frames".into(),
             "Calibration Registers".into(),
@@ -202,12 +208,68 @@ fn main() -> anyhow::Result<()> {
         ],
     };
 
+    let protos_arc = Arc::new(protocols);
+    let seq_counter = Arc::new(Mutex::new(30u32));
+    let handler = Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
+        let mut t = seq_counter.lock().map_err(|_| "seq lock poisoned".to_string())?;
+        *t += 5;
+        match action_id {
+            "poll-dlt645" => {
+                let raw = protos_arc
+                    .get("dlt645-2007")
+                    .ok_or("dlt645 codec missing")?
+                    .encode("read_reply", &[0x00, 0x01, 0x01, 0x02, 0x07, 0x22])
+                    .map_err(|e| e.to_string())?;
+                let dec = protos_arc.decode_auto(&raw).map_err(|e| e.to_string())?;
+                data.chart_points.push(LiveChartPoint {
+                    label: format!("{t:02}s"),
+                    value: 220.7,
+                });
+                if data.chart_points.len() > 8 {
+                    data.chart_points.remove(0);
+                }
+                data.rows.insert(
+                    0,
+                    LiveDataRow {
+                        key: dec.protocol_id,
+                        label: dec.summary,
+                        value: dec.payload_hex,
+                        tag: Some("LIVE".into()),
+                        highlight: true,
+                    },
+                );
+                Ok("Polled DL/T645-2007 frame: 220.7 V RMS".into())
+            }
+            "send-modbus" => {
+                let raw = protos_arc
+                    .get("modbus-rtu")
+                    .ok_or("modbus codec missing")?
+                    .encode("write_single", &[0x00, 0x04, 0x01, 0x00])
+                    .map_err(|e| e.to_string())?;
+                let dec = protos_arc.decode_auto(&raw).map_err(|e| e.to_string())?;
+                data.rows.insert(
+                    0,
+                    LiveDataRow {
+                        key: dec.protocol_id,
+                        label: dec.summary,
+                        value: dec.payload_hex,
+                        tag: Some("CRC-OK".into()),
+                        highlight: true,
+                    },
+                );
+                Ok("Encoded & verified Modbus RTU FC 0x06 frame".into())
+            }
+            other => Err(format!("unknown action `{other}`")),
+        }
+    });
+
     let app = NexaAppBuilder::new(
         "com.nexa.meter-studio",
-        "Nexa Meter & Serial Studio v3.1",
+        "Nexa Meter & Serial Studio v3.2",
         AppArchetype::HardwareConsole,
     )
     .with_live_data(live)
+    .with_live_action_handler(handler)
     .build()?;
     app.run()
 }

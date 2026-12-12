@@ -36,6 +36,7 @@ fn section_title(text: impl Into<SharedString>, color: Hsla) -> impl IntoElement
 pub fn render_archetype_body(
     archetype: AppArchetype,
     live_data: Option<&LiveShellData>,
+    active_tab_index: usize,
     is_dark: bool,
     show_inspector: bool,
     show_bottom: bool,
@@ -43,8 +44,15 @@ pub fn render_archetype_body(
 ) -> AnyElement {
     if let Some(data) = live_data {
         if data.is_populated() {
-            return render_live_data_view(data, is_dark, show_inspector, show_bottom, cx)
-                .into_any_element();
+            return render_live_data_view(
+                data,
+                active_tab_index,
+                is_dark,
+                show_inspector,
+                show_bottom,
+                cx,
+            )
+            .into_any_element();
         }
     }
     match archetype {
@@ -823,6 +831,7 @@ fn render_enterprise_app(
 
 fn render_live_data_view(
     data: &LiveShellData,
+    active_tab_index: usize,
     is_dark: bool,
     show_inspector: bool,
     show_bottom: bool,
@@ -850,6 +859,42 @@ fn render_live_data_view(
                 .child(badge(data.status_badge.clone(), 0x238636, 0xffffff)),
         );
 
+    if active_tab_index == 1 && !data.inspector_cards.is_empty() {
+        center_col = center_col.children(data.inspector_cards.iter().map(|card| {
+            v_flex()
+                .p_3()
+                .gap_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .bg(rgb(row_bg))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(section_title(card.title.clone(), muted))
+                        .child(badge(card.badge.clone(), 0x1f6feb, 0xffffff)),
+                )
+                .children(card.rows.iter().map(|(k, v)| {
+                    h_flex()
+                        .justify_between()
+                        .text_sm()
+                        .child(div().text_color(muted).child(k.clone()))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(v.clone()))
+                }))
+        }));
+    } else if active_tab_index >= 2 && !data.bottom_log_lines.is_empty() {
+        center_col = center_col.children(data.bottom_log_lines.iter().rev().take(20).map(|line| {
+            div()
+                .px_3()
+                .py_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(border_col)
+                .bg(rgb(row_bg))
+                .text_xs()
+                .child(line.clone())
+        }));
+    } else {
     if !data.chart_points.is_empty() {
         let pts: Vec<LiveChartPoint> = data.chart_points.clone();
         let chart_title = data
@@ -918,6 +963,7 @@ fn render_live_data_view(
             )
     }));
 
+    }
     let main_pane: AnyElement = if show_bottom && !data.bottom_log_lines.is_empty() {
         let log_drawer = v_flex()
             .size_full()
