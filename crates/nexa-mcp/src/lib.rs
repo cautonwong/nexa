@@ -8,7 +8,7 @@ pub mod transport;
 
 pub use http::StreamableHttpMcpTransport;
 pub use host::{ApprovalCallback, ConsentPolicy, McpAuditRecord, McpHost, McpHostError};
-pub use spec_2026::{ElicitationField, ElicitationRequest, MCP_PROTOCOL_VERSION_2026_07_28, McpSecurityError, McpTaskHandle, McpTaskPolicy, McpTaskRegistry, OAuth2PkceConfig, TaskStatus, validate_elicitation_request};
+pub use spec_2026::{ElicitationField, ElicitationRequest, MCP_PROTOCOL_VERSION_2026_07_28, McpSecurityError, McpTaskHandle, McpTaskPolicy, McpTaskRegistry, OAuth2PkceConfig, TaskStatus, ScopeGuard, base64url_encode_nopad, pkce_s256_challenge, validate_elicitation_request, verify_pkce_s256};
 pub use protocol::{
     InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse, MCP_PROTOCOL_VERSION,
     PromptDescriptor, ResourceDescriptor, ServerCapabilities, ToolCallResult, ToolDescriptor,
