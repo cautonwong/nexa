@@ -145,3 +145,10 @@ cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
 - **MCP 网关令牌桶限流与三态熔断器**（`nexa-mcp::resilience` + `nexa-agent-mission-control`）：对标 Linux Foundation `agentgateway`，内置按调用方/工具隔离的 `TokenBucketLimiter` 与 `Closed/Open/HalfOpen` 熔断器；`POST /mcp/gateway` 超限时实时返回 HTTP `429 Too Many Requests` 与 `retry_after_ms`。
 - **ARM Cortex-M 固件向量表与 Thumb-16 反汇编**（`nexa-binary-inspector::cortex_m`）：支持 `--cortex-m <bin> [--base <hex>]`，校验初始主栈指针 `MSP` SRAM 合法性、自动识别并掩码异常向量表 Thumb 位（`addr & !1`），并反汇编 `Reset_Handler` 处的 16 位 Thumb 指令。
 - **防变砖事务化桌面更新器**（`nexa-os::vault::TransactionalUpdater`）：对标 Tauri v2 原子回滚机制，更新前先做 SHA-256 校验并保留 `.bak` 备份；新版本健康检查通过后 `confirm_healthy()` 提交清理，失败则 `rollback_to_previous()` 原子回退至上一可用版本。
+
+## v11.0.0 里程碑（YouTube 架构深度调研落地）
+
+- **`nexa-mcp::trifecta`（Archestra MCP Gateway 模式）**：确定性工具调用策略引擎（`Allow` / `RequireApproval` / `Block`）与 **Lethal Trifecta**（`PrivateData` + `UntrustedContent` + `ExternalEgress`）三腿链实时截断，自动在 `tools/list` 发现阶段隐藏被阻断工具。
+- **`nexa-mcp::enterprise` + `nexa-agent-mission-control`（LiteLLM Enterprise MCP 模式）**：双层资源治理（`AccessGroup` 服务器白名单 + 跨服务器 `CrossServerToolset` 风险分级）、微美元级精确计费账本（服务器默认单价 + 单工具覆盖单价）、团队 `soft_budget_microusd` 软告警与 `max_budget_microusd` 硬熔断（HTTP `402 Payment Required` / `403 Forbidden`），开放 `POST /mcp/enterprise/evaluate` 与 `GET /mcp/enterprise/budgets`。
+- **`nexa-gpui::chrome`（gpui-kit & Better Stack 性能实测洞察）**：Wayland 客户端装饰（CSD）`WindowChromeSpec` 指针命中分类（拖拽/缩放边框/最小化/最大化/关闭）、`BootstrapGuard` 强制主题与组件注册顺序防启动 Panic，以及 `FrameBudgetProfiler`（60fps/120fps 帧预算 P50/P95/P99 + 未变更子树缓存命中率诊断）。
+- **`nexa-gpui::sandbox`（gpui-shell QuickJS 能力边界模式）**：默认拒绝的嵌入式脚本/插件能力沙箱（`ExtensionSandbox`），强制路径遍历（`..`）拦截、工作区前缀白名单与 SSRF 回环/云元数据地址防护（`127.*` / `169.254.*` / `localhost`）。
