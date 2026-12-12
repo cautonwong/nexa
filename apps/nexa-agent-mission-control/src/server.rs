@@ -1,7 +1,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use nexa_sdk::core::{AuditLog, RbacError, RbacManager, authorize_and_audit};
 
 use anyhow::Context;
 use nexa_sdk::mcp::{ElicitationRequest, McpRoutingHeaders, ScopeGuard};
@@ -36,6 +38,60 @@ struct ElicitationCheckPayload {
     request: ElicitationRequest,
 }
 
+
+
+#[derive(Debug, Deserialize)]
+struct LoginPayload {
+    username: String,
+    password: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RbacAuthorizePayload {
+    permission: String,
+    #[serde(default = "default_resource")]
+    resource: String,
+}
+
+fn default_resource() -> String {
+    "control-plane".into()
+}
+
+struct ControlPlaneSecurity {
+    rbac: RbacManager,
+    audit: AuditLog,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1_700_000_000_000)
+}
+
+fn extract_bearer_token(headers: &[(String, String)]) -> Option<&str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        .and_then(|(_, v)| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
+
+fn security_context() -> &'static Mutex<ControlPlaneSecurity> {
+    static SEC: OnceLock<Mutex<ControlPlaneSecurity>> = OnceLock::new();
+    SEC.get_or_init(|| {
+        let mut rbac = RbacManager::with_builtin_roles();
+        rbac.pbkdf2_iterations = 2_000;
+        let _ = rbac.create_user("admin", "Administrator", "Admin!2026", b"nexa-salt-admin", ["admin"]);
+        let _ = rbac.create_user("operator", "Field Operator", "Ops!2026", b"nexa-salt-ops", ["operator"]);
+        let _ = rbac.create_user("viewer", "Read-Only Viewer", "View!2026", b"nexa-salt-view", ["viewer"]);
+        Mutex::new(ControlPlaneSecurity {
+            rbac,
+            audit: AuditLog::new(),
+        })
+    })
+}
 
 fn server_metrics() -> &'static RuntimeMetrics {
     static METRICS: OnceLock<RuntimeMetrics> = OnceLock::new();
@@ -171,6 +227,82 @@ fn dispatch_route(
                         "error": e.to_string(),
                     }),
                 ),
+            }
+        }
+        ("POST", "/auth/login") => {
+            let req: LoginPayload = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, "Bad Request", json!({ "error": format!("invalid JSON: {e}") })),
+            };
+            let mut sec = security_context().lock().unwrap();
+            let now = now_epoch_ms();
+            match sec.rbac.authenticate(&req.username, &req.password, now, 3_600_000) {
+                Ok(sess) => (
+                    200,
+                    "OK",
+                    json!({
+                        "token": sess.token,
+                        "username": sess.username,
+                        "expires_at_ms": sess.expires_at_ms,
+                    }),
+                ),
+                Err(e) => (401, "Unauthorized", json!({ "error": e.to_string() })),
+            }
+        }
+        ("POST", "/rbac/authorize") => {
+            let Some(token) = extract_bearer_token(headers) else {
+                return (401, "Unauthorized", json!({ "allowed": false, "error": "missing Bearer token" }));
+            };
+            let req: RbacAuthorizePayload = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => return (400, "Bad Request", json!({ "error": format!("invalid JSON: {e}") })),
+            };
+            let mut sec = security_context().lock().unwrap();
+            let now = now_epoch_ms();
+            let ControlPlaneSecurity { ref rbac, ref mut audit } = *sec;
+            match authorize_and_audit(rbac, audit, token, &req.permission, &req.resource, now) {
+                Ok(actor) => (
+                    200,
+                    "OK",
+                    json!({
+                        "allowed": true,
+                        "actor": actor,
+                        "permission": req.permission,
+                        "resource": req.resource,
+                    }),
+                ),
+                Err(RbacError::InvalidSession) => (
+                    401,
+                    "Unauthorized",
+                    json!({ "allowed": false, "error": "invalid or expired session token" }),
+                ),
+                Err(e) => (
+                    403,
+                    "Forbidden",
+                    json!({ "allowed": false, "error": e.to_string() }),
+                ),
+            }
+        }
+        ("GET", "/rbac/audit") => {
+            let Some(token) = extract_bearer_token(headers) else {
+                return (401, "Unauthorized", json!({ "error": "missing Bearer token" }));
+            };
+            let mut sec = security_context().lock().unwrap();
+            let now = now_epoch_ms();
+            let ControlPlaneSecurity { ref rbac, ref mut audit } = *sec;
+            match authorize_and_audit(rbac, audit, token, "audit:read", "/rbac/audit", now) {
+                Ok(_) => (
+                    200,
+                    "OK",
+                    json!({
+                        "chain_valid": audit.verify_chain().is_ok(),
+                        "count": audit.len(),
+                        "head_hash": audit.head_hash(),
+                        "entries": audit.entries(),
+                    }),
+                ),
+                Err(RbacError::InvalidSession) => (401, "Unauthorized", json!({ "error": "invalid session" })),
+                Err(e) => (403, "Forbidden", json!({ "error": e.to_string() })),
             }
         }
         ("GET", "/audit") => {
@@ -400,6 +532,88 @@ mod tests {
         );
         assert_eq!(code, 403);
         assert_eq!(body["authorized"], false);
+
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn enforces_rbac_login_authorization_and_tamper_evident_audit_over_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(MissionControl::new(McpTaskPolicy::default())));
+        let st = Arc::clone(&state);
+
+        let handle = thread::spawn(move || {
+            for _ in 0..6 {
+                let (stream, _) = listener.accept().unwrap();
+                handle_connection(stream, &st).unwrap();
+            }
+        });
+
+        // 1. Unauthenticated /rbac/audit -> 401
+        let (code, _) = send_http(addr, "GET /rbac/audit HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert_eq!(code, 401);
+
+        // 2. Login as operator -> 200 + Bearer token
+        let login_ops = serde_json::to_string(&json!({ "username": "operator", "password": "Ops!2026" })).unwrap();
+        let (code, body) = send_http(
+            addr,
+            &format!(
+                "POST /auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                login_ops.len(),
+                login_ops
+            ),
+        );
+        assert_eq!(code, 200);
+        let ops_tok = body["token"].as_str().unwrap().to_string();
+
+        // 3. Login as viewer -> 200 + Bearer token
+        let login_view = serde_json::to_string(&json!({ "username": "viewer", "password": "View!2026" })).unwrap();
+        let (code, body) = send_http(
+            addr,
+            &format!(
+                "POST /auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                login_view.len(),
+                login_view
+            ),
+        );
+        assert_eq!(code, 200);
+        let view_tok = body["token"].as_str().unwrap().to_string();
+
+        // 4. Operator authorized for meter:write -> 200
+        let auth_body = serde_json::to_string(&json!({ "permission": "meter:write", "resource": "COM4" })).unwrap();
+        let (code, body) = send_http(
+            addr,
+            &format!(
+                "POST /rbac/authorize HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {ops_tok}\r\nContent-Length: {}\r\n\r\n{}",
+                auth_body.len(),
+                auth_body
+            ),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(body["allowed"], true);
+        assert_eq!(body["actor"], "operator");
+
+        // 5. Viewer denied meter:write -> 403
+        let (code, body) = send_http(
+            addr,
+            &format!(
+                "POST /rbac/authorize HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {view_tok}\r\nContent-Length: {}\r\n\r\n{}",
+                auth_body.len(),
+                auth_body
+            ),
+        );
+        assert_eq!(code, 403);
+        assert_eq!(body["allowed"], false);
+
+        // 6. Viewer reads /rbac/audit (allowed via *:read) -> verifies intact SHA-256 chain
+        let (code, body) = send_http(
+            addr,
+            &format!("GET /rbac/audit HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {view_tok}\r\n\r\n"),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(body["chain_valid"], true);
+        assert!(body["count"].as_u64().unwrap() >= 3);
 
         handle.join().unwrap();
     }
