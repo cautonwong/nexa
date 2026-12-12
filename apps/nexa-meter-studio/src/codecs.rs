@@ -205,6 +205,72 @@ fn bcd_to_u32(bytes_le: &[u8]) -> u32 {
     val
 }
 
+
+pub struct ModbusTcpCodec;
+
+impl ProtocolCodec for ModbusTcpCodec {
+    fn descriptor(&self) -> ProtocolDescriptor {
+        ProtocolDescriptor {
+            id: "modbus-tcp".into(),
+            name: "Modbus TCP (MBAP)".into(),
+            version: "1.0b".into(),
+            framing: "<tx_id:2><proto:2=0x0000><len:2><unit:1><fc:1><data:N>".into(),
+            default_baud: None,
+            checksum_algo: "MBAP-LENGTH".into(),
+            supports_streaming: true,
+        }
+    }
+
+    fn verify_checksum(&self, raw: &[u8]) -> bool {
+        if raw.len() < 8 {
+            return false;
+        }
+        let proto_id = u16::from_be_bytes([raw[2], raw[3]]);
+        let declared_len = u16::from_be_bytes([raw[4], raw[5]]) as usize;
+        proto_id == 0x0000 && declared_len >= 2 && raw.len() == 6 + declared_len
+    }
+
+    fn decode(&self, raw: &[u8]) -> Result<DecodedFrame, SeamError> {
+        if !self.verify_checksum(raw) {
+            return Err(SeamError::DecodeFailed("invalid Modbus TCP MBAP header".into()));
+        }
+        let tx_id = u16::from_be_bytes([raw[0], raw[1]]);
+        let unit_id = raw[6];
+        let fc = raw[7];
+        let payload = &raw[8..];
+        let mut metrics = BTreeMap::new();
+        metrics.insert("tx_id".into(), format!("0x{tx_id:04X}"));
+        metrics.insert("unit_id".into(), format!("0x{unit_id:02X}"));
+        metrics.insert("fc".into(), format!("0x{fc:02X}"));
+        Ok(DecodedFrame {
+            protocol_id: "modbus-tcp".into(),
+            address: format!("unit:0x{unit_id:02X}"),
+            function_code: format!("0x{fc:02X}"),
+            payload_hex: payload.iter().map(|b| format!("{b:02X}")).collect(),
+            summary: format!("Modbus TCP tx=0x{tx_id:04X} unit=0x{unit_id:02X} fc=0x{fc:02X}"),
+            metrics,
+        })
+    }
+
+    fn encode(&self, command: &str, payload: &[u8]) -> Result<Vec<u8>, SeamError> {
+        let fc: u8 = match command {
+            "read_holding" => 0x03,
+            "write_single" => 0x06,
+            "write_multiple" => 0x10,
+            other => return Err(SeamError::EncodeFailed(format!("unsupported Modbus TCP command `{other}`"))),
+        };
+        let mbap_len = (2 + payload.len()) as u16;
+        let mut frame = Vec::with_capacity(8 + payload.len());
+        frame.extend_from_slice(&0x0001u16.to_be_bytes()); // tx_id
+        frame.extend_from_slice(&0x0000u16.to_be_bytes()); // protocol_id = 0
+        frame.extend_from_slice(&mbap_len.to_be_bytes());
+        frame.push(0x01); // unit_id
+        frame.push(fc);
+        frame.extend_from_slice(payload);
+        Ok(frame)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -237,5 +303,16 @@ mod tests {
         assert_eq!(mb_dec.protocol_id, "modbus-rtu");
         assert_eq!(mb_dec.metrics.get("register").unwrap(), "0x0004");
         assert_eq!(mb_dec.metrics.get("value").unwrap(), "0x00FF");
+
+        // Modbus TCP MBAP framing
+        reg.register(Arc::new(ModbusTcpCodec)).unwrap();
+        let tcp_raw = reg
+            .get("modbus-tcp")
+            .unwrap()
+            .encode("read_holding", &[0x00, 0x00, 0x00, 0x02])
+            .unwrap();
+        let tcp_dec = reg.decode_auto(&tcp_raw).unwrap();
+        assert_eq!(tcp_dec.protocol_id, "modbus-tcp");
+        assert_eq!(tcp_dec.metrics.get("tx_id").unwrap(), "0x0001");
     }
 }

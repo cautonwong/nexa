@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use codecs::{Dlt645Codec, ModbusRtuCodec};
+use codecs::{Dlt645Codec, ModbusRtuCodec, ModbusTcpCodec};
 use nexa_sdk::core::{AppArchetype, InspectorCardData, ProtocolRegistry};
 use nexa_sdk::gpui_host::{LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData};
 use std::sync::Mutex;
@@ -78,6 +78,7 @@ fn main() -> anyhow::Result<()> {
     let protocols = ProtocolRegistry::new();
     protocols.register(Arc::new(Dlt645Codec))?;
     protocols.register(Arc::new(ModbusRtuCodec))?;
+    protocols.register(Arc::new(ModbusTcpCodec))?;
 
     let mut decoded_frames = Vec::new();
     if let Some(hex) = decode_hex {
