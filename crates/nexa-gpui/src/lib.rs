@@ -5,6 +5,9 @@
 //! from pre-1.0 GPUI breaking changes and allowing feature-based switching
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
+pub mod verify;
+pub use verify::{LayoutAudit, LayoutViolation, ParityReport, PixelParityOracle, PngArtifactInfo, RgbaFrame, UiRect, VerifyError, verify_png_artifact};
+
 #[cfg(feature = "gpui-host")]
 mod archetypes;
 

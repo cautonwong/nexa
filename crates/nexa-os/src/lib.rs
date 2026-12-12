@@ -8,7 +8,9 @@
 
 pub mod ipc;
 pub mod menu;
+pub mod gpu_guard;
 pub mod vault;
+pub use gpu_guard::{GpuAdapterInfo, GpuAdapterPreference, GpuBackendKind, GpuDeviceError, GpuDeviceGuard, RecoverySnapshot};
 pub use ipc::{IpcActivationPayload, SingleInstanceIpcServer};
 pub use menu::{AppMenuSpec, KeyringBackendKind, MenuEntry, MenuSection, OsKeyringBridge};
 pub use vault::{DesktopBridge, DesktopNotification, EncryptedFileSecretStore, FileDialogSpec, SystemDesktopBridge, sha256_hex, verify_and_apply_staged_update};

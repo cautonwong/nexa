@@ -10,6 +10,8 @@ gpui-host = ["dep:gpui-kit"]
 gpui-fast = ["gpui-host", "gpui-kit/gpui-fast"]
 
 [dependencies]
+thiserror.workspace = true
+serde.workspace = true
 anyhow.workspace = true
 nexa-command.workspace = true
 nexa-core.workspace = true
