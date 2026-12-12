@@ -236,6 +236,51 @@ pub fn export_csv_rfc4180(page: &QueryPage) -> String {
     out
 }
 
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TableStats {
+    pub table: String,
+    pub row_count: i64,
+    pub column_count: usize,
+    pub index_count: i64,
+}
+
+impl DataStudioEngine {
+    /// Exports complete `CREATE TABLE` and `CREATE INDEX` DDL from `sqlite_master`.
+    pub fn export_schema_ddl(&self) -> anyhow::Result<String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT sql FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY type DESC, name ASC",
+        )?;
+        let ddls: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ddls.into_iter().map(|s| format!("{s};")).collect::<Vec<_>>().join("\n\n"))
+    }
+
+    /// Computes live row, column, and index counts for every user table in the database.
+    pub fn query_table_stats(&self) -> anyhow::Result<Vec<TableStats>> {
+        let mut out = Vec::new();
+        for tbl in self.introspect_schema()? {
+            let safe = tbl.name.replace('"', "\"\"");
+            let row_count: i64 = self
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM \"{safe}\""), [], |r| r.get(0))?;
+            let index_count: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = ?1",
+                [&tbl.name],
+                |r| r.get(0),
+            )?;
+            out.push(TableStats {
+                table: tbl.name,
+                row_count,
+                column_count: tbl.columns.len(),
+                index_count,
+            });
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +321,13 @@ mod tests {
         let exported = export_csv_rfc4180(&page);
         assert!(exported.contains(r#""Substation, North""#));
         assert!(exported.contains(r#""Lab ""A""""#));
+
+        let ddl = engine.export_schema_ddl().unwrap();
+        assert!(ddl.contains("CREATE TABLE"));
+        let stats = engine.query_table_stats().unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].row_count, 2);
+        assert_eq!(stats[0].column_count, 3);
+
     }
 }

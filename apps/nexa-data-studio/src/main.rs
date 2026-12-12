@@ -31,12 +31,30 @@ fn main() -> anyhow::Result<()> {
     let mut query: Option<String> = None;
     let mut headless = false;
     let mut json_out = false;
+    let mut dump_ddl = false;
+    let mut dump_stats = false;
+    let mut backup_dest: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--query" => {
                 query = Some(args.get(i + 1).context("--query requires SQL")?.clone());
+                i += 2;
+            }
+            "--ddl" => {
+                dump_ddl = true;
+                headless = true;
+                i += 1;
+            }
+            "--stats" => {
+                dump_stats = true;
+                headless = true;
+                i += 1;
+            }
+            "--backup" => {
+                backup_dest = Some(PathBuf::from(args.get(i + 1).context("--backup requires <dest.db>")?));
+                headless = true;
                 i += 2;
             }
             "--headless" => {
@@ -83,7 +101,21 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    let schema = engine.introspect_schema()?;
+    if let Some(ref dest) = backup_dest {
+        let src = source_path.as_ref().context("--backup requires a SQLite .db source path")?;
+        let manifest = nexa_sdk::storage::backup_sqlite_snapshot(src, dest)?;
+        println!("{}", serde_json::to_string_pretty(&manifest)?);
+        return Ok(());
+    }
+    if dump_ddl {
+        println!("{}", engine.export_schema_ddl()?);
+        return Ok(());
+    }
+    if dump_stats {
+        println!("{}", serde_json::to_string_pretty(&engine.query_table_stats()?)?);
+        return Ok(());
+    }
+        let schema = engine.introspect_schema()?;
     let active_sql = match query {
         Some(q) => q,
         None => schema
