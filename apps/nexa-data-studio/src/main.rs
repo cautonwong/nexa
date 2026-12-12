@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use engine::{DataStudioEngine, classify_sql};
+use engine::{DataStudioEngine, classify_sql, export_csv_rfc4180};
 use nexa_sdk::core::{AppArchetype, InspectorCardData};
 use nexa_sdk::gpui_host::{LiveActionSpec, LiveDataRow, LiveShellData};
 use std::sync::{Arc, Mutex};
@@ -94,6 +94,9 @@ fn main() -> anyhow::Result<()> {
 
     let risk = classify_sql(&active_sql);
     let page = engine.query_read_only(&active_sql)?;
+    let _plan = engine.explain_query_plan(&active_sql).unwrap_or_default();
+    let _csv_preview = export_csv_rfc4180(&page);
+    let _first_page = schema.first().and_then(|t| engine.query_table_page(&t.name, 10, 0).ok());
 
     if headless {
         if json_out {
