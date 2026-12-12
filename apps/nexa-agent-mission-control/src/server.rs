@@ -200,7 +200,7 @@ fn dispatch_route(
 fn write_json_response(stream: &mut TcpStream, status: u16, reason: &str, body: &Value) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec(body)?;
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2026-07-28\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     stream.write_all(header.as_bytes())?;
