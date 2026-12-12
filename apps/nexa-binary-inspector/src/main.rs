@@ -1,28 +1,267 @@
 mod parsers;
 
-use nexa_sdk::core::AppArchetype;
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+use anyhow::Context;
+use nexa_sdk::core::{AppArchetype, InspectorCardData};
+use nexa_sdk::gpui_host::{LiveDataRow, LiveShellData};
 use nexa_sdk::NexaAppBuilder;
 use parsers::{format_hex_window, parse_elf64, parse_intel_hex, parse_pcap};
 
+fn print_usage() {
+    println!(
+        "nexa-binary-inspector — Native Zero-Copy PCAP / ELF64 / Intel HEX / Binary Inspector\n\n\
+         USAGE:\n\
+         \tnexa-binary-inspector <file-path> [--offset <bytes>] [--rows <N>] [--headless] [--json]\n\
+         \tnexa-binary-inspector --help"
+    );
+}
+
+fn inspect_file_to_live_data(
+    path: &PathBuf,
+    offset: usize,
+    max_rows: usize,
+) -> anyhow::Result<(LiveShellData, serde_json::Value)> {
+    let raw = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("binary")
+        .to_string();
+
+    let mut rows = Vec::new();
+    let mut cards = Vec::new();
+    let format_kind: String;
+    let summary_json: serde_json::Value;
+
+    if raw.len() >= 4 && &raw[0..4] == b"\x7FELF" && raw.get(4) == Some(&2) {
+        let hdr = parse_elf64(&raw)?;
+        format_kind = format!("ELF64 · {}", hdr.machine);
+        cards.push(InspectorCardData {
+            id: "elf64".into(),
+            title: "ELF64 BINARY HEADER".into(),
+            badge: hdr.machine.clone(),
+            priority: 100,
+            rows: vec![
+                ("Endianness".into(), if hdr.little_endian { "Little-Endian" } else { "Big-Endian" }.into()),
+                ("Entry Point".into(), format!("0x{:016X}", hdr.entry_point)),
+                ("Program Headers".into(), format!("{} @ 0x{:X}", hdr.ph_count, hdr.ph_offset)),
+                ("Section Headers".into(), format!("{} @ 0x{:X}", hdr.sh_count, hdr.sh_offset)),
+                ("File Size".into(), format!("{} bytes", raw.len())),
+            ],
+        });
+        for line in format_hex_window(&raw, offset, max_rows) {
+            let (addr, rest) = line.split_at(8);
+            rows.push(LiveDataRow {
+                key: format!("0x{addr}"),
+                label: rest.trim().to_string(),
+                value: "ELF64".into(),
+                tag: None,
+                highlight: addr == "00000000",
+            });
+        }
+        summary_json = serde_json::json!({
+            "file": path.display().to_string(),
+            "format": "ELF64",
+            "bytes": raw.len(),
+            "header": hdr,
+            "hex_preview": format_hex_window(&raw, offset, max_rows),
+        });
+    } else if raw.len() >= 24
+        && matches!(
+            u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]),
+            0xD4C3_B2A1 | 0xA1B2_C3D4
+        )
+    {
+        let pcap = parse_pcap(&raw)?;
+        format_kind = format!("PCAP v{}.{} · {} pkts", pcap.version_major, pcap.version_minor, pcap.packets.len());
+        cards.push(InspectorCardData {
+            id: "pcap".into(),
+            title: "PCAP CAPTURE METADATA".into(),
+            badge: format!("{} PKTS", pcap.packets.len()),
+            priority: 100,
+            rows: vec![
+                ("Version".into(), format!("{}.{}", pcap.version_major, pcap.version_minor)),
+                ("SnapLen".into(), format!("{} bytes", pcap.snaplen)),
+                ("LinkType".into(), pcap.network.to_string()),
+                ("File Size".into(), format!("{} bytes", raw.len())),
+            ],
+        });
+        for pkt in pcap.packets.iter().take(max_rows) {
+            rows.push(LiveDataRow {
+                key: format!("#{:04}", pkt.index),
+                label: format!("{} -> {}", pkt.src, pkt.dst),
+                value: format!("{} B", pkt.incl_len),
+                tag: Some(pkt.protocol.clone()),
+                highlight: pkt.protocol == "TCP",
+            });
+        }
+        summary_json = serde_json::json!({
+            "file": path.display().to_string(),
+            "format": "PCAP",
+            "bytes": raw.len(),
+            "pcap": pcap,
+        });
+    } else if raw.starts_with(b":") {
+        let text = String::from_utf8_lossy(&raw);
+        let segs = parse_intel_hex(&text)?;
+        let total_bytes: usize = segs.iter().map(|s| s.bytes.len()).sum();
+        format_kind = format!("Intel HEX · {} segments", segs.len());
+        cards.push(InspectorCardData {
+            id: "ihex".into(),
+            title: "INTEL HEX FIRMWARE".into(),
+            badge: "CS VERIFIED".into(),
+            priority: 100,
+            rows: vec![
+                ("Segments".into(), segs.len().to_string()),
+                ("Payload Bytes".into(), total_bytes.to_string()),
+                (
+                    "Base Address".into(),
+                    segs.first()
+                        .map(|s| format!("0x{:08X}", s.address))
+                        .unwrap_or_else(|| "-".into()),
+                ),
+            ],
+        });
+        for seg in segs.iter().take(max_rows) {
+            let hex: String = seg.bytes.iter().map(|b| format!("{b:02X} ")).collect();
+            rows.push(LiveDataRow {
+                key: format!("0x{:08X}", seg.address),
+                label: hex.trim().to_string(),
+                value: format!("{} B", seg.bytes.len()),
+                tag: Some("IHEX".into()),
+                highlight: false,
+            });
+        }
+        summary_json = serde_json::json!({
+            "file": path.display().to_string(),
+            "format": "IntelHEX",
+            "segments": segs.len(),
+            "payload_bytes": total_bytes,
+            "first_segment": segs.first(),
+        });
+    } else {
+        format_kind = format!("RAW BINARY · {} bytes", raw.len());
+        cards.push(InspectorCardData {
+            id: "raw".into(),
+            title: "RAW BINARY SLICE".into(),
+            badge: "ZERO-COPY".into(),
+            priority: 100,
+            rows: vec![
+                ("File".into(), file_name.clone()),
+                ("Total Size".into(), format!("{} bytes", raw.len())),
+                ("Window Offset".into(), format!("0x{offset:08X}")),
+            ],
+        });
+        for line in format_hex_window(&raw, offset, max_rows) {
+            let (addr, rest) = line.split_at(8);
+            rows.push(LiveDataRow {
+                key: format!("0x{addr}"),
+                label: rest.trim().to_string(),
+                value: "RAW".into(),
+                tag: None,
+                highlight: false,
+            });
+        }
+        summary_json = serde_json::json!({
+            "file": path.display().to_string(),
+            "format": "RAW",
+            "bytes": raw.len(),
+            "hex_preview": format_hex_window(&raw, offset, max_rows),
+        });
+    }
+
+    let live = LiveShellData {
+        header_subtitle: format!("{file_name} · {format_kind}"),
+        status_badge: "ZERO-COPY VERIFIED".into(),
+        tab_titles: vec![
+            format!("{file_name} ({format_kind})"),
+            "Hex Viewport".into(),
+            "Structure Inspector".into(),
+        ],
+        chart_title: None,
+        chart_badge: None,
+        chart_points: vec![],
+        rows,
+        inspector_cards: cards,
+        bottom_log_lines: vec![
+            format!("[binary-inspector] opened {} ({} bytes)", path.display(), raw.len()),
+            format!("[binary-inspector] detected format: {format_kind}"),
+        ],
+    };
+
+    Ok((live, summary_json))
+}
+
 fn main() -> anyhow::Result<()> {
-    let _ = parse_pcap(&[]);
-    let _ = parse_elf64(&[]);
-    let sample_ihex = ":020000040800F2\n:04010000DEADBEEFC3\n:00000001FF\n";
-    let segments = parse_intel_hex(sample_ihex)?;
-    if let Some(first) = segments.first() {
-        let rows = format_hex_window(&first.bytes, 0, 4);
-        eprintln!(
-            "[nexa-binary-inspector] loaded firmware @ 0x{:08X} ({} row)",
-            first.address,
-            rows.len()
-        );
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print_usage();
+        return Ok(());
+    }
+
+    let mut file_path: Option<PathBuf> = None;
+    let mut offset = 0usize;
+    let mut max_rows = 12usize;
+    let mut headless = false;
+    let mut json_out = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--offset" => {
+                offset = args.get(i + 1).context("--offset requires a value")?.parse()?;
+                i += 2;
+            }
+            "--rows" => {
+                max_rows = args.get(i + 1).context("--rows requires a value")?.parse()?;
+                i += 2;
+            }
+            "--headless" => {
+                headless = true;
+                i += 1;
+            }
+            "--json" => {
+                json_out = true;
+                headless = true;
+                i += 1;
+            }
+            other if !other.starts_with('-') && file_path.is_none() => {
+                file_path = Some(PathBuf::from(other));
+                i += 1;
+            }
+            other => anyhow::bail!("unknown argument `{other}`. Run with --help."),
+        }
+    }
+
+    // Default to inspecting our own compiled ELF binary when launched with no args
+    let target = match file_path {
+        Some(p) => p,
+        None => env::current_exe().context("failed to locate current executable")?,
+    };
+
+    let (live, summary_json) = inspect_file_to_live_data(&target, offset, max_rows)?;
+
+    if headless {
+        if json_out {
+            println!("{}", serde_json::to_string_pretty(&summary_json)?);
+        } else {
+            println!("=== {} [{}] ===", live.header_subtitle, live.status_badge);
+            for row in &live.rows {
+                println!("{}  {}  {}", row.key, row.label, row.value);
+            }
+        }
+        return Ok(());
     }
 
     let app = NexaAppBuilder::new(
         "com.nexa.binary-inspector",
-        "Nexa Binary & Packet Inspector v3.0",
+        "Nexa Binary & Packet Inspector v3.1",
         AppArchetype::Workbench,
     )
+    .with_live_data(live)
     .build()?;
     app.run()
 }

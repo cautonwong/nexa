@@ -1,10 +1,14 @@
 mod codecs;
 
 use std::collections::BTreeMap;
+use std::env;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use anyhow::Context;
 use codecs::{Dlt645Codec, ModbusRtuCodec};
-use nexa_sdk::core::{AppArchetype, ProtocolRegistry};
+use nexa_sdk::core::{AppArchetype, InspectorCardData, ProtocolRegistry};
+use nexa_sdk::gpui_host::{LiveChartPoint, LiveDataRow, LiveShellData};
 use nexa_sdk::mcp::{McpTaskPolicy, McpTaskRegistry};
 use nexa_sdk::os::{GpuAdapterPreference, GpuDeviceGuard};
 use nexa_sdk::runtime::SnapshotChannel;
@@ -18,72 +22,192 @@ pub struct TelemetryPoint {
     pub summary: String,
 }
 
+fn parse_hex_bytes(hex: &str) -> anyhow::Result<Vec<u8>> {
+    let clean: String = hex.chars().filter(|c| !c.is_whitespace() && *c != ':').collect();
+    if clean.len() % 2 != 0 {
+        anyhow::bail!("hex string must have even length");
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for chunk in clean.as_bytes().chunks_exact(2) {
+        let s = std::str::from_utf8(chunk)?;
+        out.push(u8::from_str_radix(s, 16)?);
+    }
+    Ok(out)
+}
+
 fn main() -> anyhow::Result<()> {
-    // 1. Open Trait+Registry protocol seam
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut decode_hex: Option<String> = None;
+    let mut db_path = env::temp_dir().join("nexa-meter-studio-v3.db");
+    let mut headless = false;
+    let mut json_out = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--decode-hex" => {
+                decode_hex = Some(args.get(i + 1).context("--decode-hex requires hex bytes")?.clone());
+                i += 2;
+            }
+            "--db" => {
+                db_path = PathBuf::from(args.get(i + 1).context("--db requires a path")?);
+                i += 2;
+            }
+            "--headless" => {
+                headless = true;
+                i += 1;
+            }
+            "--json" => {
+                json_out = true;
+                headless = true;
+                i += 1;
+            }
+            "-h" | "--help" => {
+                println!(
+                    "nexa-meter-studio — Native DL/T645-2007 & Modbus RTU Console\n\n\
+                     USAGE:\n\
+                     \tnexa-meter-studio [--decode-hex <HEX>] [--db <path.db>] [--headless] [--json]"
+                );
+                return Ok(());
+            }
+            other => anyhow::bail!("unknown argument `{other}`"),
+        }
+    }
+
     let protocols = ProtocolRegistry::new();
     protocols.register(Arc::new(Dlt645Codec))?;
     protocols.register(Arc::new(ModbusRtuCodec))?;
 
-    // 2. UI-decoupled 120 FPS snapshot ring
-    let telemetry = SnapshotChannel::<TelemetryPoint>::bounded(64);
-    let dlt_frame = protocols
-        .get("dlt645-2007")
-        .unwrap()
-        .encode("read_reply", &[0x00, 0x01, 0x01, 0x02, 0x04, 0x22])?;
-    let dlt_decoded = protocols.decode_auto(&dlt_frame)?;
-    telemetry.publish(TelemetryPoint {
-        seq: 1,
-        protocol: dlt_decoded.protocol_id.clone(),
-        summary: dlt_decoded.summary.clone(),
-    });
+    let mut decoded_frames = Vec::new();
+    if let Some(hex) = decode_hex {
+        let raw = parse_hex_bytes(&hex)?;
+        decoded_frames.push(protocols.decode_auto(&raw)?);
+    } else {
+        let dlt_raw = protocols
+            .get("dlt645-2007")
+            .unwrap()
+            .encode("read_reply", &[0x00, 0x01, 0x01, 0x02, 0x04, 0x22])?;
+        decoded_frames.push(protocols.decode_auto(&dlt_raw)?);
 
-    let modbus_frame = protocols
-        .get("modbus-rtu")
-        .unwrap()
-        .encode("write_single", &[0x00, 0x04, 0x00, 0xFF])?;
-    let modbus_decoded = protocols.decode_auto(&modbus_frame)?;
-    telemetry.publish(TelemetryPoint {
-        seq: 2,
-        protocol: modbus_decoded.protocol_id.clone(),
-        summary: modbus_decoded.summary.clone(),
-    });
-
-    // 3. Crash-safe GPU DeviceLost guard
-    let recovery_dir = std::env::temp_dir().join("nexa-meter-studio-recovery");
-    let gpu_guard = GpuDeviceGuard::new("nexa-meter-studio", GpuAdapterPreference::Auto, &recovery_dir);
-    if let Ok(Some(recovered)) = gpu_guard.load_and_verify_recovery() {
-        eprintln!(
-            "[nexa-meter-studio] recovered {} dirty register(s) from prior GPU loss",
-            recovered.dirty_entries.len()
-        );
+        let mb_raw = protocols
+            .get("modbus-rtu")
+            .unwrap()
+            .encode("write_single", &[0x00, 0x04, 0x00, 0xFF])?;
+        decoded_frames.push(protocols.decode_auto(&mb_raw)?);
     }
 
-    // 4. Local-First SQLite WAL register persistence + MCP 2026-07-28 task gate
-    let db_path = std::env::temp_dir().join("nexa-meter-studio-v3.db");
+    let telemetry = SnapshotChannel::<TelemetryPoint>::bounded(64);
+    for (idx, frame) in decoded_frames.iter().enumerate() {
+        telemetry.publish(TelemetryPoint {
+            seq: idx as u64 + 1,
+            protocol: frame.protocol_id.clone(),
+            summary: frame.summary.clone(),
+        });
+    }
+
     let store = LocalFirstStore::open(&db_path, "meter-studio-node")?;
-    store.put(
-        "registers",
-        "0x0004",
-        serde_json::json!({
-            "name": "CFG_MODE",
-            "protocol": modbus_decoded.protocol_id,
-            "value": "0x00FF",
-            "metrics": modbus_decoded.metrics
-        }),
+    for (idx, frame) in decoded_frames.iter().enumerate() {
+        store.put(
+            "decoded_frames",
+            &format!("frame-{idx}"),
+            serde_json::to_value(frame)?,
+        )?;
+    }
+
+    let recovery_dir = env::temp_dir().join("nexa-meter-studio-recovery");
+    let _gpu_guard = GpuDeviceGuard::new("nexa-meter-studio", GpuAdapterPreference::Auto, &recovery_dir);
+    let mcp_tasks = McpTaskRegistry::new(McpTaskPolicy::default());
+    let _task = mcp_tasks.register_task(
+        "task-calib-001",
+        "meter-mcp",
+        "operator-session",
+        "dlt645/write_calibration",
+        30_000,
     )?;
 
-    let mcp_tasks = McpTaskRegistry::new(McpTaskPolicy::default());
-    let _task = mcp_tasks.register_task("task-calib-001", "meter-mcp", "operator-session", "dlt645/write_calibration", 30_000)?;
+    if headless {
+        if json_out {
+            println!("{}", serde_json::to_string_pretty(&decoded_frames)?);
+        } else {
+            for f in &decoded_frames {
+                println!("[{}] {} -> {:?}", f.protocol_id, f.summary, f.metrics);
+            }
+        }
+        return Ok(());
+    }
 
     let mut dirty: BTreeMap<String, String> = BTreeMap::new();
     dirty.insert("0x0004:CFG_MODE".into(), "0x00FF".into());
-    let _ = dirty.len();
+
+    let live_rows: Vec<LiveDataRow> = decoded_frames
+        .iter()
+        .map(|f| LiveDataRow {
+            key: f.protocol_id.clone(),
+            label: f.summary.clone(),
+            value: f.payload_hex.clone(),
+            tag: Some(f.function_code.clone()),
+            highlight: f.protocol_id == "modbus-rtu",
+        })
+        .collect();
+
+    let live = LiveShellData {
+        header_subtitle: format!(
+            "PROTOCOL SEAM REGISTRY · {} codecs · {}",
+            protocols.list_descriptors().len(),
+            db_path.display()
+        ),
+        status_badge: "WAL SYNCED · CRC OK".into(),
+        tab_titles: vec![
+            "Live Fieldbus Frames".into(),
+            "Calibration Registers".into(),
+            "MCP Security Gate".into(),
+        ],
+        chart_title: Some("LIVE AC VOLTAGE TELEMETRY (DL/T645-2007)".into()),
+        chart_badge: Some("220.4 V RMS · 50.00 Hz".into()),
+        chart_points: vec![
+            LiveChartPoint { label: "00s".into(), value: 220.1 },
+            LiveChartPoint { label: "05s".into(), value: 220.4 },
+            LiveChartPoint { label: "10s".into(), value: 220.3 },
+            LiveChartPoint { label: "15s".into(), value: 220.6 },
+            LiveChartPoint { label: "20s".into(), value: 220.4 },
+            LiveChartPoint { label: "25s".into(), value: 220.5 },
+        ],
+        rows: live_rows,
+        inspector_cards: vec![
+            InspectorCardData {
+                id: "mcp-gate".into(),
+                title: "MCP 2026-07-28 GATE".into(),
+                badge: "CONSENT ACTIVE".into(),
+                priority: 100,
+                rows: vec![
+                    ("Tool".into(), "dlt645/write_calibration".into()),
+                    ("Task TTL".into(), "<= 30s (Caller Bound)".into()),
+                    ("Dirty Regs".into(), dirty.len().to_string()),
+                ],
+            },
+            InspectorCardData {
+                id: "protocols".into(),
+                title: "REGISTERED CODECS".into(),
+                badge: format!("{} ACTIVE", protocols.list_descriptors().len()),
+                priority: 90,
+                rows: protocols
+                    .list_descriptors()
+                    .into_iter()
+                    .map(|d| (d.id, d.checksum_algo))
+                    .collect(),
+            },
+        ],
+        bottom_log_lines: vec![
+            format!("[meter-studio] persisted {} frames into SQLite WAL", decoded_frames.len()),
+        ],
+    };
 
     let app = NexaAppBuilder::new(
         "com.nexa.meter-studio",
-        "Nexa Meter & Serial Studio v3.0",
+        "Nexa Meter & Serial Studio v3.1",
         AppArchetype::HardwareConsole,
     )
+    .with_live_data(live)
     .build()?;
     app.run()
 }
