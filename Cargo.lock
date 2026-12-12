@@ -4300,12 +4300,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nexa-agent-mission-control"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "nexa-binary-inspector"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nexa-cli"
 version = "2.0.0"
 dependencies = [
  "anyhow",
  "nexa-core",
+ "nexa-gpui",
+ "nexa-plugin",
  "nexa-workspace",
+ "serde",
  "serde_json",
 ]
 
@@ -4325,7 +4350,19 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nexa-data-studio"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4338,7 +4375,9 @@ dependencies = [
  "nexa-core",
  "nexa-theme",
  "nexa-workspace",
+ "serde",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4348,6 +4387,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nexa-meter-studio"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4371,6 +4420,7 @@ dependencies = [
  "nexa-workspace",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
 ]
 

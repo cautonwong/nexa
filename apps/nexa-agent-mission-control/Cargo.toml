@@ -1,0 +1,17 @@
+[package]
+name = "nexa-agent-mission-control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+gpui-host = ["nexa-sdk/gpui-host"]
+gpui-fast = ["nexa-sdk/gpui-fast"]
+
+[dependencies]
+anyhow.workspace = true
+nexa-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
