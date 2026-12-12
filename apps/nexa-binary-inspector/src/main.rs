@@ -1,3 +1,4 @@
+mod analysis;
 mod parsers;
 
 use std::env;
@@ -212,6 +213,32 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if let Some(first) = args.first().map(|s| s.as_str()) {
+        match first {
+            "--entropy" => {
+                let target = PathBuf::from(args.get(1).context("--entropy requires <file>")?);
+                let raw = fs::read(&target)?;
+                let blocks = analysis::compute_entropy_blocks(&raw, 4096);
+                println!("{}", serde_json::to_string_pretty(&blocks)?);
+                return Ok(());
+            }
+            "--strings" => {
+                let target = PathBuf::from(args.get(1).context("--strings requires <file>")?);
+                let raw = fs::read(&target)?;
+                let strings = analysis::extract_strings(&raw, 6, 200);
+                println!("{}", serde_json::to_string_pretty(&strings)?);
+                return Ok(());
+            }
+            "--diff" => {
+                let a = fs::read(args.get(1).context("--diff requires <file-a> <file-b>")?)?;
+                let b = fs::read(args.get(2).context("--diff requires <file-a> <file-b>")?)?;
+                let report = analysis::diff_binaries(&a, &b);
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
     let mut file_path: Option<PathBuf> = None;
     let mut offset = 0usize;
     let mut max_rows = 12usize;
