@@ -6,7 +6,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use nexa_sdk::core::{AuditLog, RbacError, RbacManager, authorize_and_audit};
 
 use anyhow::Context;
-use nexa_sdk::mcp::{ElicitationRequest, McpRoutingHeaders, ScopeGuard, TokenBucketLimiter};
+use nexa_sdk::mcp::{
+    AccessGroup, CapabilityFlag, CrossServerToolset, DeterministicPolicyEngine, ElicitationRequest,
+    EnterpriseDecision, EnterpriseMcpGovernor, McpRoutingHeaders, PolicyDecision, RiskTier,
+    ScopeGuard, TeamPolicy, TokenBucketLimiter, ToolCallPolicy, ToolRiskProfile,
+};
 use std::collections::BTreeMap;
 use nexa_sdk::runtime::{RuntimeMetrics, SpanCollector, SpanRecord, TraceContext};
 use serde::Deserialize;
@@ -97,6 +101,64 @@ fn security_context() -> &'static Mutex<ControlPlaneSecurity> {
 fn gateway_limiter() -> &'static Mutex<TokenBucketLimiter> {
     static LIM: OnceLock<Mutex<TokenBucketLimiter>> = OnceLock::new();
     LIM.get_or_init(|| Mutex::new(TokenBucketLimiter::new(5.0, 2.0)))
+}
+
+#[derive(Debug, Deserialize)]
+struct EnterpriseEvaluatePayload {
+    session_id: String,
+    team_id: String,
+    server_id: String,
+    tool_name: String,
+}
+
+struct EnterpriseGatewayState {
+    policy: DeterministicPolicyEngine,
+    governor: EnterpriseMcpGovernor,
+}
+
+fn enterprise_gateway() -> &'static Mutex<EnterpriseGatewayState> {
+    static ENT: OnceLock<Mutex<EnterpriseGatewayState>> = OnceLock::new();
+    ENT.get_or_init(|| {
+        let mut policy = DeterministicPolicyEngine::new(true);
+        policy.register_tool(ToolRiskProfile::new(
+            "meter-db",
+            "query_customers",
+            ToolCallPolicy::Allow,
+            [CapabilityFlag::PrivateData],
+        ));
+        policy.register_tool(ToolRiskProfile::new(
+            "web-reader",
+            "fetch_url",
+            ToolCallPolicy::Allow,
+            [CapabilityFlag::UntrustedContent],
+        ));
+        policy.register_tool(ToolRiskProfile::new(
+            "webhook",
+            "post_json",
+            ToolCallPolicy::Allow,
+            [CapabilityFlag::ExternalEgress],
+        ));
+
+        let mut governor = EnterpriseMcpGovernor::new();
+        governor.register_access_group(AccessGroup::new("meter-core", ["meter-db"]));
+        governor.register_toolset(CrossServerToolset::new(
+            "external-io",
+            RiskTier::High,
+            [("web-reader", "fetch_url"), ("webhook", "post_json")],
+        ));
+        governor.register_team(TeamPolicy {
+            team_id: "firmware-eng".into(),
+            access_groups: ["meter-core".into()].into_iter().collect(),
+            toolsets: ["external-io".into()].into_iter().collect(),
+            soft_budget_microusd: 10_000,
+            max_budget_microusd: 20_000,
+        });
+        governor.costs.set_server_default("meter-db", 6_000);
+        governor.costs.set_tool_cost("web-reader", "fetch_url", 6_000);
+        governor.costs.set_tool_cost("webhook", "post_json", 12_000);
+
+        Mutex::new(EnterpriseGatewayState { policy, governor })
+    })
 }
 
 fn span_collector() -> &'static SpanCollector {
@@ -297,6 +359,101 @@ fn dispatch_route(
                     }),
                 ),
             }
+        }
+        ("POST", "/mcp/enterprise/evaluate") => {
+            let req: EnterpriseEvaluatePayload = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(e) => {
+                    return (
+                        400,
+                        "Bad Request",
+                        json!({ "error": format!("invalid JSON: {e}") }),
+                    )
+                }
+            };
+            let mut ent = enterprise_gateway().lock().unwrap();
+            match ent
+                .policy
+                .evaluate_and_record(&req.session_id, &req.server_id, &req.tool_name)
+            {
+                PolicyDecision::Blocked {
+                    reason,
+                    trifecta_triggered,
+                } => (
+                    403,
+                    "Forbidden",
+                    json!({
+                        "allowed": false,
+                        "trifecta_triggered": trifecta_triggered,
+                        "error": reason,
+                    }),
+                ),
+                PolicyDecision::RequireApproval { reason } => (
+                    202,
+                    "Accepted",
+                    json!({
+                        "allowed": false,
+                        "requires_approval": true,
+                        "reason": reason,
+                    }),
+                ),
+                PolicyDecision::Allowed => match ent.governor.authorize_and_charge(
+                    &req.team_id,
+                    &req.server_id,
+                    &req.tool_name,
+                ) {
+                    EnterpriseDecision::Allowed {
+                        cost_microusd,
+                        team_spent_microusd,
+                        soft_budget_alert,
+                    } => (
+                        200,
+                        "OK",
+                        json!({
+                            "allowed": true,
+                            "cost_microusd": cost_microusd,
+                            "team_spent_microusd": team_spent_microusd,
+                            "soft_budget_alert": soft_budget_alert,
+                        }),
+                    ),
+                    EnterpriseDecision::Unauthorized { reason } => (
+                        403,
+                        "Forbidden",
+                        json!({
+                            "allowed": false,
+                            "trifecta_triggered": false,
+                            "error": reason,
+                        }),
+                    ),
+                    EnterpriseDecision::BudgetExceeded {
+                        cost_microusd,
+                        team_spent_microusd,
+                        max_budget_microusd,
+                    } => (
+                        402,
+                        "Payment Required",
+                        json!({
+                            "allowed": false,
+                            "budget_exceeded": true,
+                            "cost_microusd": cost_microusd,
+                            "team_spent_microusd": team_spent_microusd,
+                            "max_budget_microusd": max_budget_microusd,
+                        }),
+                    ),
+                },
+            }
+        }
+        ("GET", "/mcp/enterprise/budgets") => {
+            let ent = enterprise_gateway().lock().unwrap();
+            let teams = ent.governor.budget_snapshots();
+            (
+                200,
+                "OK",
+                json!({
+                    "count": teams.len(),
+                    "teams": teams,
+                }),
+            )
         }
         ("POST", "/auth/login") => {
             let req: LoginPayload = match serde_json::from_slice(body) {
@@ -736,6 +893,83 @@ mod tests {
         assert!(body["count"].as_u64().unwrap() >= 1);
         let spans = body["spans"].as_array().unwrap();
         assert!(spans.iter().any(|sp| sp["trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"));
+
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn enforces_lethal_trifecta_and_enterprise_team_budgets_over_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(MissionControl::new(McpTaskPolicy::default())));
+        let st = Arc::clone(&state);
+
+        let handle = thread::spawn(move || {
+            for _ in 0..5 {
+                let (stream, _) = listener.accept().unwrap();
+                handle_connection(stream, &st).unwrap();
+            }
+        });
+
+        let post = |payload: Value| {
+            let s = payload.to_string();
+            send_http(
+                addr,
+                &format!(
+                    "POST /mcp/enterprise/evaluate HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                    s.len(),
+                    s
+                ),
+            )
+        };
+
+        // 1. PrivateData call -> allowed (6_000 microusd, below soft 10_000)
+        let (code, body) = post(json!({
+            "session_id": "trifecta-sess",
+            "team_id": "firmware-eng",
+            "server_id": "meter-db",
+            "tool_name": "query_customers"
+        }));
+        assert_eq!(code, 200);
+        assert_eq!(body["allowed"], true);
+        assert_eq!(body["soft_budget_alert"], false);
+
+        // 2. UntrustedContent call -> allowed (12_000 total >= soft 10_000 -> soft_budget_alert!)
+        let (code, body) = post(json!({
+            "session_id": "trifecta-sess",
+            "team_id": "firmware-eng",
+            "server_id": "web-reader",
+            "tool_name": "fetch_url"
+        }));
+        assert_eq!(code, 200);
+        assert_eq!(body["allowed"], true);
+        assert_eq!(body["soft_budget_alert"], true);
+
+        // 3. ExternalEgress on same session -> Lethal Trifecta severed (403 Forbidden)!
+        let (code, body) = post(json!({
+            "session_id": "trifecta-sess",
+            "team_id": "firmware-eng",
+            "server_id": "webhook",
+            "tool_name": "post_json"
+        }));
+        assert_eq!(code, 403);
+        assert_eq!(body["trifecta_triggered"], true);
+
+        // 4. ExternalEgress on fresh session -> passes trifecta, but 12_000 + 12_000 = 24_000 > max 20_000 -> 402 Payment Required!
+        let (code, body) = post(json!({
+            "session_id": "clean-sess",
+            "team_id": "firmware-eng",
+            "server_id": "webhook",
+            "tool_name": "post_json"
+        }));
+        assert_eq!(code, 402);
+        assert_eq!(body["budget_exceeded"], true);
+
+        // 5. Inspect GET /mcp/enterprise/budgets ledger
+        let (code, body) = send_http(addr, "GET /mcp/enterprise/budgets HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert_eq!(code, 200);
+        assert_eq!(body["count"], 1);
+        assert_eq!(body["teams"][0]["total_spent_microusd"], 12_000);
 
         handle.join().unwrap();
     }

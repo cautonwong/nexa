@@ -6,6 +6,10 @@
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
 pub mod a11y;
+pub mod chrome;
+pub mod sandbox;
+pub use chrome::{BootstrapError, BootstrapGuard, ChromeHitRegion, DisplayServer, FrameBudgetProfiler, FrameBudgetReport, FrameSample, WindowChromeSpec};
+pub use sandbox::{ExtensionCapability, ExtensionGrant, ExtensionSandbox, SandboxAuditEvent};
 pub mod icons;
 pub use a11y::{A11yNode, A11yPreferences, A11yRole, A11yViolation, FocusRing, audit_a11y_tree};
 pub mod live_data;
