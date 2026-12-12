@@ -1,31 +1,40 @@
+mod craft;
+
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{bail, Context};
-use nexa_core::AppArchetype;
+use anyhow::{Context, bail};
+use craft::{CraftSpec, run_craft_pipeline};
+use nexa_core::{AppArchetype, ArchetypeRegistry};
+use nexa_gpui::verify_png_artifact;
+use nexa_plugin::{Capability, install_plugin_package, pack_plugin, verify_plugin_package};
 use nexa_workspace::WorkspacePerspective;
 
 fn print_usage() {
     println!(
-        "nexa-cli — Scaffold PC desktop apps built on Nexa (GPUI + GPUI Kit)\n\n\
+        "nexa-cli — Nexa Native GPUI Microkernel & Software Factory CLI\n\n\
          USAGE:\n\
          \tnexa-cli new <app-name> --archetype <workbench|dashboard|ai|hardware|enterprise> [--output <dir>]\n\
+         \tnexa-cli craft <app-name> [--archetype <id>] [--protocol <id>] [--output <dir>] [--check]\n\
+         \tnexa-cli verify --png <path> [--min-width 1280] [--min-height 800]\n\
+         \tnexa-cli plugin pack <id> <name> <version> <wasm-path> --output <dir>\n\
+         \tnexa-cli plugin verify <pkg-dir>\n\
+         \tnexa-cli plugin install <pkg-dir> --registry <dir>\n\
          \tnexa-cli archetypes\n\
          \tnexa-cli --help"
     );
 }
 
 fn list_archetypes() {
-    for a in [
-        AppArchetype::Workbench,
-        AppArchetype::Dashboard,
-        AppArchetype::AiWorkspace,
-        AppArchetype::HardwareConsole,
-        AppArchetype::EnterpriseApp,
-    ] {
-        let p = WorkspacePerspective::preset_for(a);
-        println!("- {:<18} (default perspective: {})", a.as_str(), p.name);
+    let reg = ArchetypeRegistry::with_builtins();
+    for desc in reg.list() {
+        println!(
+            "- {:<18} {} (panels: {})",
+            desc.id,
+            desc.display_name,
+            desc.default_panels.join(", ")
+        );
     }
 }
 
@@ -123,6 +132,105 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             scaffold_project(app_name, archetype, output)
+        }
+        "craft" => {
+            if args.len() < 2 {
+                bail!("missing <app-name>. Usage: nexa-cli craft <app-name> [--archetype <id>] [--protocol <id>] [--output <dir>] [--check]");
+            }
+            let app_name = &args[1];
+            let mut archetype = "hardware-console".to_string();
+            let mut protocol = "custom-v1".to_string();
+            let mut output = PathBuf::from(app_name);
+            let mut run_check = false;
+
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--archetype" => {
+                        archetype = args.get(i + 1).context("--archetype requires a value")?.clone();
+                        i += 2;
+                    }
+                    "--protocol" => {
+                        protocol = args.get(i + 1).context("--protocol requires a value")?.clone();
+                        i += 2;
+                    }
+                    "--output" => {
+                        output = PathBuf::from(args.get(i + 1).context("--output requires a value")?);
+                        i += 2;
+                    }
+                    "--check" => {
+                        run_check = true;
+                        i += 1;
+                    }
+                    other => bail!("unknown flag `{other}`"),
+                }
+            }
+
+            let spec = CraftSpec::new(app_name, archetype, protocol);
+            let report = run_craft_pipeline(&spec, &output, run_check)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
+        "verify" => {
+            let mut png_path: Option<PathBuf> = None;
+            let mut min_w = 1280u32;
+            let mut min_h = 800u32;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--png" => {
+                        png_path = Some(PathBuf::from(args.get(i + 1).context("--png requires a path")?));
+                        i += 2;
+                    }
+                    "--min-width" => {
+                        min_w = args.get(i + 1).context("--min-width requires a value")?.parse()?;
+                        i += 2;
+                    }
+                    "--min-height" => {
+                        min_h = args.get(i + 1).context("--min-height requires a value")?.parse()?;
+                        i += 2;
+                    }
+                    other => bail!("unknown flag `{other}`"),
+                }
+            }
+            let path = png_path.context("--png <path> is required")?;
+            let info = verify_png_artifact(&path, min_w, min_h)?;
+            println!("{}", serde_json::to_string_pretty(&info)?);
+            Ok(())
+        }
+        "plugin" => {
+            let sub = args.get(1).context("missing plugin subcommand (pack|verify|install)")?;
+            match sub.as_str() {
+                "pack" => {
+                    if args.len() < 8 {
+                        bail!("usage: nexa-cli plugin pack <id> <name> <version> <wasm-path> --output <dir>");
+                    }
+                    let manifest = pack_plugin(
+                        &args[2],
+                        &args[3],
+                        &args[4],
+                        &args[5],
+                        vec![Capability::DockPanelMount],
+                        &args[7],
+                    )?;
+                    println!("{}", serde_json::to_string_pretty(&manifest)?);
+                    Ok(())
+                }
+                "verify" => {
+                    let pkg = args.get(2).context("missing <pkg-dir>")?;
+                    let manifest = verify_plugin_package(pkg)?;
+                    println!("{}", serde_json::to_string_pretty(&manifest)?);
+                    Ok(())
+                }
+                "install" => {
+                    let pkg = args.get(2).context("missing <pkg-dir>")?;
+                    let reg = args.get(4).context("usage: nexa-cli plugin install <pkg-dir> --registry <dir>")?;
+                    let dest = install_plugin_package(pkg, reg)?;
+                    println!("Installed plugin to {}", dest.display());
+                    Ok(())
+                }
+                other => bail!("unknown plugin subcommand `{other}`"),
+            }
         }
         other => bail!("unknown subcommand `{other}`. Run `nexa-cli --help`."),
     }

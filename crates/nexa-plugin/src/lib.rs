@@ -1,3 +1,5 @@
+pub mod packaging;
+pub use packaging::{InstalledPluginIndex, PluginPackageManifest, REQUIRED_WIT_CONTRACT, install_plugin_package, pack_plugin, sha256_bytes_hex, verify_plugin_package};
 pub mod process_host;
 pub mod wasm_host;
 pub use process_host::ProcessPluginHost;

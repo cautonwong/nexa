@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+sha2.workspace = true
 anyhow.workspace = true
 nexa-workspace.workspace = true
 serde.workspace = true
