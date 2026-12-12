@@ -182,6 +182,7 @@ fn inspect_file_to_live_data(
             LiveActionSpec { id: "next-page".into(), label: "Next Page (+192B)".into(), primary: true },
             LiveActionSpec { id: "jump-zero".into(), label: "Jump 0x0".into(), primary: false },
         ],
+        filter_query: String::new(),
         selected_row: Some(0),
         tab_titles: vec![
             format!("{file_name} ({format_kind})"),

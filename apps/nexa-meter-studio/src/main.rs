@@ -162,6 +162,7 @@ fn main() -> anyhow::Result<()> {
             LiveActionSpec { id: "poll-dlt645".into(), label: "Poll DL/T645 Frame".into(), primary: true },
             LiveActionSpec { id: "send-modbus".into(), label: "Send Modbus 0x06".into(), primary: false },
         ],
+        filter_query: String::new(),
         selected_row: Some(0),
         tab_titles: vec![
             "Live Fieldbus Frames".into(),

@@ -153,6 +153,7 @@ fn main() -> anyhow::Result<()> {
             LiveActionSpec { id: "refresh-query".into(), label: "Re-Run SQL".into(), primary: true },
             LiveActionSpec { id: "test-drop-gate".into(), label: "Test DROP Gate".into(), primary: false },
         ],
+        filter_query: String::new(),
         selected_row: Some(0),
         tab_titles: vec![
             schema

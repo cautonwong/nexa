@@ -154,6 +154,7 @@ fn main() -> anyhow::Result<()> {
             LiveActionSpec { id: "approve-next".into(), label: "Approve Next".into(), primary: true },
             LiveActionSpec { id: "test-phishing".into(), label: "Test Phishing Gate".into(), primary: false },
         ],
+        filter_query: String::new(),
         selected_row: Some(0),
         tab_titles: vec![
             "Tamper-Evident Audit Chain".into(),

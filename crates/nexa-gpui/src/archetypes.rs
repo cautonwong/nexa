@@ -841,6 +841,11 @@ fn render_live_data_view(
     let row_bg = if is_dark { 0x0d1117 } else { 0xffffff };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
+    let mut all_cards = Vec::new();
+    if let Some(sel) = data.selected_row_card() {
+        all_cards.push(sel);
+    }
+    all_cards.extend(data.inspector_cards.iter().cloned());
 
     let mut center_col = v_flex()
         .flex_1()
@@ -860,7 +865,7 @@ fn render_live_data_view(
         );
 
     if active_tab_index == 1 && !data.inspector_cards.is_empty() {
-        center_col = center_col.children(data.inspector_cards.iter().map(|card| {
+        center_col = center_col.children(all_cards.iter().map(|card| {
             v_flex()
                 .p_3()
                 .gap_2()
@@ -931,8 +936,11 @@ fn render_live_data_view(
         );
     }
 
-    center_col = center_col.children(data.rows.iter().take(14).map(|row| {
-        let bg = if row.highlight {
+    center_col = center_col.children(data.filtered_rows().into_iter().take(14).map(|(idx, row)| {
+        let is_selected = data.selected_row == Some(idx);
+        let bg = if is_selected {
+            if is_dark { 0x17253d } else { 0xdbeafe }
+        } else if row.highlight {
             if is_dark { 0x2b2111 } else { 0xfff8c5 }
         } else {
             row_bg
@@ -990,7 +998,7 @@ fn render_live_data_view(
         center_col.into_any_element()
     };
 
-    if show_inspector && !data.inspector_cards.is_empty() {
+    if show_inspector && !all_cards.is_empty() {
         let inspector = v_flex()
             .size_full()
             .p_3()
@@ -1000,7 +1008,7 @@ fn render_live_data_view(
             .border_color(border_col)
             .bg(rgb(surface))
             .overflow_hidden()
-            .children(data.inspector_cards.iter().map(|card| {
+            .children(all_cards.iter().map(|card| {
                 v_flex()
                     .p_2()
                     .gap_1()
