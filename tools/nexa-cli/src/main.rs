@@ -8,7 +8,7 @@ use anyhow::{Context, bail};
 use craft::{CraftSpec, run_craft_pipeline};
 use nexa_core::{AppArchetype, ArchetypeRegistry, CatalogueManifest};
 use nexa_gpui::verify_png_artifact;
-use nexa_plugin::{Capability, install_plugin_package, list_installed_plugins, pack_plugin, parse_semver, uninstall_plugin_package, verify_plugin_package};
+use nexa_plugin::{Capability, install_plugin_package, list_installed_plugins, pack_plugin, parse_semver, sha256_bytes_hex, uninstall_plugin_package, verify_plugin_package};
 use nexa_workspace::WorkspacePerspective;
 
 fn print_usage() {
@@ -95,6 +95,68 @@ fn main() -> anyhow::Result<()> {{
 }
 
 
+
+
+fn generate_release_manifest(version: &str, dist_dir: &Path) -> anyhow::Result<serde_json::Value> {
+    parse_semver(version).map_err(|e| anyhow::anyhow!("invalid release version `{version}`: {e}"))?;
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dist_dir)
+        .with_context(|| format!("failed to read dist dir {}", dist_dir.display()))?
+    {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if !(name.ends_with(".tar.gz") || name.ends_with(".zip")) {
+            continue;
+        }
+        let bytes = fs::read(&path)?;
+        let sha256 = sha256_bytes_hex(&bytes);
+        let target = if name.contains("linux") {
+            "x86_64-unknown-linux-gnu"
+        } else if name.contains("darwin") {
+            "aarch64-apple-darwin"
+        } else if name.contains("windows") {
+            "x86_64-pc-windows-msvc"
+        } else {
+            "unknown"
+        };
+        entries.push((name.to_string(), target.to_string(), bytes.len() as u64, sha256));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let sums_txt = entries
+        .iter()
+        .map(|(name, _, _, sha)| format!("{sha}  {name}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(dist_dir.join("SHA256SUMS.txt"), format!("{sums_txt}\n"))?;
+
+    let assets: Vec<serde_json::Value> = entries
+        .into_iter()
+        .map(|(name, target, size_bytes, sha256)| {
+            serde_json::json!({
+                "file": name,
+                "target": target,
+                "size_bytes": size_bytes,
+                "sha256": sha256,
+            })
+        })
+        .collect();
+    let manifest = serde_json::json!({
+        "schema": "nexa-release-manifest-v1",
+        "version": version,
+        "assets_count": assets.len(),
+        "assets": assets,
+    });
+    fs::write(
+        dist_dir.join("release-manifest.json"),
+        serde_json::to_string_pretty(&manifest)?,
+    )?;
+    Ok(manifest)
+}
 
 fn build_mcp_2026_manifest() -> serde_json::Value {
     serde_json::json!({
@@ -363,6 +425,13 @@ fn main() -> anyhow::Result<()> {
                 other => bail!("unknown plugin subcommand `{other}`"),
             }
         }
+        "release-manifest" => {
+            let ver = args.get(1).context("usage: nexa-cli release-manifest <version> <dist-dir>")?;
+            let dir = PathBuf::from(args.get(2).context("usage: nexa-cli release-manifest <version> <dist-dir>")?);
+            let manifest = generate_release_manifest(ver, &dir)?;
+            println!("{}", serde_json::to_string_pretty(&manifest)?);
+            Ok(())
+        }
         "mcp-manifest" => {
             println!("{}", serde_json::to_string_pretty(&build_mcp_2026_manifest())?);
             Ok(())
@@ -453,5 +522,25 @@ mod tests {
         let tools = m["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 5);
         assert!(tools.iter().all(|t| t["scope"].as_str().is_some()));
+    }
+
+    #[test]
+    fn generates_sha256sums_and_release_manifest_for_cross_platform_archives() {
+        let dir = std::env::temp_dir().join("nexa-cli-release-manifest-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("nexa-v7.0.0-x86_64-unknown-linux-gnu.tar.gz"), b"linux-tarball").unwrap();
+        fs::write(dir.join("nexa-v7.0.0-x86_64-pc-windows-msvc.zip"), b"windows-zip").unwrap();
+        fs::write(dir.join("nexa-v7.0.0-aarch64-apple-darwin.tar.gz"), b"macos-tarball").unwrap();
+
+        let m = generate_release_manifest("7.0.0", &dir).unwrap();
+        assert_eq!(m["version"], "7.0.0");
+        assert_eq!(m["assets_count"], 3);
+        let sums = fs::read_to_string(dir.join("SHA256SUMS.txt")).unwrap();
+        assert!(sums.contains("x86_64-unknown-linux-gnu.tar.gz"));
+        assert!(sums.contains("x86_64-pc-windows-msvc.zip"));
+        assert!(dir.join("release-manifest.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
