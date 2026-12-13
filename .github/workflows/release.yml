@@ -156,7 +156,10 @@ jobs:
             nexa-*.tar.gz.sha256
             nexa-*.zip
             nexa-*.zip.sha256
-            dist-installers/*
+            dist-installers/*.AppImage
+            dist-installers/*AppDir.tar.gz
+            dist-installers/*.dmg
+            dist-installers/*.msi
 
   publish-release:
     name: Generate SHA256SUMS & Publish GitHub Release

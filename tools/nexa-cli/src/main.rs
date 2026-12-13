@@ -184,16 +184,24 @@ fn generate_release_manifest(version: &str, dist_dir: &Path) -> anyhow::Result<s
             continue;
         }
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if !(name.ends_with(".tar.gz") || name.ends_with(".zip")) {
+        let is_release_asset = name.ends_with(".tar.gz")
+            || name.ends_with(".zip")
+            || name.ends_with(".msi")
+            || name.ends_with(".dmg")
+            || name.ends_with(".AppImage");
+        if !is_release_asset {
             continue;
         }
         let bytes = fs::read(&path)?;
         let sha256 = sha256_bytes_hex(&bytes);
-        let target = if name.contains("linux") {
+        let target = if name.contains("linux")
+            || name.ends_with("AppDir.tar.gz")
+            || name.ends_with(".AppImage")
+        {
             "x86_64-unknown-linux-gnu"
-        } else if name.contains("darwin") {
+        } else if name.contains("darwin") || name.ends_with(".dmg") {
             "aarch64-apple-darwin"
-        } else if name.contains("windows") {
+        } else if name.contains("windows") || name.ends_with(".msi") {
             "x86_64-pc-windows-msvc"
         } else {
             "unknown"
@@ -629,13 +637,21 @@ mod tests {
         fs::write(dir.join("nexa-v7.0.0-x86_64-unknown-linux-gnu.tar.gz"), b"linux-tarball").unwrap();
         fs::write(dir.join("nexa-v7.0.0-x86_64-pc-windows-msvc.zip"), b"windows-zip").unwrap();
         fs::write(dir.join("nexa-v7.0.0-aarch64-apple-darwin.tar.gz"), b"macos-tarball").unwrap();
+        fs::write(dir.join("NexaMeterStudio-7.0.0-x86_64.msi"), b"windows-msi").unwrap();
+        fs::write(dir.join("NexaMeterStudio-7.0.0-aarch64.dmg"), b"macos-dmg").unwrap();
+        fs::write(dir.join("NexaMeterStudio-7.0.0-x86_64-AppDir.tar.gz"), b"linux-appdir").unwrap();
+        fs::write(dir.join("NexaMeterStudio-7.0.0-x86_64.wixpdb"), b"wix-debug-symbols").unwrap();
 
         let m = generate_release_manifest("7.0.0", &dir).unwrap();
         assert_eq!(m["version"], "7.0.0");
-        assert_eq!(m["assets_count"], 3);
+        assert_eq!(m["assets_count"], 6);
+        let assets = m["assets"].as_array().unwrap();
+        assert!(assets.iter().all(|a| a["target"] != "unknown"));
         let sums = fs::read_to_string(dir.join("SHA256SUMS.txt")).unwrap();
         assert!(sums.contains("x86_64-unknown-linux-gnu.tar.gz"));
-        assert!(sums.contains("x86_64-pc-windows-msvc.zip"));
+        assert!(sums.contains("NexaMeterStudio-7.0.0-x86_64.msi"));
+        assert!(sums.contains("NexaMeterStudio-7.0.0-aarch64.dmg"));
+        assert!(!sums.contains(".wixpdb"));
         assert!(dir.join("release-manifest.json").exists());
 
         let _ = fs::remove_dir_all(&dir);

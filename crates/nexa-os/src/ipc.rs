@@ -28,7 +28,23 @@ pub struct SingleInstanceIpcServer {
 
 impl SingleInstanceIpcServer {
     pub fn socket_path(dir: &Path, app_id: &str) -> PathBuf {
-        dir.join(format!("{app_id}.ipc.sock"))
+        let candidate = dir.join(format!("{app_id}.ipc.sock"));
+        // macOS `sockaddr_un.sun_path` has a hard 104-byte limit (including NUL).
+        // When `dir` lives under `/var/folders/...` or `~/Library/Application Support/...`,
+        // fall back to a deterministic short path under `/tmp` so both primary and secondary
+        // instances resolve the exact same socket without failing `UnixListener::bind`.
+        #[cfg(unix)]
+        {
+            if candidate.as_os_str().len() > 96 {
+                let mut hash: u64 = 0xcbf29ce484222325;
+                for b in candidate.to_string_lossy().as_bytes() {
+                    hash ^= u64::from(*b);
+                    hash = hash.wrapping_mul(0x100000001b3);
+                }
+                return PathBuf::from(format!("/tmp/nexa-{hash:016x}.sock"));
+            }
+        }
+        candidate
     }
 
     #[cfg(unix)]
@@ -38,8 +54,10 @@ impl SingleInstanceIpcServer {
     {
         use std::os::unix::net::UnixListener;
 
-        let _ = fs::create_dir_all(dir);
         let socket_path = Self::socket_path(dir, app_id);
+        if let Some(parent) = socket_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
 
         if socket_path.exists() {
             // Check if an active instance is listening; if stale, clean up.
@@ -187,5 +205,20 @@ mod tests {
         );
         drop(_server);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc_socket_path_falls_back_to_short_tmp_path_when_exceeding_unix_limit() {
+        let long_dir = PathBuf::from(
+            "/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/nexa-ipc-test-1797143521293064000",
+        );
+        let resolved = SingleInstanceIpcServer::socket_path(&long_dir, "com.nexa.test");
+        assert!(resolved.as_os_str().len() <= 96);
+        assert!(resolved.starts_with("/tmp"));
+        // Deterministic across primary and secondary launches
+        assert_eq!(
+            resolved,
+            SingleInstanceIpcServer::socket_path(&long_dir, "com.nexa.test")
+        );
     }
 }
