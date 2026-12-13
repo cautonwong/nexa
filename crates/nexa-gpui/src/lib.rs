@@ -6,6 +6,8 @@
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
 pub mod a11y;
+pub mod ux_audit;
+pub use ux_audit::{FocusVisibilityCheck, NativeFeelSpec, UxAuditFinding, UxAuditReport, UxFindingSeverity, audit_focus_not_obscured, audit_native_feel};
 pub mod chrome;
 pub mod sandbox;
 pub use chrome::{BootstrapError, BootstrapGuard, ChromeHitRegion, DisplayServer, FrameBudgetProfiler, FrameBudgetReport, FrameSample, WindowChromeSpec};
