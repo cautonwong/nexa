@@ -1,4 +1,5 @@
 mod analysis;
+mod mem_map;
 mod cortex_m;
 mod parsers;
 mod symbols;
@@ -279,6 +280,29 @@ fn main() -> anyhow::Result<()> {
                 let raw = fs::read(&target)?;
                 let strings = analysis::extract_strings(&raw, 6, 200);
                 println!("{}", serde_json::to_string_pretty(&strings)?);
+                return Ok(());
+            }
+            "--mem-map" => {
+                let target = PathBuf::from(args.get(1).context("--mem-map requires <elf-file> [--flash-kb <N>] [--sram-kb <N>]")?);
+                let mut flash_kb = 512u64;
+                let mut sram_kb = 128u64;
+                let mut k = 2;
+                while k < args.len() {
+                    match args[k].as_str() {
+                        "--flash-kb" => {
+                            flash_kb = args.get(k + 1).context("--flash-kb requires integer")?.parse()?;
+                            k += 2;
+                        }
+                        "--sram-kb" => {
+                            sram_kb = args.get(k + 1).context("--sram-kb requires integer")?.parse()?;
+                            k += 2;
+                        }
+                        _ => k += 1,
+                    }
+                }
+                let raw = fs::read(&target)?;
+                let report = mem_map::analyze_elf64_memory_map(&raw, flash_kb, sram_kb, 10)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
             }
             "--cortex-m" => {
