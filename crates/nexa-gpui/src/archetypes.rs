@@ -952,6 +952,7 @@ fn render_live_data_view(
     let code_bg = if is_dark { 0x0b0f15 } else { 0xeff3f8 };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
+    let fg = cx.theme().foreground;
     let filtered = data.filtered_rows();
     let total_rows = data.rows.len();
     let visible_rows = filtered.len();
