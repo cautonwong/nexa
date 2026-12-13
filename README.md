@@ -159,3 +159,10 @@ cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
 - **`nexa-gpui::ux_audit`（Raycast 2.0 Native-Feel Audit + WCAG 2.2 SC 2.4.12）**：原生质感发布门禁（拦截 `cursor: pointer` 列表行、切页淡入动画、阻塞弹窗、缺少 `tabular-nums`、冷启动 `>150ms` 与 RAIL `>100ms` 延迟）与几何级键盘焦点防遮挡校验。
 - **`nexa-runtime::optimistic`（Linear 乐观 UI + 慢任务体验准则）**：`OptimisticStore` 本地瞬时响应并在服务端拒绝时精准回滚重放后续编辑；`SlowJobTracker` 支持分片流式结果、吞吐率诚实 ETA 与无阻塞取消。
 - **`TODAY_TODO.md`**：沉淀三波桌面 UI/UX 专业化路线图（Wave 1 已完成，Wave 2 `v12.5.0` / Wave 3 `v13.0.0` 就绪）。
+
+## v14.0.0 里程碑（跨平台稳定性、高频示波器、固件内存预算与隐私混合路由）
+
+- **`nexa-core::flight_recorder`（Zed / Sentry 跨平台稳定性模式）**：有界环形 `FlightRecorder`（零后台静默上报）、`scrub_pii` 确定性脱敏（Bearer/API Key/password/邮箱/IPv4）与 `compute_crash_fingerprint` 跨平台 SHA-256 崩溃聚类指纹。
+- **`nexa-gpui::waveform`（Rerun.io / Saleae Logic 2 高频波形引擎）**：精确 LTTB（Largest-Triangle-Three-Buckets）降采样 + 像素列极值包络（`downsample_minmax_envelope`，单点尖峰绝不丢失）+ 带噪声滞回的示波器上升/下降沿触发器（`find_edge_trigger`）。
+- **`nexa-binary-inspector::mem_map`（STM32CubeIDE Build Analyzer 模式）**：ELF64 `SHF_ALLOC` 节区 Flash/SRAM 内存预算分析器（`--mem-map --flash-kb <N> --sram-kb <N>`），精准识别 `.text`/`.rodata`/`.data`/`.bss` 溢出与 Top-N 最大节区。
+- **`nexa-mcp::router`（企业隐私混合模型路由）**：`HybridModelRouter` 强制 `Restricted` 涉密数据仅路由至本地健康模型（本地不可用即 Fail-Closed 绝不泄露到云端）；云端回退前执行确定性密钥脱敏并按上下文与微美元单价择优路由。
