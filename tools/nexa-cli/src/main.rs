@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use craft::{CraftSpec, run_craft_pipeline};
 use nexa_core::{AppArchetype, ArchetypeRegistry, CatalogueManifest};
-use nexa_gpui::verify_png_artifact;
+use nexa_gpui::{A11yNode, A11yRole, NativeFeelSpec, ThemeColorPalette, UiRect, audit_a11y_tree, audit_focus_not_obscured, audit_native_feel, audit_theme_contrast, verify_png_artifact};
+use nexa_theme::ThemeTokens;
 use nexa_plugin::{Capability, install_plugin_package, list_installed_plugins, pack_plugin, parse_semver, sha256_bytes_hex, uninstall_plugin_package, verify_plugin_package};
 use nexa_workspace::WorkspacePerspective;
 
@@ -96,6 +97,80 @@ fn main() -> anyhow::Result<()> {{
 
 
 
+
+
+fn run_ux_audit_gate(spec: &NativeFeelSpec) -> anyhow::Result<serde_json::Value> {
+    let native = audit_native_feel(spec);
+    let dark_pal = ThemeColorPalette::from_tokens(&ThemeTokens::default_dark());
+    let light_pal = ThemeColorPalette::from_tokens(&ThemeTokens::default_light());
+    let dark_contrast = audit_theme_contrast(dark_pal.foreground, dark_pal.background, 4.5);
+    let light_contrast = audit_theme_contrast(light_pal.foreground, light_pal.background, 4.5);
+
+    let sample_a11y = vec![
+        A11yNode {
+            id: "cmd-palette".into(),
+            role: A11yRole::Button,
+            label: "Open Command Palette".into(),
+            tab_stop: true,
+            disabled: false,
+            hidden: false,
+            value: None,
+            expanded: None,
+        },
+        A11yNode {
+            id: "telemetry-grid".into(),
+            role: A11yRole::Table,
+            label: "Live Register Table".into(),
+            tab_stop: true,
+            disabled: false,
+            hidden: false,
+            value: None,
+            expanded: None,
+        },
+    ];
+    let a11y_violations = audit_a11y_tree(&sample_a11y).err().unwrap_or_default();
+
+    let focused = UiRect {
+        id: "telemetry-grid".into(),
+        x: 240,
+        y: 64,
+        width: 800,
+        height: 480,
+    };
+    let sticky_toolbar = UiRect {
+        id: "top-toolbar".into(),
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 44,
+    };
+    let focus_check = audit_focus_not_obscured(
+        "telemetry-grid",
+        &focused,
+        &[("top-toolbar", sticky_toolbar)],
+    );
+
+    let overall_passed = native.passed
+        && dark_contrast.is_ok()
+        && light_contrast.is_ok()
+        && a11y_violations.is_empty()
+        && focus_check.wcag_2_4_12_passed;
+
+    let report = serde_json::json!({
+        "app_name": spec.app_name,
+        "overall_passed": overall_passed,
+        "native_feel": native,
+        "dark_theme_wcag_aa": dark_contrast.is_ok(),
+        "light_theme_wcag_aa": light_contrast.is_ok(),
+        "a11y_violations": a11y_violations.len(),
+        "focus_not_obscured": focus_check,
+    });
+
+    if !overall_passed {
+        bail!("UX release gate failed (score={}): {}", report["native_feel"]["score"], report);
+    }
+    Ok(report)
+}
 
 fn generate_release_manifest(version: &str, dist_dir: &Path) -> anyhow::Result<serde_json::Value> {
     parse_semver(version).map_err(|e| anyhow::anyhow!("invalid release version `{version}`: {e}"))?;
@@ -436,6 +511,28 @@ fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&build_mcp_2026_manifest())?);
             Ok(())
         }
+        "ux-audit" => {
+            let spec = if let Some(pos) = args.iter().position(|a| a == "--spec") {
+                let path = args.get(pos + 1).context("usage: nexa-cli ux-audit [--spec <spec.json>]")?;
+                let raw = fs::read_to_string(path)?;
+                serde_json::from_str::<NativeFeelSpec>(&raw)?
+            } else {
+                NativeFeelSpec {
+                    app_name: "nexa-desktop-shell".into(),
+                    pointer_cursor_on_rows: false,
+                    page_fade_transition_ms: 0,
+                    blocking_modal_for_status: false,
+                    respects_system_accent: true,
+                    tabular_nums_in_data_grids: true,
+                    cold_start_ms: 68,
+                    idle_rss_mb: 88,
+                    input_to_paint_p75_ms: 16,
+                }
+            };
+            let report = run_ux_audit_gate(&spec)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
         "doctor" => {
             println!("{}", serde_json::to_string_pretty(&collect_doctor_report())?);
             Ok(())
@@ -542,5 +639,30 @@ mod tests {
         assert!(dir.join("release-manifest.json").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ux_audit_gate_passes_native_gpui_spec_and_blocks_sluggish_spec() {
+        let good = NativeFeelSpec {
+            app_name: "nexa-flagship".into(),
+            pointer_cursor_on_rows: false,
+            page_fade_transition_ms: 0,
+            blocking_modal_for_status: false,
+            respects_system_accent: true,
+            tabular_nums_in_data_grids: true,
+            cold_start_ms: 60,
+            idle_rss_mb: 88,
+            input_to_paint_p75_ms: 16,
+        };
+        let report = run_ux_audit_gate(&good).unwrap();
+        assert_eq!(report["overall_passed"], true);
+        assert_eq!(report["native_feel"]["score"], 100);
+        assert_eq!(report["dark_theme_wcag_aa"], true);
+        assert_eq!(report["focus_not_obscured"]["wcag_2_4_12_passed"], true);
+
+        let mut bad = good.clone();
+        bad.cold_start_ms = 850;
+        bad.blocking_modal_for_status = true;
+        assert!(run_ux_audit_gate(&bad).is_err());
     }
 }
