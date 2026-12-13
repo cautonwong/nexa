@@ -4,6 +4,8 @@ pub use trust::{PluginRevocationList, PluginSignature, PublisherKeyring, diff_ca
 pub use packaging::{InstalledPluginIndex, PluginPackageManifest, REQUIRED_WIT_CONTRACT, install_plugin_package, is_semver_compatible, list_installed_plugins, pack_plugin, parse_semver, sha256_bytes_hex, uninstall_plugin_package, verify_plugin_package};
 pub mod process_host;
 pub mod wasm_host;
+pub mod protocol_plugin;
+pub use protocol_plugin::{LoadedProtocolPlugin, PROTOCOL_WIT_CONTRACT, ProtocolPluginError, ProtocolPluginManifest, WasmProtocolRegistry};
 pub use process_host::ProcessPluginHost;
 pub use wasm_host::{PureRustWasmExecutor, WasmComponentDescriptor, WasmComponentExecutor, WasmHostError, WasmSandboxPolicy, validate_wasm_component};
 use std::collections::{HashMap, HashSet};

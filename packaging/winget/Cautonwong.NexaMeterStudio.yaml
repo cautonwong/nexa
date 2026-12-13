@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: Cautonwong.NexaMeterStudio
+PackageVersion: 0.2.0
+PackageLocale: en-US
+Publisher: Nexa Desktop Suite
+PublisherUrl: https://github.com/cautonwong/nexa
+PublisherSupportUrl: https://github.com/cautonwong/nexa/issues
+PackageName: Nexa Meter Studio
+PackageUrl: https://github.com/cautonwong/nexa
+License: Apache-2.0
+ShortDescription: Native GPUI Smart Meter, DL/T645-2007, Modbus & DLMS/COSEM Workbench with MCP 2026-07-28
+Tags:
+  - gpui
+  - rust
+  - smart-meter
+  - modbus
+  - dlt645
+  - mcp
+Installers:
+  - Architecture: x64
+    InstallerType: msi
+    InstallerUrl: https://github.com/cautonwong/nexa/releases/download/v0.2.0/NexaMeterStudio-0.2.0-x86_64.msi
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    ProductCode: '{E4D8B921-4B8F-49F4-8F21-69A87D0E4A01}'
+ManifestType: singleton
+ManifestVersion: 1.6.0

@@ -25,10 +25,21 @@ cp packaging/assets/nexa-meter-studio.png "$APP_BUNDLE/Contents/Resources/${APP_
 
 # Optional Apple Developer signing when APPLE_SIGN_IDENTITY is provided in CI secrets
 if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
-  codesign --force --deep --options runtime --sign "$APPLE_SIGN_IDENTITY" "$APP_BUNDLE"
+  codesign --force --deep --timestamp --options runtime --sign "$APPLE_SIGN_IDENTITY" "$APP_BUNDLE"
 fi
 
 DMG_OUT="$OUT_DIR/${SLUG}-${VERSION}-aarch64.dmg"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "${APP_NAME}" -srcfolder "$STAGE" -ov -format UDZO "$DMG_OUT"
+# Optional Apple Notarization + Stapling when CI secrets are configured
+if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --timestamp --sign "$APPLE_SIGN_IDENTITY" "$DMG_OUT"
+  if [[ -n "${APPLE_NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+    xcrun notarytool submit "$DMG_OUT" --keychain-profile "$APPLE_NOTARY_KEYCHAIN_PROFILE" --wait
+    xcrun stapler staple "$DMG_OUT"
+  elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
+    xcrun notarytool submit "$DMG_OUT" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+    xcrun stapler staple "$DMG_OUT"
+  fi
+fi
 echo "Built macOS DMG: $DMG_OUT"

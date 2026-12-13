@@ -64,7 +64,17 @@ if (Get-Command wix -ErrorAction SilentlyContinue) {
         -d "ExeGuid=$($Meta.ExeGuid)" `
         -d "ShortcutGuid=$($Meta.ShortcutGuid)" `
         -o $MsiOut
-    if ($env:WINDOWS_SIGN_PFX -and (Get-Command signtool -ErrorAction SilentlyContinue)) {
+    if ($env:AZURE_SIGN_ENDPOINT -and $env:AZURE_SIGN_ACCOUNT -and $env:AZURE_SIGN_PROFILE -and (Get-Command signtool -ErrorAction SilentlyContinue)) {
+        $DlibPath = if ($env:AZURE_SIGN_DLIB) { $env:AZURE_SIGN_DLIB } else { "Azure.CodeSigning.Dlib.dll" }
+        $MetaJson = Join-Path $OutDir "azure-signing-meta.json"
+        @{
+            Endpoint = $env:AZURE_SIGN_ENDPOINT
+            CodeSigningAccountName = $env:AZURE_SIGN_ACCOUNT
+            CertificateProfileName = $env:AZURE_SIGN_PROFILE
+        } | ConvertTo-Json | Set-Content -Path $MetaJson -Encoding UTF8
+        signtool sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $DlibPath /dmdf $MetaJson $MsiOut
+        Remove-Item -Force -ErrorAction SilentlyContinue $MetaJson
+    } elseif ($env:WINDOWS_SIGN_PFX -and (Get-Command signtool -ErrorAction SilentlyContinue)) {
         signtool sign /f $env:WINDOWS_SIGN_PFX /p $env:WINDOWS_SIGN_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $MsiOut
     }
     Write-Host "Built Windows MSI: $MsiOut"
