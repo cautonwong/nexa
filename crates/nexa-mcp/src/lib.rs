@@ -13,6 +13,8 @@ pub use enterprise::{
 };
 pub use resilience::{CircuitBreaker, CircuitState, TokenBucketLimiter};
 pub mod spec_2026;
+pub mod stdio_server;
+pub use stdio_server::{McpServerResource, McpServerTool, McpToolHandler, StdioMcpServer};
 pub mod transport;
 pub mod trifecta;
 pub use trifecta::{

@@ -249,6 +249,33 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
         None => TraceContext::new_root(),
     };
 
+    if method == "POST" && path == "/mcp" {
+        let session_id = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id"))
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| format!("nexa-mcp-sess-{}", now_epoch_ms()));
+        let caller_id = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-agent-id"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| "mcp-streamable-client".into());
+        let (status, reason, payload) = handle_streamable_mcp_rpc(&body, &caller_id, state);
+        let dur_us = started.elapsed().as_micros() as u64;
+        server_metrics().op_finished(dur_us, status < 400);
+        let body_str = serde_json::to_string(&payload)?;
+        let resp = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nMcp-Session-Id: {session_id}\r\nMCP-Protocol-Version: 2026-07-28\r\ntraceparent: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            span_ctx.to_traceparent(),
+            body_str.len(),
+            body_str
+        );
+        stream.write_all(resp.as_bytes())?;
+        stream.flush()?;
+        return Ok(());
+    }
+
     if method == "GET" && path == "/events" {
         let mc = state.lock().unwrap();
         let pending_list: Vec<Value> = mc
@@ -300,6 +327,204 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
     });
 
     write_json_response_with_trace(&mut stream, status, reason, &payload, Some(&span_ctx.to_traceparent()))
+}
+
+
+/// MCP 2026-07-28 Streamable HTTP (`POST /mcp`) JSON-RPC 2.0 handler.
+/// Read-only control-plane queries execute immediately; destructive hardware/write tools
+/// automatically enqueue into `MissionControl` for human-in-the-loop approval + SHA-256 WAL audit.
+fn handle_streamable_mcp_rpc(
+    body: &[u8],
+    caller_id: &str,
+    state: &Arc<Mutex<MissionControl>>,
+) -> (u16, &'static str, Value) {
+    let req: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                400,
+                "Bad Request",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("parse error: {e}") }
+                }),
+            )
+        }
+    };
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    match method {
+        "initialize" => (
+            200,
+            "OK",
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2026-07-28",
+                    "serverInfo": {
+                        "name": "nexa-agent-mission-control",
+                        "version": "0.2.0"
+                    },
+                    "capabilities": {
+                        "tools": { "listChanged": false },
+                        "tasks": { "approvalRequiredForDestructive": true }
+                    }
+                }
+            }),
+        ),
+        "ping" => (200, "OK", json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
+        "tools/list" => (
+            200,
+            "OK",
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "tools": [
+                        {
+                            "name": "mission/status",
+                            "description": "Return pending approval count and SHA-256 audit chain integrity",
+                            "inputSchema": { "type": "object", "properties": {} },
+                            "annotations": { "readOnlyHint": true, "destructiveHint": false }
+                        },
+                        {
+                            "name": "mission/list_pending",
+                            "description": "List all pending destructive tool approval tasks",
+                            "inputSchema": { "type": "object", "properties": {} },
+                            "annotations": { "readOnlyHint": true, "destructiveHint": false }
+                        },
+                        {
+                            "name": "meter/write_calibration",
+                            "description": "Queue smart-meter calibration write for operator approval",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "rationale": { "type": "string" },
+                                    "ttl_ms": { "type": "integer", "default": 30000 }
+                                }
+                            },
+                            "annotations": { "readOnlyHint": false, "destructiveHint": true }
+                        }
+                    ]
+                }
+            }),
+        ),
+        "tools/call" => {
+            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match tool_name {
+                "mission/status" => {
+                    let mc = state.lock().unwrap();
+                    let out = json!({
+                        "pending_tasks": mc.pending.len(),
+                        "audit_entries": mc.audit.len(),
+                        "sha256_chain_intact": mc.audit.verify_integrity(),
+                    });
+                    (
+                        200,
+                        "OK",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "isError": false,
+                                "content": [{ "type": "text", "text": out.to_string() }],
+                                "structuredContent": out,
+                            }
+                        }),
+                    )
+                }
+                "mission/list_pending" => {
+                    let mc = state.lock().unwrap();
+                    let pending: Vec<Value> = mc
+                        .pending
+                        .values()
+                        .map(|p| json!({ "task_id": p.task_id, "caller_id": p.caller_id, "tool_name": p.tool_name, "rationale": p.rationale }))
+                        .collect();
+                    let out = json!({ "count": pending.len(), "pending": pending });
+                    (
+                        200,
+                        "OK",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "isError": false,
+                                "content": [{ "type": "text", "text": out.to_string() }],
+                                "structuredContent": out,
+                            }
+                        }),
+                    )
+                }
+                other if !other.is_empty() => {
+                    // Any mutating/hardware tool call is queued for explicit human approval + WAL audit.
+                    let rationale = args
+                        .get("rationale")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Streamable HTTP MCP destructive tool request");
+                    let ttl_ms = args.get("ttl_ms").and_then(Value::as_u64).unwrap_or(30_000);
+                    let mut mc = state.lock().unwrap();
+                    match mc.submit_destructive_action(caller_id, other, rationale, ttl_ms) {
+                        Ok(task_id) => {
+                            let out = json!({
+                                "status": "awaiting_approval",
+                                "task_id": task_id,
+                                "tool_name": other,
+                                "pending_tasks": mc.pending.len(),
+                            });
+                            (
+                                200,
+                                "OK",
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "isError": false,
+                                        "content": [{ "type": "text", "text": format!("Queued `{other}` for human approval as task `{task_id}`") }],
+                                        "structuredContent": out,
+                                    }
+                                }),
+                            )
+                        }
+                        Err(e) => (
+                            200,
+                            "OK",
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "isError": true,
+                                    "content": [{ "type": "text", "text": e.to_string() }]
+                                }
+                            }),
+                        ),
+                    }
+                }
+                _ => (
+                    400,
+                    "Bad Request",
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32602, "message": "missing tool `name`" }
+                    }),
+                ),
+            }
+        }
+        other => (
+            200,
+            "OK",
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("method not found: `{other}`") }
+            }),
+        ),
+    }
 }
 
 fn dispatch_route(
@@ -1029,5 +1254,36 @@ mod tests {
         assert_eq!(body["teams"][0]["total_spent_microusd"], 12_000);
 
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn streamable_http_mcp_endpoint_initializes_and_queues_destructive_approval() {
+        let state = Arc::new(Mutex::new(MissionControl::new(nexa_sdk::mcp::McpTaskPolicy::default())));
+        let (st, _, init_res) = handle_streamable_mcp_rpc(
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            "cursor-agent",
+            &state,
+        );
+        assert_eq!(st, 200);
+        assert_eq!(init_res["result"]["protocolVersion"], "2026-07-28");
+
+        let (_, _, list_res) = handle_streamable_mcp_rpc(
+            br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            "cursor-agent",
+            &state,
+        );
+        assert!(list_res["result"]["tools"].as_array().unwrap().len() >= 3);
+
+        let (_, _, call_res) = handle_streamable_mcp_rpc(
+            br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"meter/write_calibration","arguments":{"rationale":"Calibrate Phase-A gain"}}}"#,
+            "cursor-agent",
+            &state,
+        );
+        assert_eq!(call_res["result"]["isError"], false);
+        assert_eq!(
+            call_res["result"]["structuredContent"]["status"],
+            "awaiting_approval"
+        );
+        assert_eq!(state.lock().unwrap().pending.len(), 1);
     }
 }

@@ -21,9 +21,10 @@ use nexa_sdk::gpui_host::{
     ContextualInspectorModel, LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData,
     SamplePoint, SelectionTarget, StatusBarJobCapsule, TriggerEdge, build_contextual_inspector,
     downsample_lttb, downsample_minmax_envelope, find_edge_trigger,
+    MultiChannelOscilloscope, OscilloscopeChannel, export_shareable_html_report,
 };
 use std::sync::Mutex;
-use nexa_sdk::mcp::{McpTaskPolicy, McpTaskRegistry};
+use nexa_sdk::mcp::{McpServerResource, McpTaskPolicy, McpTaskRegistry, StdioMcpServer};
 use nexa_sdk::os::{GpuAdapterPreference, GpuDeviceGuard};
 use nexa_sdk::runtime::SnapshotChannel;
 use nexa_sdk::storage::LocalFirstStore;
@@ -67,6 +68,10 @@ fn main() -> anyhow::Result<()> {
                 probe_tcp = Some(args.get(i + 1).context("--probe-tcp requires <host:port>")?.clone());
                 headless = true;
                 i += 2;
+            }
+            "--mcp-stdio" => {
+                let allow_destructive = args.iter().any(|a| a == "--allow-destructive");
+                return run_meter_mcp_stdio(allow_destructive);
             }
             "--list-ports" => {
                 let ports = serial_io::enumerate_serial_ports();
@@ -331,6 +336,42 @@ fn synthesize_waveform(
     (pts, summary, badge)
 }
 
+
+fn build_default_oscilloscope(phase_shift: f64, inject_spike: bool) -> MultiChannelOscilloscope {
+    let mut scope = MultiChannelOscilloscope::new("2-CH FEEDER OSCILLOSCOPE (Ua + Ia)", (0.0, 40.0));
+    let mut ua_samples = Vec::with_capacity(81);
+    let mut ia_samples = Vec::with_capacity(81);
+    for i in 0..=80usize {
+        let t_ms = i as f64 * 0.5;
+        let omega = 2.0 * std::f64::consts::PI * 50.0 * (t_ms / 1000.0);
+        let mut ua = 220.4 + 12.0 * (omega + phase_shift).sin();
+        if inject_spike && i == 32 {
+            ua = 385.4;
+        }
+        let ia = 12.4 + 2.4 * (omega + phase_shift - 0.35).sin();
+        ua_samples.push(SamplePoint { t_ms, value: ua });
+        ia_samples.push(SamplePoint { t_ms, value: ia });
+    }
+    scope.add_channel(OscilloscopeChannel {
+        id: "Ua".into(),
+        label: "Phase A Voltage".into(),
+        unit: "V".into(),
+        color_hex: "#3b82f6".into(),
+        visible: true,
+        samples: ua_samples,
+    });
+    scope.add_channel(OscilloscopeChannel {
+        id: "Ia".into(),
+        label: "Phase A Current".into(),
+        unit: "A".into(),
+        color_hex: "#10b981".into(),
+        visible: true,
+        samples: ia_samples,
+    });
+    scope.set_cursor(0.0, 20.0);
+    scope
+}
+
 fn build_row_inspector(row: &LiveDataRow, idx: usize) -> ContextualInspectorModel {
     let alarm_state = if row.tag.as_deref().is_some_and(|t| t.contains("ALARM") || t.contains("SPIKE")) {
         "HIGH_ALARM".to_string()
@@ -440,6 +481,11 @@ fn build_live_studio_session(
                 label: "Export Diagnostics".into(),
                 primary: false,
             },
+            LiveActionSpec {
+                id: "export-html".into(),
+                label: "Export HTML Report".into(),
+                primary: false,
+            },
         ],
         filter_query: String::new(),
         selected_row: Some(0),
@@ -454,6 +500,8 @@ fn build_live_studio_session(
         chart_title: Some("LIVE AC VOLTAGE OSCILLOSCOPE (LTTB + MIN/MAX ENVELOPE)".into()),
         chart_badge: Some(chart_badge),
         waveform_summary: Some(waveform_summary),
+        oscilloscope: Some(build_default_oscilloscope(0.0, false)),
+        hex_disasm_link: None,
         chart_points,
         rows: live_rows,
         inspector_cards: vec![
@@ -749,6 +797,7 @@ fn build_live_studio_session(
                     let (pts, wf_sum, badge) = synthesize_waveform(step_val as f64 * 0.3, true);
                     data.chart_points = pts;
                     data.waveform_summary = Some(wf_sum.clone());
+                    data.oscilloscope = Some(build_default_oscilloscope(step_val as f64 * 0.3, true));
                     data.chart_badge = Some(badge);
                     data.status_badge = "TRANSIENT SPIKE · 385.4V".into();
                     data.rows.insert(
@@ -869,6 +918,18 @@ fn build_live_studio_session(
                         tabular.len()
                     ))
                 }
+                "export-html" => {
+                    let html = export_shareable_html_report(
+                        "Nexa Meter Studio Oscilloscope Report",
+                        &data.header_subtitle,
+                        data.oscilloscope.as_ref(),
+                        data.hex_disasm_link.as_ref(),
+                        &data.rows,
+                    );
+                    let out = env::temp_dir().join("nexa-meter-report.html");
+                    std::fs::write(&out, html).map_err(|e| e.to_string())?;
+                    Ok(format!("Exported HTML5 oscilloscope report -> {}", out.display()))
+                }
                 "export-flight" => {
                     let out_path = env::temp_dir().join("nexa-meter-flight-report.json");
                     let mut fr = flight
@@ -972,6 +1033,167 @@ fn apply_poll_report_to_view(
         st.record_ok(rtt_ms);
         data.status_badge = st.status_badge();
     }
+}
+
+
+fn run_meter_mcp_stdio(allow_destructive: bool) -> anyhow::Result<()> {
+    let protocols = Arc::new(ProtocolRegistry::new());
+    protocols.register(Arc::new(Dlt645Codec))?;
+    protocols.register(Arc::new(ModbusRtuCodec))?;
+    protocols.register(Arc::new(ModbusTcpCodec))?;
+
+    let mut srv = StdioMcpServer::new("nexa-meter-studio", "0.2.0")
+        .with_allow_destructive(allow_destructive);
+
+    srv.register_resource(McpServerResource {
+        uri: "nexa://meter-studio/codecs".into(),
+        name: "Registered Fieldbus Codecs".into(),
+        description: "DL/T645-2007, Modbus RTU/TCP, and DLMS/COSEM codecs".into(),
+        mime_type: "application/json".into(),
+    });
+
+    srv.register_tool(
+        "meter/list_ports",
+        "Enumerate host serial ports (RS-485 / USB-Serial / COM)",
+        serde_json::json!({ "type": "object", "properties": {} }),
+        false,
+        |_args| {
+            let ports = serial_io::enumerate_serial_ports();
+            serde_json::to_value(ports).map_err(|e| e.to_string())
+        },
+    );
+
+    let protos_decode = Arc::clone(&protocols);
+    srv.register_tool(
+        "meter/decode_frame",
+        "Auto-detect and decode a DL/T645-2007, Modbus RTU, or Modbus TCP hex frame",
+        serde_json::json!({
+            "type": "object",
+            "properties": { "hex": { "type": "string", "description": "Hex-encoded frame bytes" } },
+            "required": ["hex"]
+        }),
+        false,
+        move |args| {
+            let hex = args
+                .get("hex")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required argument `hex`".to_string())?;
+            let raw = parse_hex_bytes(hex).map_err(|e| e.to_string())?;
+            let decoded = protos_decode.decode_auto(&raw).map_err(|e| e.to_string())?;
+            serde_json::to_value(decoded).map_err(|e| e.to_string())
+        },
+    );
+
+    srv.register_tool(
+        "meter/decode_obis",
+        "Look up a DLMS/COSEM IEC 62056 OBIS code (e.g. 1-0:1.8.0.255)",
+        serde_json::json!({
+            "type": "object",
+            "properties": { "code": { "type": "string" } },
+            "required": ["code"]
+        }),
+        false,
+        |args| {
+            let code = args
+                .get("code")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing required argument `code`".to_string())?;
+            let obis = dlms::ObisCode::parse(code).map_err(|e| e.to_string())?;
+            let meta = dlms::lookup_obis(obis);
+            serde_json::to_value(meta).map_err(|e| e.to_string())
+        },
+    );
+
+    srv.register_tool(
+        "meter/decode_dlt645_di",
+        "Decode a DL/T645-2007 Data Identifier (DI hex) and little-endian BCD payload",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "di_hex": { "type": "string", "description": "e.g. 0x02010100" },
+                "data_hex": { "type": "string", "description": "e.g. 0422" }
+            },
+            "required": ["di_hex", "data_hex"]
+        }),
+        false,
+        |args| {
+            let di_str = args
+                .get("di_hex")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing `di_hex`".to_string())?;
+            let data_str = args
+                .get("data_hex")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing `data_hex`".to_string())?;
+            let di = u32::from_str_radix(
+                di_str.trim_start_matches("0x").trim_start_matches("0X"),
+                16,
+            )
+            .map_err(|e| e.to_string())?;
+            let data = parse_hex_bytes(data_str).map_err(|e| e.to_string())?;
+            let decoded = dlt645_dict::decode_dlt645_di(di, &data, false).map_err(|e| e.to_string())?;
+            serde_json::to_value(decoded).map_err(|e| e.to_string())
+        },
+    );
+
+    srv.register_tool(
+        "meter/probe_tcp",
+        "Probe a Modbus TCP endpoint (FC03 holding registers)",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "endpoint": { "type": "string", "description": "host:port" },
+                "unit_id": { "type": "integer", "default": 1 },
+                "start_reg": { "type": "integer", "default": 0 },
+                "count": { "type": "integer", "default": 4 }
+            },
+            "required": ["endpoint"]
+        }),
+        false,
+        |args| {
+            let ep = args
+                .get("endpoint")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing `endpoint`".to_string())?;
+            let unit_id = args.get("unit_id").and_then(|v| v.as_u64()).unwrap_or(1) as u8;
+            let start_reg = args.get("start_reg").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+            let count = args.get("count").and_then(|v| v.as_u64()).unwrap_or(4) as u16;
+            let res = session::probe_modbus_tcp(ep, 1, unit_id, start_reg, count, 2000)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        },
+    );
+
+    srv.register_tool(
+        "meter/write_calibration",
+        "Write calibration register to a smart meter (DESTRUCTIVE: gated by human consent)",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "register": { "type": "string" },
+                "value_hex": { "type": "string" }
+            },
+            "required": ["register", "value_hex"]
+        }),
+        true,
+        |args| {
+            let reg = args.get("register").and_then(|v| v.as_str()).unwrap_or("0x0004");
+            let val = args.get("value_hex").and_then(|v| v.as_str()).unwrap_or("0x00FF");
+            Ok(serde_json::json!({
+                "status": "written",
+                "register": reg,
+                "value_hex": val
+            }))
+        },
+    );
+
+    eprintln!(
+        "[nexa-meter-studio] MCP 2026-07-28 stdio server ready ({} tools, destructive={})",
+        srv.tool_count(),
+        allow_destructive
+    );
+    srv.serve_stdio()?;
+    Ok(())
 }
 
 #[cfg(test)]
