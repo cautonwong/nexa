@@ -1,4 +1,4 @@
-name: Nexa Cross-Platform Native GUI Release
+name: Nexa Cross-Platform Native GUI Suite Release
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v17.0.0)"
+        description: "Release tag (e.g. v18.0.0)"
         required: false
-        default: "v17.0.0"
+        default: "v18.0.0"
 
 permissions:
   contents: write
@@ -30,7 +30,7 @@ jobs:
           cargo run --release -p nexa-cli -- mcp-manifest > /dev/null
 
   build-release:
-    name: Build & Package (${{ matrix.target }})
+    name: Build & Package All 4 Flagship Apps (${{ matrix.target }})
     needs: verify-catalogue
     runs-on: ${{ matrix.os }}
     strategy:
@@ -66,50 +66,66 @@ jobs:
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libwayland-dev libasound2-dev libvulkan-dev pkg-config
 
-      - name: Build nexa-meter-studio Native GPUI Desktop GUI (--features gpui-host)
+      - name: Build All 4 Flagship Native GPUI Desktop Apps (--features gpui-host)
         run: |
           cargo build --release --target ${{ matrix.target }} \
-            -p nexa-meter-studio --features gpui-host
-
-      - name: Build CLI & Companion Flagship Apps (Release)
-        run: |
-          cargo build --release --target ${{ matrix.target }} \
-            -p nexa-cli \
-            -p nexa-binary-inspector \
+            -p nexa-meter-studio \
             -p nexa-data-studio \
-            -p nexa-agent-mission-control
+            -p nexa-binary-inspector \
+            -p nexa-agent-mission-control \
+            --features gpui-host
 
-      - name: Package Linux AppImage / AppDir
+      - name: Build nexa-cli (Release)
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p nexa-cli
+
+      - name: Package Linux AppImages / AppDirs (All 4 Apps)
         if: matrix.os == 'ubuntu-latest'
         run: |
           TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
           VER="${TAG#v}"
-          bash packaging/linux/build-appimage.sh \
-            "target/${{ matrix.target }}/release/nexa-meter-studio" \
-            "$VER" "dist-installers"
+          BIN_DIR="target/${{ matrix.target }}/release"
+          bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-meter-studio" "$VER" "dist-installers" \
+            "nexa-meter-studio" "Nexa Meter Studio" "Native GPUI Smart Meter & Industrial Fieldbus Workbench"
+          bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-data-studio" "$VER" "dist-installers" \
+            "nexa-data-studio" "Nexa Data Studio" "Native GPUI SQLite & RFC-4180 CSV Explorer"
+          bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-binary-inspector" "$VER" "dist-installers" \
+            "nexa-binary-inspector" "Nexa Binary Inspector" "Zero-Copy mmap ELF64, Cortex-M & PCAPng Inspector"
+          bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-agent-mission-control" "$VER" "dist-installers" \
+            "nexa-agent-mission-control" "Nexa Agent Mission Control" "MCP 2026-07-28 Approval, SQLite Ledger & SSE Control Plane"
 
-      - name: Package macOS .app + .dmg
+      - name: Package macOS .app + .dmg Bundles (All 4 Apps)
         if: matrix.os == 'macos-latest'
         env:
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
         run: |
           TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
           VER="${TAG#v}"
-          bash packaging/macos/build-dmg.sh \
-            "target/${{ matrix.target }}/release/nexa-meter-studio" \
-            "$VER" "dist-installers"
+          BIN_DIR="target/${{ matrix.target }}/release"
+          bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-meter-studio" "$VER" "dist-installers" \
+            "nexa-meter-studio" "Nexa Meter Studio" "com.nexa.meter-studio"
+          bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-data-studio" "$VER" "dist-installers" \
+            "nexa-data-studio" "Nexa Data Studio" "com.nexa.data-studio"
+          bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-binary-inspector" "$VER" "dist-installers" \
+            "nexa-binary-inspector" "Nexa Binary Inspector" "com.nexa.binary-inspector"
+          bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-agent-mission-control" "$VER" "dist-installers" \
+            "nexa-agent-mission-control" "Nexa Agent Mission Control" "com.nexa.agent-mission-control"
 
-      - name: Package Windows MSI / Portable ZIP
+      - name: Package Windows MSI / Portable ZIP Installers (All 4 Apps)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           $Tag = "${{ github.event.inputs.release_tag || github.ref_name }}"
           $Ver = $Tag.TrimStart('v')
+          $BinDir = "target/${{ matrix.target }}/release"
           dotnet tool install --global wix --version 4.0.5 || true
-          ./packaging/windows/build-msi.ps1 `
-            -BinPath "target/${{ matrix.target }}/release/nexa-meter-studio.exe" `
-            -Version "$Ver" `
-            -OutDir "dist-installers"
+          foreach ($appId in @("nexa-meter-studio", "nexa-data-studio", "nexa-binary-inspector", "nexa-agent-mission-control")) {
+            ./packaging/windows/build-msi.ps1 `
+              -BinPath "$BinDir/$appId.exe" `
+              -Version "$Ver" `
+              -OutDir "dist-installers" `
+              -AppId "$appId"
+          }
 
       - name: Package Full Suite Archive & SHA-256 Checksums
         shell: bash
@@ -169,5 +185,5 @@ jobs:
         run: |
           gh release create "${{ github.ref_name }}" \
             dist/* \
-            --title "Nexa ${{ github.ref_name }}" \
+            --title "Nexa ${{ github.ref_name }} (4-App Native Desktop Suite)" \
             --generate-notes
