@@ -294,9 +294,11 @@ pub fn export_shareable_html_report(
 
     let scope_section = if oscilloscope.is_some() {
         format!(
-            "<section class=\"card\"><h2>Multi-Channel Oscilloscope</h2>\
-             <p class=\"meta\">{cursor_summary}</p>\
-             <canvas id=\"scopeCanvas\" width=\"960\" height=\"280\"></canvas></section>"
+            "<section class=\"card\"><h2>Multi-Channel Interactive Oscilloscope</h2>\
+             <p class=\"meta\" id=\"cursorMeta\">{cursor_summary}</p>\
+             <div id=\"chControls\" style=\"display:flex;gap:12px;margin-bottom:8px;flex-wrap:wrap;font-size:12px;\"></div>\
+             <canvas id=\"scopeCanvas\" width=\"960\" height=\"300\" style=\"cursor:crosshair;\"></canvas>\
+             <p class=\"meta\" id=\"hoverReadout\" style=\"margin-top:8px;\">Hover canvas for live crosshair readout · Click to place C1 / C2 cursors</p></section>"
         )
     } else {
         String::new()
@@ -340,36 +342,111 @@ const SCOPE = {scope_json};
 if (SCOPE && document.getElementById('scopeCanvas')) {{
   const c = document.getElementById('scopeCanvas');
   const ctx = c.getContext('2d');
-  const pad = 36, W = c.width, H = c.height;
-  ctx.strokeStyle = '#21262d'; ctx.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) {{
-    const y = pad + (H - 2*pad) * (i/4);
-    ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+  const pad = 42, W = c.width, H = c.height;
+  const ctrl = document.getElementById('chControls');
+  const metaEl = document.getElementById('cursorMeta');
+  const hoverEl = document.getElementById('hoverReadout');
+  let nextCursor = 1;
+  let hoverT = null;
+
+  function sampleAt(ch, t) {{
+    const s = ch.samples || [];
+    if (!s.length) return 0;
+    if (t <= s[0].t_ms) return s[0].value;
+    if (t >= s[s.length - 1].t_ms) return s[s.length - 1].value;
+    for (let i = 0; i < s.length - 1; i++) {{
+      if (t >= s[i].t_ms && t <= s[i+1].t_ms) {{
+        const span = Math.max(1e-6, s[i+1].t_ms - s[i].t_ms);
+        return s[i].value + ((t - s[i].t_ms) / span) * (s[i+1].value - s[i].value);
+      }}
+    }}
+    return s[s.length - 1].value;
   }}
-  const [t0, t1] = SCOPE.time_window_ms;
-  const spanT = Math.max(1e-6, t1 - t0);
-  (SCOPE.channels || []).filter(ch => ch.visible && ch.samples.length > 1).forEach(ch => {{
-    let lo = Infinity, hi = -Infinity;
-    ch.samples.forEach(s => {{ if (s.value < lo) lo = s.value; if (s.value > hi) hi = s.value; }});
-    const spanV = Math.max(1e-6, hi - lo);
-    ctx.strokeStyle = ch.color_hex || '#58a6ff';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ch.samples.forEach((s, idx) => {{
-      const x = pad + ((s.t_ms - t0) / spanT) * (W - 2*pad);
-      const y = (H - pad) - ((s.value - lo) / spanV) * (H - 2*pad);
-      if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }});
-    ctx.stroke();
+
+  (SCOPE.channels || []).forEach((ch, idx) => {{
+    const lbl = document.createElement('label');
+    lbl.style.display = 'inline-flex'; lbl.style.alignItems = 'center'; lbl.style.gap = '6px'; lbl.style.cursor = 'pointer';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = !!ch.visible;
+    cb.onchange = () => {{ ch.visible = cb.checked; draw(); }};
+    const dot = document.createElement('span');
+    dot.style.width = '10px'; dot.style.height = '10px'; dot.style.borderRadius = '2px';
+    dot.style.background = ch.color_hex || '#58a6ff';
+    lbl.appendChild(cb); lbl.appendChild(dot);
+    lbl.appendChild(document.createTextNode(`${{ch.id}} (${{ch.label}}, ${{ch.unit}})`));
+    ctrl.appendChild(lbl);
   }});
-  if (SCOPE.cursor) {{
-    [SCOPE.cursor.t1_ms, SCOPE.cursor.t2_ms].forEach(t => {{
-      const x = pad + ((t - t0) / spanT) * (W - 2*pad);
-      ctx.strokeStyle = '#f0883e'; ctx.setLineDash([4,4]);
-      ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, H - pad); ctx.stroke();
-      ctx.setLineDash([]);
+
+  function draw() {{
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = '#21262d'; ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {{
+      const y = pad + (H - 2*pad) * (i/4);
+      ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke();
+    }}
+    const [t0, t1] = SCOPE.time_window_ms;
+    const spanT = Math.max(1e-6, t1 - t0);
+    (SCOPE.channels || []).filter(ch => ch.visible && ch.samples.length > 1).forEach(ch => {{
+      let lo = Infinity, hi = -Infinity;
+      ch.samples.forEach(s => {{ if (s.value < lo) lo = s.value; if (s.value > hi) hi = s.value; }});
+      const spanV = Math.max(1e-6, hi - lo);
+      ctx.strokeStyle = ch.color_hex || '#58a6ff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ch.samples.forEach((s, idx) => {{
+        const x = pad + ((s.t_ms - t0) / spanT) * (W - 2*pad);
+        const y = (H - pad) - ((s.value - lo) / spanV) * (H - 2*pad);
+        if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }});
+      ctx.stroke();
     }});
+    if (SCOPE.cursor) {{
+      const {{ t1_ms, t2_ms }} = SCOPE.cursor;
+      [ ['C1', t1_ms, '#f0883e'], ['C2', t2_ms, '#d2a8ff'] ].forEach(([tag, t, col]) => {{
+        const x = pad + ((t - t0) / spanT) * (W - 2*pad);
+        ctx.strokeStyle = col; ctx.setLineDash([4,4]);
+        ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, H - pad); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = col; ctx.font = '11px monospace'; ctx.fillText(`${{tag}}=${{t.toFixed(1)}}ms`, x + 4, pad + 12);
+      }});
+      const dt = Math.abs(t2_ms - t1_ms);
+      const hz = dt > 1e-6 ? `${{(1000/dt).toFixed(2)}} Hz` : '∞ Hz';
+      const deltas = (SCOPE.channels || []).filter(c => c.visible).map(ch => {{
+        const v1 = sampleAt(ch, t1_ms), v2 = sampleAt(ch, t2_ms);
+        return `Δ${{ch.id}}=${{(v2 - v1 >= 0 ? '+' : '') + (v2 - v1).toFixed(2)}}${{ch.unit}}`;
+      }}).join(' · ');
+      metaEl.textContent = `C1=${{t1_ms.toFixed(2)}}ms · C2=${{t2_ms.toFixed(2)}}ms · Δt=${{dt.toFixed(2)}}ms (${{hz}}) · ${{deltas}}`;
+    }}
+    if (hoverT !== null) {{
+      const x = pad + ((hoverT - t0) / spanT) * (W - 2*pad);
+      ctx.strokeStyle = '#8b949e'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, H - pad); ctx.stroke();
+    }}
   }}
+
+  function eventToTime(ev) {{
+    const rect = c.getBoundingClientRect();
+    const x = (ev.clientX - rect.left) * (W / rect.width);
+    const [t0, t1] = SCOPE.time_window_ms;
+    const frac = Math.max(0, Math.min(1, (x - pad) / (W - 2*pad)));
+    return t0 + frac * (t1 - t0);
+  }}
+
+  c.addEventListener('mousemove', ev => {{
+    hoverT = eventToTime(ev);
+    const vals = (SCOPE.channels || []).filter(ch => ch.visible).map(ch => `${{ch.id}}=${{sampleAt(ch, hoverT).toFixed(2)}}${{ch.unit}}`).join(' · ');
+    hoverEl.textContent = `Crosshair t=${{hoverT.toFixed(2)}}ms · ${{vals}} (click to place C${{nextCursor}})`;
+    draw();
+  }});
+  c.addEventListener('mouseleave', () => {{ hoverT = null; draw(); }});
+  c.addEventListener('click', ev => {{
+    const t = eventToTime(ev);
+    if (!SCOPE.cursor) SCOPE.cursor = {{ t1_ms: t, t2_ms: t }};
+    if (nextCursor === 1) {{ SCOPE.cursor.t1_ms = t; nextCursor = 2; }}
+    else {{ SCOPE.cursor.t2_ms = t; nextCursor = 1; }}
+    draw();
+  }});
+  draw();
 }}
 function filterRows() {{
   const q = document.getElementById('q').value.toLowerCase();

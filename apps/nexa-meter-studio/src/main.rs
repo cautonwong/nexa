@@ -69,6 +69,22 @@ fn main() -> anyhow::Result<()> {
                 headless = true;
                 i += 2;
             }
+            "--wasm-plugin" => {
+                let dir = PathBuf::from(args.get(i + 1).context("--wasm-plugin requires <plugin-dir> [arg0] [arg1]")?);
+                let a0: i32 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(0x68);
+                let a1: i32 = args.get(i + 3).and_then(|s| s.parse().ok()).unwrap_or(0x16);
+                let reg = nexa_sdk::plugin::WasmProtocolRegistry::new(nexa_sdk::plugin::WasmSandboxPolicy::default());
+                let desc = reg.load_from_dir(&dir)?;
+                let out = reg.invoke_i32(&desc.plugin_id, None, &[a0, a1])?;
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "plugin_id": desc.plugin_id,
+                    "wit_world": desc.wit_world,
+                    "size_bytes": desc.size_bytes,
+                    "args": [a0, a1],
+                    "result": out,
+                }))?);
+                return Ok(());
+            }
             "--mcp-stdio" => {
                 let allow_destructive = args.iter().any(|a| a == "--allow-destructive");
                 return run_meter_mcp_stdio(allow_destructive);
@@ -479,6 +495,21 @@ fn build_live_studio_session(
             LiveActionSpec {
                 id: "export-flight".into(),
                 label: "Export Diagnostics".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "scope-toggle-ia".into(),
+                label: "Toggle Ia Trace".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "scope-zoom".into(),
+                label: "Scope Zoom".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "scope-cursor".into(),
+                label: "Step Cursor C2".into(),
                 primary: false,
             },
             LiveActionSpec {
@@ -917,6 +948,34 @@ fn build_live_studio_session(
                         "Completed 24-register batch sweep ({} tabular rows)",
                         tabular.len()
                     ))
+                }
+                "scope-toggle-ia" => {
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        if let Some(ch) = scope.channels.iter_mut().find(|c| c.id == "Ia") {
+                            ch.visible = !ch.visible;
+                            let state_str = if ch.visible { "ON" } else { "OFF" };
+                            return Ok(format!("Oscilloscope channel Ia -> {state_str} ({})", scope.summary_line()));
+                        }
+                    }
+                    Err("oscilloscope Ia channel not initialized".into())
+                }
+                "scope-zoom" => {
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        let span = scope.time_window_ms.1 - scope.time_window_ms.0;
+                        let next_end = if span > 25.0 { 20.0 } else if span > 12.0 { 10.0 } else { 40.0 };
+                        scope.zoom_window(0.0, next_end);
+                        return Ok(format!("Oscilloscope zoom window -> 0.0–{next_end:.1}ms ({})", scope.summary_line()));
+                    }
+                    Err("oscilloscope not initialized".into())
+                }
+                "scope-cursor" => {
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        let cur = scope.cursor.unwrap_or(nexa_sdk::gpui_host::OscilloscopeCursor { t1_ms: 0.0, t2_ms: 20.0 });
+                        let next_t2 = if cur.t2_ms >= 35.0 { 5.0 } else { cur.t2_ms + 5.0 };
+                        scope.set_cursor(cur.t1_ms, next_t2);
+                        return Ok(format!("Cursor C2 -> {next_t2:.1}ms · {}", scope.summary_line()));
+                    }
+                    Err("oscilloscope not initialized".into())
                 }
                 "export-html" => {
                     let html = export_shareable_html_report(

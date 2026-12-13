@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 nexa-core.workspace = true
 nexa-gpui.workspace = true
+nexa-os.workspace = true
 nexa-plugin.workspace = true
 nexa-workspace.workspace = true
 serde.workspace = true

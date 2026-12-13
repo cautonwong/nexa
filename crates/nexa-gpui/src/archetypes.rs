@@ -1076,35 +1076,25 @@ fn render_live_data_view(
         }
 
         if let Some(ref scope) = data.oscilloscope {
-            center_col = center_col.child(
-                h_flex()
-                    .px_3()
-                    .py_1()
-                    .justify_between()
-                    .items_center()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(border_col)
-                    .bg(rgb(row_bg))
-                    .child(section_title(scope.title.clone(), muted))
-                    .child(badge(scope.summary_line(), 0x163a2a, 0x3fb950)),
-            );
+            center_col = center_col.child(render_oscilloscope_panel(
+                scope,
+                is_dark,
+                border_col,
+                row_bg,
+                muted,
+                fg,
+            ));
         }
 
         if let Some(ref link) = data.hex_disasm_link {
-            center_col = center_col.child(
-                h_flex()
-                    .px_3()
-                    .py_1()
-                    .justify_between()
-                    .items_center()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(border_col)
-                    .bg(rgb(row_bg))
-                    .child(section_title(format!("3-PANE LINK · {}", link.file_label), muted))
-                    .child(badge(link.summary_line(), 0x2b1f44, 0xd2a8ff)),
-            );
+            center_col = center_col.child(render_hex_disasm_link_panel(
+                link,
+                is_dark,
+                border_col,
+                row_bg,
+                muted,
+                fg,
+            ));
         }
 
         let owned_rows: Vec<(usize, crate::live_data::LiveDataRow)> = filtered
@@ -1286,4 +1276,309 @@ fn render_live_data_view(
             .child(main_pane)
             .into_any_element()
     }
+}
+
+fn render_oscilloscope_panel(
+    scope: &crate::domain_views::MultiChannelOscilloscope,
+    is_dark: bool,
+    border_col: Hsla,
+    row_bg: u32,
+    muted: Hsla,
+    fg: Hsla,
+) -> impl IntoElement {
+    let canvas_bg = if is_dark { 0x090d12 } else { 0xf1f5f9 };
+    let (t0, t1) = scope.time_window_ms;
+    let span_t = (t1 - t0).max(1e-6);
+
+    let mut legend = h_flex().gap_2().items_center();
+    for ch in &scope.channels {
+        let ch_col = crate::parse_hex_rgb(&ch.color_hex).unwrap_or(0x3b82f6);
+        let range_txt = ch
+            .min_max()
+            .map(|(lo, hi)| format!("{:.1}–{:.1}{}", lo, hi, ch.unit))
+            .unwrap_or_else(|| "empty".into());
+        let pill_bg = if ch.visible {
+            if is_dark { 0x162231 } else { 0xe2e8f0 }
+        } else if is_dark {
+            0x14181f
+        } else {
+            0xf8fafc
+        };
+        legend = legend.child(
+            h_flex()
+                .px_2()
+                .py(px(2.0))
+                .gap_1()
+                .items_center()
+                .rounded_sm()
+                .bg(rgb(pill_bg))
+                .child(div().w(px(7.0)).h(px(7.0)).rounded_sm().bg(rgb(ch_col)))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if ch.visible { fg } else { muted })
+                        .child(format!(
+                            "{} {}",
+                            ch.id,
+                            if ch.visible { range_txt } else { "OFF".into() }
+                        )),
+                ),
+        );
+    }
+
+    let mut traces = v_flex()
+        .gap_1()
+        .p_2()
+        .rounded_sm()
+        .bg(rgb(canvas_bg))
+        .border_1()
+        .border_color(border_col);
+
+    const BINS: usize = 40;
+    for ch in scope.channels.iter().filter(|c| c.visible && !c.samples.is_empty()) {
+        let ch_col = crate::parse_hex_rgb(&ch.color_hex).unwrap_or(0x3b82f6);
+        let (lo, hi) = ch.min_max().unwrap_or((0.0, 1.0));
+        let span_v = (hi - lo).max(1e-6);
+        let mut bar_row = h_flex().h(px(34.0)).w_full().items_end().gap(px(2.0));
+        for b in 0..BINS {
+            let t = t0 + (b as f64 / (BINS - 1) as f64) * span_t;
+            let val = ch.sample_at(t).unwrap_or(lo);
+            let norm = ((val - lo) / span_v).clamp(0.08, 1.0);
+            let is_cursor = scope.cursor.is_some_and(|c| {
+                let tol = span_t / (BINS as f64 * 1.4);
+                (t - c.t1_ms).abs() <= tol || (t - c.t2_ms).abs() <= tol
+            });
+            let bar_col = if is_cursor { 0xf0883e } else { ch_col };
+            bar_row = bar_row.child(
+                div()
+                    .flex_1()
+                    .h(px((norm * 32.0) as f32))
+                    .rounded_sm()
+                    .bg(rgb(bar_col)),
+            );
+        }
+        traces = traces.child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(46.0))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(ch_col))
+                        .child(format!("{} ({})", ch.id, ch.unit)),
+                )
+                .child(div().flex_1().child(bar_row)),
+        );
+    }
+
+    let mut cursor_strip = h_flex().gap_2().items_center().justify_between();
+    if let Some(m) = scope.measure_cursors() {
+        let freq_txt = m
+            .freq_hz
+            .map(|f| format!("{f:.2} Hz"))
+            .unwrap_or_else(|| "∞ Hz".into());
+        let mut left = h_flex()
+            .gap_2()
+            .items_center()
+            .child(badge(
+                format!("C1={:.1}ms · C2={:.1}ms", m.t1_ms, m.t2_ms),
+                0x3b2e13,
+                0xf0b429,
+            ))
+            .child(badge(
+                format!("Δt={:.2}ms · {freq_txt}", m.dt_ms),
+                0x163a2a,
+                0x3fb950,
+            ));
+        for d in &m.channels {
+            left = left.child(badge(
+                format!(
+                    "{}: {:.1}→{:.1}{} ({:+.2})",
+                    d.channel_id, d.v1, d.v2, d.unit, d.delta_v
+                ),
+                0x17253d,
+                0x79c0ff,
+            ));
+        }
+        cursor_strip = cursor_strip.child(left);
+    }
+
+    v_flex()
+        .p_2()
+        .gap_2()
+        .rounded_sm()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(row_bg))
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(section_title(
+                    format!("{} · {:.1}–{:.1}ms", scope.title, t0, t1),
+                    muted,
+                ))
+                .child(legend),
+        )
+        .child(traces)
+        .child(cursor_strip)
+}
+
+fn render_hex_disasm_link_panel(
+    link: &crate::domain_views::HexDisasmLinkView,
+    is_dark: bool,
+    border_col: Hsla,
+    row_bg: u32,
+    muted: Hsla,
+    fg: Hsla,
+) -> impl IntoElement {
+    let pane_bg = if is_dark { 0x0d1117 } else { 0xf8fafc };
+    let active_bg = if is_dark { 0x17253d } else { 0xdbeafe };
+    let active = link.active_entry();
+
+    let mut sec_col = v_flex()
+        .flex_1()
+        .p_2()
+        .gap_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(pane_bg))
+        .child(section_title(
+            format!("SECTIONS & SYMBOLS ({})", link.entries.len()),
+            muted,
+        ));
+    for entry in link.entries.iter().take(5) {
+        let is_active = active.is_some_and(|a| a.file_offset == entry.file_offset);
+        sec_col = sec_col.child(
+            h_flex()
+                .px_2()
+                .py(px(2.0))
+                .justify_between()
+                .rounded_sm()
+                .bg(rgb(if is_active { active_bg } else { pane_bg }))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(if is_active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(fg)
+                        .child(format!("{} · {}", entry.section_name, entry.symbol_name)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("0x{:06X}", entry.file_offset)),
+                ),
+        );
+    }
+
+    let (hex_vaddr, hex_bytes, disasm_txt, entropy_val) = match active {
+        Some(e) => (
+            format!("vaddr 0x{:08X} · off 0x{:08X}", e.vaddr, e.file_offset),
+            e.hex_preview.clone(),
+            e.disasm_preview.clone(),
+            e.entropy,
+        ),
+        None => (
+            "no active offset".into(),
+            "--".into(),
+            "(none)".into(),
+            0.0,
+        ),
+    };
+
+    let hex_col = v_flex()
+        .flex_1()
+        .p_2()
+        .gap_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(pane_bg))
+        .child(section_title("SYNCED HEX + VADDR", muted))
+        .child(div().text_xs().text_color(muted).child(hex_vaddr))
+        .child(
+            div()
+                .p_2()
+                .rounded_sm()
+                .bg(rgb(if is_dark { 0x161b22 } else { 0xe2e8f0 }))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child(hex_bytes),
+        );
+
+    let (ent_bg, ent_fg, ent_tag) = if entropy_val >= 7.2 {
+        (0x4c1d24, 0xf85149, "PACKED/ENC")
+    } else if entropy_val >= 5.5 {
+        (0x3b2e13, 0xe3b341, "CODE")
+    } else {
+        (0x163a2a, 0x3fb950, "DATA")
+    };
+    let bar_pct = ((entropy_val / 8.0).clamp(0.05, 1.0) * 100.0) as f32;
+
+    let disasm_col = v_flex()
+        .flex_1()
+        .p_2()
+        .gap_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(pane_bg))
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(section_title("DISASSEMBLY & ENTROPY", muted))
+                .child(badge(format!("H={entropy_val:.2} · {ent_tag}"), ent_bg, ent_fg)),
+        )
+        .child(
+            div()
+                .p_2()
+                .rounded_sm()
+                .bg(rgb(if is_dark { 0x161b22 } else { 0xe2e8f0 }))
+                .text_xs()
+                .text_color(fg)
+                .child(disasm_txt),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(5.0))
+                .rounded_sm()
+                .bg(rgb(if is_dark { 0x21262d } else { 0xcbd5e1 }))
+                .child(
+                    div()
+                        .w(px(bar_pct * 1.4))
+                        .h(px(5.0))
+                        .rounded_sm()
+                        .bg(rgb(ent_fg)),
+                ),
+        );
+
+    v_flex()
+        .p_2()
+        .gap_2()
+        .rounded_sm()
+        .border_1()
+        .border_color(border_col)
+        .bg(rgb(row_bg))
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(section_title(
+                    format!("3-PANE LINKED INSPECTOR · {}", link.file_label),
+                    muted,
+                ))
+                .child(badge(link.summary_line(), 0x2b1f44, 0xd2a8ff)),
+        )
+        .child(h_flex().gap_2().w_full().child(sec_col).child(hex_col).child(disasm_col))
 }

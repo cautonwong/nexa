@@ -655,33 +655,56 @@ impl BinaryWorkspaceState {
             },
         );
 
-        let disasm_preview = crate::symbols::disassemble_x86_64(raw, self.offset as u64, 1)
-            .into_iter()
-            .next()
-            .map(|ins| ins.mnemonic)
-            .unwrap_or_else(|| "(data)".into());
-        let hex_preview: String = raw
-            .iter()
-            .take(8)
-            .map(|b| format!("{b:02X}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let first_entropy = entropy_blocks
-            .first()
-            .map(|b| b.shannon_entropy)
-            .unwrap_or(0.0);
-        let hex_disasm_link = HexDisasmLinkView::new(
-            file_name.clone(),
-            vec![LinkedSectionEntry {
-                section_name: format!("{format_kind}"),
-                symbol_name: format!("offset_0x{:08X}", self.offset),
-                file_offset: self.offset as u64,
-                vaddr: self.offset as u64,
-                hex_preview,
-                disasm_preview,
-                entropy: first_entropy,
-            }],
-        );
+        let mut linked_entries: Vec<LinkedSectionEntry> = Vec::new();
+        if let Ok(syms) = crate::symbols::parse_elf64_symbols(self.mapped.as_slice()) {
+            for sym in syms.iter().filter(|s| !s.name.is_empty()).take(8) {
+                let off = (sym.address as usize).min(self.mapped.len().saturating_sub(16));
+                let slice = self.mapped.read_window(off, 16);
+                let hex_preview = slice.iter().take(8).map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+                let disasm_preview = crate::symbols::disassemble_x86_64(slice, sym.address, 1)
+                    .into_iter()
+                    .next()
+                    .map(|ins| ins.mnemonic)
+                    .unwrap_or_else(|| "(data)".into());
+                let ent = entropy_blocks
+                    .iter()
+                    .min_by_key(|b| b.offset.abs_diff(off))
+                    .map(|b| b.shannon_entropy)
+                    .unwrap_or(0.0);
+                linked_entries.push(LinkedSectionEntry {
+                    section_name: format!("{format_kind}"),
+                    symbol_name: sym.name.clone(),
+                    file_offset: off as u64,
+                    vaddr: sym.address,
+                    hex_preview,
+                    disasm_preview,
+                    entropy: ent,
+                });
+            }
+        }
+        if linked_entries.is_empty() {
+            let block_count = entropy_blocks.len().clamp(1, 6);
+            for b in entropy_blocks.iter().take(block_count) {
+                let slice = self.mapped.read_window(b.offset, 16);
+                let hex_preview = slice.iter().take(8).map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ");
+                let disasm_preview = crate::symbols::disassemble_x86_64(slice, b.offset as u64, 1)
+                    .into_iter()
+                    .next()
+                    .map(|ins| ins.mnemonic)
+                    .unwrap_or_else(|| "(data)".into());
+                linked_entries.push(LinkedSectionEntry {
+                    section_name: format!("{format_kind}"),
+                    symbol_name: format!("blk_0x{:06X}", b.offset),
+                    file_offset: b.offset as u64,
+                    vaddr: b.offset as u64,
+                    hex_preview,
+                    disasm_preview,
+                    entropy: b.shannon_entropy,
+                });
+            }
+        }
+        let mut hex_disasm_link = HexDisasmLinkView::new(file_name.clone(), linked_entries);
+        hex_disasm_link.select_offset(self.offset as u64);
 
         let live = LiveShellData {
             header_subtitle: format!("{file_name} · {format_kind} · {:?}", self.view_mode),

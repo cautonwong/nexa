@@ -4331,6 +4331,7 @@ dependencies = [
  "anyhow",
  "nexa-core",
  "nexa-gpui",
+ "nexa-os",
  "nexa-plugin",
  "nexa-theme",
  "nexa-workspace",

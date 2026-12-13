@@ -519,6 +519,52 @@ fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&build_mcp_2026_manifest())?);
             Ok(())
         }
+        "check-update" => {
+            let mut manifest_path: Option<String> = None;
+            let mut current_ver = "0.1.3".to_string();
+            let mut target_triple = if cfg!(target_os = "windows") {
+                "x86_64-pc-windows-msvc".to_string()
+            } else if cfg!(target_os = "macos") {
+                "aarch64-apple-darwin".to_string()
+            } else {
+                "x86_64-unknown-linux-gnu".to_string()
+            };
+            let mut app_slug = "NexaMeterStudio".to_string();
+            let mut k = 1usize;
+            while k < args.len() {
+                match args[k].as_str() {
+                    "--manifest" => {
+                        manifest_path = args.get(k + 1).cloned();
+                        k += 2;
+                    }
+                    "--current" => {
+                        if let Some(v) = args.get(k + 1) { current_ver = v.clone(); }
+                        k += 2;
+                    }
+                    "--target" => {
+                        if let Some(v) = args.get(k + 1) { target_triple = v.clone(); }
+                        k += 2;
+                    }
+                    "--app" => {
+                        if let Some(v) = args.get(k + 1) { app_slug = v.clone(); }
+                        k += 2;
+                    }
+                    _ => k += 1,
+                }
+            }
+            let path = manifest_path.ok_or_else(|| anyhow::anyhow!("check-update requires --manifest <release-manifest.json>"))?;
+            let raw = std::fs::read_to_string(&path)?;
+            let client = nexa_os::ReleaseManifestClient::from_json(&raw)?;
+            let plan = client.plan_upgrade(&current_ver, &target_triple, &app_slug);
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                "current_version": current_ver,
+                "target": target_triple,
+                "app": app_slug,
+                "update_available": plan.is_some(),
+                "plan": plan,
+            }))?);
+            Ok(())
+        }
         "ux-audit" => {
             let spec = if let Some(pos) = args.iter().position(|a| a == "--spec") {
                 let path = args.get(pos + 1).context("usage: nexa-cli ux-audit [--spec <spec.json>]")?;
