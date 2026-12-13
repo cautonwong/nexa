@@ -6,6 +6,8 @@
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
 pub mod a11y;
+pub mod waveform;
+pub use waveform::{EnvelopeBucket, SamplePoint, TriggerEdge, downsample_lttb, downsample_minmax_envelope, find_edge_trigger};
 pub mod inspector;
 pub mod notifications;
 pub use inspector::{ContextualInspectorModel, InspectorField, InspectorFieldKind, InspectorSection, SelectionTarget, build_contextual_inspector};
