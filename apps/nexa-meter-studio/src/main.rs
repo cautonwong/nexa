@@ -239,9 +239,26 @@ fn main() -> anyhow::Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "nexa-meter-studio — Native DL/T645-2007 & Modbus RTU Console\n\n\
+                    "nexa-meter-studio v0.3.0 — Native DL/T645-2007, DLMS/COSEM & Modbus Console\n\n\
                      USAGE:\n\
-                     \tnexa-meter-studio [--decode-hex <HEX>] [--db <path.db>] [--headless] [--json]"
+                     \tnexa-meter-studio [OPTIONS]\n\n\
+                     OPTIONS:\n\
+                     \t--decode-hex <HEX>                  Auto-detect & decode DL/T645-2007 or Modbus frame\n\
+                     \t--decode-di <DI_HEX> <DATA_HEX_LE>  Decode DL/T645-2007 Data Identifier register\n\
+                     \t--decode-obis <OBIS>                Lookup DLMS/COSEM OBIS code metadata\n\
+                     \t--encode-hdlc <d> <s> <c> <info>    Encode DLMS HDLC frame with FCS-16\n\
+                     \t--decode-hdlc <HDLC_HEX>            Decode & verify DLMS HDLC frame\n\
+                     \t--probe-tcp <host:port>             Live Modbus TCP FC03 register probe\n\
+                     \t--poll-template <tpl.json> <h:p>    Execute register poll template over TCP\n\
+                     \t--list-ports                        Enumerate OS serial ports\n\
+                     \t--record-mcap <out.mcap> [--hex H]  Record real decoded fieldbus frames to MCAP v0\n\
+                     \t--inspect-mcap <in.mcap>            Inspect MCAP v0 capture summary & CRC32\n\
+                     \t--wasm-plugin <dir> [--hex <HEX>]   Run sandboxed nexa:protocol@1.0 WASM plugin\n\
+                     \t--mcp-stdio [--allow-destructive]   Run MCP 2026-07-28 stdio server (+ MCP Apps ui://)\n\
+                     \t--replay <file.jsonl>               Replay recorded JSONL fieldbus session\n\
+                     \t--record <file.jsonl>               Record probed TX/RX frames to JSONL\n\
+                     \t--db <path.db>                      SQLite local-first store path\n\
+                     \t--headless | --json | --ndjson      Headless / structured output modes"
                 );
                 return Ok(());
             }
@@ -946,6 +963,7 @@ fn build_live_studio_session(
                     let (pts, wf_sum, badge) = synthesize_waveform(0.0, false);
                     data.chart_points = pts;
                     data.waveform_summary = Some(wf_sum);
+                    data.oscilloscope = Some(build_default_oscilloscope(0.0, false));
                     data.chart_badge = Some(badge);
                     data.status_badge = "WAL SYNCED · CRC OK".into();
                     data.rows
@@ -1035,6 +1053,18 @@ fn build_live_studio_session(
                         tabular.len()
                     ))
                 }
+                other if other.starts_with("scope-toggle:") => {
+                    let target_ch = other.trim_start_matches("scope-toggle:");
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        if let Some(ch) = scope.channels.iter_mut().find(|c| c.id == target_ch) {
+                            ch.visible = !ch.visible;
+                            let state_str = if ch.visible { "ON" } else { "OFF" };
+                            return Ok(format!("Oscilloscope channel {target_ch} -> {state_str} ({})", scope.summary_line()));
+                        }
+                        return Err(format!("oscilloscope channel `{target_ch}` not found"));
+                    }
+                    Err("oscilloscope not initialized".into())
+                }
                 "scope-toggle-ia" => {
                     if let Some(ref mut scope) = data.oscilloscope {
                         if let Some(ch) = scope.channels.iter_mut().find(|c| c.id == "Ia") {
@@ -1045,21 +1075,96 @@ fn build_live_studio_session(
                     }
                     Err("oscilloscope Ia channel not initialized".into())
                 }
-                "scope-zoom" => {
+                "scope-zoom" | "scope-zoom-in" => {
                     if let Some(ref mut scope) = data.oscilloscope {
-                        let span = scope.time_window_ms.1 - scope.time_window_ms.0;
-                        let next_end = if span > 25.0 { 20.0 } else if span > 12.0 { 10.0 } else { 40.0 };
-                        scope.zoom_window(0.0, next_end);
-                        return Ok(format!("Oscilloscope zoom window -> 0.0–{next_end:.1}ms ({})", scope.summary_line()));
+                        let (t0, t1) = scope.time_window_ms;
+                        let span = (t1 - t0).max(2.0);
+                        let new_span = (span * 0.5).max(2.0);
+                        let center = 0.5 * (t0 + t1);
+                        let next_t0 = (center - new_span * 0.5).max(0.0);
+                        let next_t1 = (next_t0 + new_span).min(40.0);
+                        scope.zoom_window(next_t0, next_t1);
+                        return Ok(format!("Oscilloscope zoom -> {next_t0:.1}–{next_t1:.1}ms ({})", scope.summary_line()));
                     }
                     Err("oscilloscope not initialized".into())
                 }
-                "scope-cursor" => {
+                "scope-zoom-out" => {
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        let (t0, t1) = scope.time_window_ms;
+                        let span = (t1 - t0).max(2.0);
+                        let new_span = (span * 2.0).min(40.0);
+                        let center = 0.5 * (t0 + t1);
+                        let mut next_t0 = (center - new_span * 0.5).max(0.0);
+                        let next_t1 = (next_t0 + new_span).min(40.0);
+                        if next_t1 - next_t0 < new_span {
+                            next_t0 = (next_t1 - new_span).max(0.0);
+                        }
+                        scope.zoom_window(next_t0, next_t1);
+                        return Ok(format!("Oscilloscope zoom -> {next_t0:.1}–{next_t1:.1}ms ({})", scope.summary_line()));
+                    }
+                    Err("oscilloscope not initialized".into())
+                }
+                "scope-pan-left" | "scope-pan-right" => {
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        let (t0, t1) = scope.time_window_ms;
+                        let span = (t1 - t0).max(2.0);
+                        let delta = (span * 0.25).max(1.0);
+                        let (next_t0, next_t1) = if action_id == "scope-pan-left" {
+                            let a = (t0 - delta).max(0.0);
+                            (a, (a + span).min(40.0))
+                        } else {
+                            let b = (t1 + delta).min(40.0);
+                            ((b - span).max(0.0), b)
+                        };
+                        scope.zoom_window(next_t0, next_t1);
+                        return Ok(format!("Oscilloscope pan -> {next_t0:.1}–{next_t1:.1}ms ({})", scope.summary_line()));
+                    }
+                    Err("oscilloscope not initialized".into())
+                }
+                "scope-reset" => {
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        scope.zoom_window(0.0, 40.0);
+                        scope.set_cursor(0.0, 20.0);
+                        for ch in &mut scope.channels {
+                            ch.visible = true;
+                        }
+                        return Ok(format!("Oscilloscope reset -> 0.0–40.0ms ({})", scope.summary_line()));
+                    }
+                    Err("oscilloscope not initialized".into())
+                }
+                "scope-cursor" | "scope-c2-next" => {
                     if let Some(ref mut scope) = data.oscilloscope {
                         let cur = scope.cursor.unwrap_or(nexa_sdk::gpui_host::OscilloscopeCursor { t1_ms: 0.0, t2_ms: 20.0 });
-                        let next_t2 = if cur.t2_ms >= 35.0 { 5.0 } else { cur.t2_ms + 5.0 };
+                        let next_t2 = if cur.t2_ms + 2.5 > 40.0 { (cur.t1_ms + 2.5).min(40.0) } else { cur.t2_ms + 2.5 };
                         scope.set_cursor(cur.t1_ms, next_t2);
                         return Ok(format!("Cursor C2 -> {next_t2:.1}ms · {}", scope.summary_line()));
+                    }
+                    Err("oscilloscope not initialized".into())
+                }
+                "scope-c2-prev" => {
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        let cur = scope.cursor.unwrap_or(nexa_sdk::gpui_host::OscilloscopeCursor { t1_ms: 0.0, t2_ms: 20.0 });
+                        let next_t2 = (cur.t2_ms - 2.5).max(cur.t1_ms + 0.5);
+                        scope.set_cursor(cur.t1_ms, next_t2);
+                        return Ok(format!("Cursor C2 -> {next_t2:.1}ms · {}", scope.summary_line()));
+                    }
+                    Err("oscilloscope not initialized".into())
+                }
+                "scope-c1-next" => {
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        let cur = scope.cursor.unwrap_or(nexa_sdk::gpui_host::OscilloscopeCursor { t1_ms: 0.0, t2_ms: 20.0 });
+                        let next_t1 = if cur.t1_ms + 2.5 >= cur.t2_ms { 0.0 } else { cur.t1_ms + 2.5 };
+                        scope.set_cursor(next_t1, cur.t2_ms);
+                        return Ok(format!("Cursor C1 -> {next_t1:.1}ms · {}", scope.summary_line()));
+                    }
+                    Err("oscilloscope not initialized".into())
+                }
+                "scope-c1-prev" => {
+                    if let Some(ref mut scope) = data.oscilloscope {
+                        let cur = scope.cursor.unwrap_or(nexa_sdk::gpui_host::OscilloscopeCursor { t1_ms: 0.0, t2_ms: 20.0 });
+                        let next_t1 = (cur.t1_ms - 2.5).max(0.0);
+                        scope.set_cursor(next_t1, cur.t2_ms);
+                        return Ok(format!("Cursor C1 -> {next_t1:.1}ms · {}", scope.summary_line()));
                     }
                     Err("oscilloscope not initialized".into())
                 }
@@ -1187,7 +1292,7 @@ fn run_meter_mcp_stdio(allow_destructive: bool) -> anyhow::Result<()> {
     protocols.register(Arc::new(ModbusRtuCodec))?;
     protocols.register(Arc::new(ModbusTcpCodec))?;
 
-    let mut srv = StdioMcpServer::new("nexa-meter-studio", "0.2.0")
+    let mut srv = StdioMcpServer::new("nexa-meter-studio", "0.3.0")
         .with_allow_destructive(allow_destructive);
 
     let mcp_app = nexa_sdk::gpui_host::build_oscilloscope_mcp_app(
@@ -1439,5 +1544,60 @@ mod tests {
         // 9. Export PII-scrubbed FlightRecorder
         let exp_msg = handler("export-flight", &mut live).unwrap();
         assert!(exp_msg.contains("PII-scrubbed FlightRecorder"));
+    }
+}
+
+#[cfg(test)]
+mod interactive_action_tests {
+    use super::*;
+
+    #[test]
+    fn oscilloscope_click_actions_toggle_zoom_pan_cursors_and_reset() {
+        let protos = ProtocolRegistry::new();
+        protos.register(Arc::new(Dlt645Codec)).unwrap();
+        protos.register(Arc::new(ModbusRtuCodec)).unwrap();
+        protos.register(Arc::new(ModbusTcpCodec)).unwrap();
+        let dlt_raw = protos
+            .get("dlt645-2007")
+            .unwrap()
+            .encode("read_reply", &[0x00, 0x01, 0x01, 0x02, 0x04, 0x22])
+            .unwrap();
+        let decoded = vec![protos.decode_auto(&dlt_raw).unwrap()];
+        let db = env::temp_dir().join("nexa-meter-scope-action-test.db");
+        let (mut live, handler) = build_live_studio_session(Arc::new(protos), &decoded, &db).unwrap();
+
+        // Toggle Ua OFF then back ON via dynamic channel pill action
+        let msg = handler("scope-toggle:Ua", &mut live).unwrap();
+        assert!(msg.contains("Ua -> OFF"));
+        assert!(!live.oscilloscope.as_ref().unwrap().channels.iter().find(|c| c.id == "Ua").unwrap().visible);
+        handler("scope-toggle:Ua", &mut live).unwrap();
+        assert!(live.oscilloscope.as_ref().unwrap().channels.iter().find(|c| c.id == "Ua").unwrap().visible);
+
+        // Zoom in -> pan right -> zoom out -> cursor move -> reset
+        handler("scope-zoom-in", &mut live).unwrap();
+        let (t0, t1) = live.oscilloscope.as_ref().unwrap().time_window_ms;
+        assert!((t1 - t0 - 20.0).abs() < 1e-6);
+
+        handler("scope-pan-right", &mut live).unwrap();
+        let (p0, p1) = live.oscilloscope.as_ref().unwrap().time_window_ms;
+        assert!(p0 > t0 && p1 > t1);
+
+        handler("scope-c1-next", &mut live).unwrap();
+        handler("scope-c2-prev", &mut live).unwrap();
+        let cur = live.oscilloscope.as_ref().unwrap().cursor.unwrap();
+        assert!(cur.t1_ms > 0.0 && cur.t2_ms < 20.0);
+
+        handler("scope-reset", &mut live).unwrap();
+        assert_eq!(live.oscilloscope.as_ref().unwrap().time_window_ms, (0.0, 40.0));
+        assert_eq!(live.oscilloscope.as_ref().unwrap().cursor.unwrap().t1_ms, 0.0);
+        assert_eq!(live.oscilloscope.as_ref().unwrap().cursor.unwrap().t2_ms, 20.0);
+
+        // Inject spike and reset-waveform must also clear oscilloscope spike
+        handler("inject-spike", &mut live).unwrap();
+        let peak_spike = live.oscilloscope.as_ref().unwrap().channels[0].min_max().unwrap().1;
+        assert!(peak_spike > 350.0);
+        handler("reset-waveform", &mut live).unwrap();
+        let peak_clean = live.oscilloscope.as_ref().unwrap().channels[0].min_max().unwrap().1;
+        assert!(peak_clean < 350.0);
     }
 }

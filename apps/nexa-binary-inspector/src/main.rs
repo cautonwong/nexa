@@ -323,7 +323,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run_binary_mcp_stdio() -> anyhow::Result<()> {
-    let mut srv = StdioMcpServer::new("nexa-binary-inspector", "0.2.0");
+    let mut srv = StdioMcpServer::new("nexa-binary-inspector", "0.3.0");
     srv.register_resource(McpServerResource {
         uri: "nexa://binary-inspector/capabilities".into(),
         name: "Zero-Copy Binary Analysis Engine".into(),

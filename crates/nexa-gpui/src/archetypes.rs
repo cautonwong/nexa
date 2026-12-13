@@ -228,7 +228,7 @@ fn render_workbench(
             div()
                 .text_xs()
                 .text_color(rgb(0x79c0ff))
-                .child("[demo.inspect_workspace] status=healthy panels=3 plugins=1"),
+                .child("[nexa.inspect_workspace] status=healthy panels=3 plugins=1"),
         );
 
     let mut top_row = h_flex().flex_1().min_w_0().items_stretch().gap_3().child(editor);
@@ -1420,6 +1420,40 @@ fn render_oscilloscope_panel(
         }
         cursor_strip = cursor_strip.child(left);
     }
+
+    let ctrl_bg = if is_dark { 0x162231 } else { 0xe2e8f0 };
+    let mut scope_ctrls = h_flex().gap_1().items_center();
+    let ctrl_specs: &[(&str, &str, &str)] = &[
+        ("scope-ctrl-zin", "Zoom +", "scope-zoom-in"),
+        ("scope-ctrl-zout", "Zoom −", "scope-zoom-out"),
+        ("scope-ctrl-panl", "◀", "scope-pan-left"),
+        ("scope-ctrl-panr", "▶", "scope-pan-right"),
+        ("scope-ctrl-c1n", "C1▶", "scope-c1-next"),
+        ("scope-ctrl-c2p", "C2◀", "scope-c2-prev"),
+        ("scope-ctrl-c2n", "C2▶", "scope-c2-next"),
+        ("scope-ctrl-rst", "Reset", "scope-reset"),
+    ];
+    for (el_id, label, act_id) in ctrl_specs {
+        let act_owned = (*act_id).to_string();
+        let on_act_btn = on_trigger_action.clone();
+        let mut btn = h_flex()
+            .id(SharedString::from(*el_id))
+            .px_2()
+            .py(px(2.0))
+            .rounded_sm()
+            .cursor_pointer()
+            .bg(rgb(ctrl_bg))
+            .text_xs()
+            .text_color(fg)
+            .child(*label);
+        if let Some(cb) = on_act_btn {
+            btn = btn.on_click(move |_, window, cx| {
+                cb(act_owned.clone(), window, cx);
+            });
+        }
+        scope_ctrls = scope_ctrls.child(btn);
+    }
+    cursor_strip = cursor_strip.child(scope_ctrls);
 
     v_flex()
         .p_2()

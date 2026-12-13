@@ -304,7 +304,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run_data_mcp_stdio(allow_destructive: bool) -> anyhow::Result<()> {
-    let mut srv = StdioMcpServer::new("nexa-data-studio", "0.2.0")
+    let mut srv = StdioMcpServer::new("nexa-data-studio", "0.3.0")
         .with_allow_destructive(allow_destructive);
 
     srv.register_resource(McpServerResource {

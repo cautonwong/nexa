@@ -373,7 +373,7 @@ fn handle_streamable_mcp_rpc(
                     "protocolVersion": "2026-07-28",
                     "serverInfo": {
                         "name": "nexa-agent-mission-control",
-                        "version": "0.2.0"
+                        "version": "0.3.0"
                     },
                     "capabilities": {
                         "tools": { "listChanged": false },
