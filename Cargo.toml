@@ -26,23 +26,23 @@ members = [
 ]
 
 [workspace.package]
-version = "11.0.0"
+version = "12.0.0"
 edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-nexa-core = { path = "crates/nexa-core", version = "11.0.0" }
-nexa-command = { path = "crates/nexa-command", version = "11.0.0" }
-nexa-settings = { path = "crates/nexa-settings", version = "11.0.0" }
-nexa-workspace = { path = "crates/nexa-workspace", version = "11.0.0" }
-nexa-theme = { path = "crates/nexa-theme", version = "11.0.0" }
-nexa-plugin = { path = "crates/nexa-plugin", version = "11.0.0" }
-nexa-os = { path = "crates/nexa-os", version = "11.0.0" }
-nexa-runtime = { path = "crates/nexa-runtime", version = "11.0.0" }
-nexa-storage = { path = "crates/nexa-storage", version = "11.0.0" }
-nexa-mcp = { path = "crates/nexa-mcp", version = "11.0.0" }
-nexa-gpui = { path = "crates/nexa-gpui", version = "11.0.0" }
-nexa-sdk = { path = "crates/nexa-sdk", version = "11.0.0" }
+nexa-core = { path = "crates/nexa-core", version = "12.0.0" }
+nexa-command = { path = "crates/nexa-command", version = "12.0.0" }
+nexa-settings = { path = "crates/nexa-settings", version = "12.0.0" }
+nexa-workspace = { path = "crates/nexa-workspace", version = "12.0.0" }
+nexa-theme = { path = "crates/nexa-theme", version = "12.0.0" }
+nexa-plugin = { path = "crates/nexa-plugin", version = "12.0.0" }
+nexa-os = { path = "crates/nexa-os", version = "12.0.0" }
+nexa-runtime = { path = "crates/nexa-runtime", version = "12.0.0" }
+nexa-storage = { path = "crates/nexa-storage", version = "12.0.0" }
+nexa-mcp = { path = "crates/nexa-mcp", version = "12.0.0" }
+nexa-gpui = { path = "crates/nexa-gpui", version = "12.0.0" }
+nexa-sdk = { path = "crates/nexa-sdk", version = "12.0.0" }
 
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
