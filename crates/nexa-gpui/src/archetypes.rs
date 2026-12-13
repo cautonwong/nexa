@@ -5,6 +5,7 @@
 extern crate gpui_kit as gpui;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::chart::LineChart;
 use gpui_kit::component::label::Label;
@@ -912,7 +913,17 @@ fn render_contextual_inspector_card(
                 .border_1()
                 .border_color(border_col)
                 .bg(rgb(code_bg))
-                .child(section_title("CLI EQUIVALENT (UI ON TOP, CLI UNDERNEATH)", muted))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(section_title("CLI EQUIVALENT (UI ON TOP, CLI UNDERNEATH)", muted))
+                        .child(
+                            Clipboard::new("copy-cli-equivalent")
+                                .value(model.cli_equivalent.clone())
+                                .label("Copy CLI"),
+                        ),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -1064,78 +1075,99 @@ fn render_live_data_view(
             );
         }
 
-        center_col = center_col.children(filtered.into_iter().take(14).enumerate().map(
-            |(display_pos, (idx, row))| {
-                let is_selected = data.selected_row == Some(idx);
-                let bg = if is_selected {
-                    if is_dark { 0x17253d } else { 0xdbeafe }
-                } else if row.highlight {
-                    if is_dark { 0x2b2111 } else { 0xfff8c5 }
-                } else if display_pos % 2 == 1 {
-                    row_bg_alt
-                } else {
-                    row_bg
-                };
-                let accent = if is_selected {
-                    0x3b82f6
-                } else if row.highlight {
-                    0xd29922
-                } else {
-                    bg
-                };
-                let cb = on_select_row.clone();
-                let mut row_el = h_flex()
-                    .id(SharedString::from(format!("live-row-{idx}")))
-                    .cursor_pointer()
-                    .px_3()
-                    .py(px(6.0))
-                    .justify_between()
-                    .items_center()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(if is_selected {
-                        rgb(0x3b82f6).into()
-                    } else {
-                        border_col
-                    })
-                    .bg(rgb(bg))
-                    .child(
-                        h_flex()
-                            .gap_3()
+        let owned_rows: Vec<(usize, crate::live_data::LiveDataRow)> = filtered
+            .into_iter()
+            .map(|(i, r)| (i, r.clone()))
+            .collect();
+        let row_count = owned_rows.len();
+        let selected_row = data.selected_row;
+        let on_sel = on_select_row.clone();
+
+        let vlist = uniform_list(
+            "live-rows-vlist",
+            row_count,
+            move |range, _window, _cx| {
+                range
+                    .map(|display_pos| {
+                        let (idx, ref row) = owned_rows[display_pos];
+                        let is_selected = selected_row == Some(idx);
+                        let bg = if is_selected {
+                            if is_dark { 0x17253d } else { 0xdbeafe }
+                        } else if row.highlight {
+                            if is_dark { 0x2b2111 } else { 0xfff8c5 }
+                        } else if display_pos % 2 == 1 {
+                            row_bg_alt
+                        } else {
+                            row_bg
+                        };
+                        let accent = if is_selected {
+                            0x3b82f6
+                        } else if row.highlight {
+                            0xd29922
+                        } else {
+                            bg
+                        };
+                        let cb = on_sel.clone();
+                        let mut row_el = h_flex()
+                            .id(SharedString::from(format!("live-row-{idx}")))
+                            .cursor_pointer()
+                            .w_full()
+                            .mb(px(4.0))
+                            .px_3()
+                            .py(px(6.0))
+                            .justify_between()
                             .items_center()
-                            .child(div().w(px(3.0)).h(px(16.0)).rounded_xs().bg(rgb(accent)))
-                            .child(div().text_sm().text_color(rgb(0x58a6ff)).child(row.key.clone()))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if is_selected {
+                                rgb(0x3b82f6).into()
+                            } else {
+                                border_col
+                            })
+                            .bg(rgb(bg))
                             .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(row.label.clone()),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().text_sm().child(row.value.clone()))
-                            .when_some(row.tag.clone(), |this, t| {
-                                let tag_bg = if t.contains("ALARM") || t.contains("SPIKE") {
-                                    0x991b1b
-                                } else if row.highlight {
-                                    0x9e6a03
-                                } else {
-                                    0x21262d
-                                };
-                                this.child(badge(t, tag_bg, 0xffffff))
-                            }),
-                    );
-                if let Some(cb) = cb {
-                    row_el = row_el.on_click(move |_ev, window, cx| {
-                        cb(idx, window, cx);
-                    });
-                }
-                row_el
+                                h_flex()
+                                    .gap_3()
+                                    .items_center()
+                                    .child(div().w(px(3.0)).h(px(16.0)).rounded_xs().bg(rgb(accent)))
+                                    .child(div().text_sm().text_color(rgb(0x58a6ff)).child(row.key.clone()))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(row.label.clone()),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().text_sm().child(row.value.clone()))
+                                    .when_some(row.tag.clone(), |this, t| {
+                                        let tag_bg = if t.contains("ALARM") || t.contains("SPIKE") {
+                                            0x991b1b
+                                        } else if row.highlight {
+                                            0x9e6a03
+                                        } else {
+                                            0x21262d
+                                        };
+                                        this.child(badge(t, tag_bg, 0xffffff))
+                                    }),
+                            );
+                        if let Some(cb) = cb {
+                            row_el = row_el.on_click(move |_ev, window, cx| {
+                                cb(idx, window, cx);
+                            });
+                        }
+                        row_el
+                    })
+                    .collect()
             },
-        ));
+        )
+        .flex_1()
+        .size_full();
+
+        center_col = center_col.child(div().flex_1().min_h(px(160.0)).flex().flex_col().child(vlist));
     }
 
     let main_pane: AnyElement = if show_bottom && !data.bottom_log_lines.is_empty() {

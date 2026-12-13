@@ -1,22 +1,26 @@
 mod advisor;
 mod engine;
+mod workspace;
 
 use std::env;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use engine::{DataStudioEngine, classify_sql, export_csv_rfc4180, export_ndjson};
-use nexa_sdk::core::{AppArchetype, InspectorCardData};
-use nexa_sdk::gpui_host::{LiveActionSpec, LiveDataRow, LiveShellData};
-use std::sync::{Arc, Mutex};
+use nexa_sdk::core::AppArchetype;
+use nexa_sdk::gpui_host::LiveShellData;
 use nexa_sdk::NexaAppBuilder;
+use workspace::{SqlExecutionOutcome, SqlWorkspaceState};
 
 fn print_usage() {
     println!(
         "nexa-data-studio — Native SQLite & RFC-4180 CSV Explorer with AI SQL Safety Gate\n\n\
          USAGE:\n\
          \tnexa-data-studio <file.db|file.csv> [--query \"SELECT ...\"] [--headless] [--json]\n\
+         \tnexa-data-studio --advise <file.db> <sql>\n\
+         \tnexa-data-studio --schema-diff <before.db> <after.db>\n\
          \tnexa-data-studio --help"
     );
 }
@@ -136,7 +140,11 @@ fn main() -> anyhow::Result<()> {
                 "telemetry_samples",
                 "meter_id,voltage_v,current_a,status\nM-001,220.4,1.520,SYNCED\nM-002,220.6,1.495,SYNCED\nM-003,219.9,1.610,CALIB_PENDING\n",
             )?;
-            (eng, "In-Memory SQLite (pass <file.db|file.csv> to open real data)".into())
+            eng.import_csv(
+                "calibration_audit",
+                "meter_id,gain_a,phase_deg,operator\nM-001,1.0002,0.04,lab-bench\nM-002,0.9998,-0.02,lab-bench\n",
+            )?;
+            (eng, "In-Memory SQLite (Open File... for .db/.csv)".into())
         }
     };
 
@@ -156,7 +164,7 @@ fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&nexa_sdk::storage::vacuum_sqlite_compact(src)?)?);
         return Ok(());
     }
-        if let Some(ref dest) = backup_dest {
+    if let Some(ref dest) = backup_dest {
         let src = source_path.as_ref().context("--backup requires a SQLite .db source path")?;
         let manifest = nexa_sdk::storage::backup_sqlite_snapshot(src, dest)?;
         println!("{}", serde_json::to_string_pretty(&manifest)?);
@@ -170,136 +178,118 @@ fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&engine.query_table_stats()?)?);
         return Ok(());
     }
-        let schema = engine.introspect_schema()?;
-    let active_sql = match query {
-        Some(q) => q,
-        None => schema
-            .first()
-            .map(|t| format!("SELECT * FROM \"{}\" LIMIT 20", t.name))
-            .unwrap_or_else(|| "SELECT sqlite_version() AS version".into()),
-    };
 
-    let risk = classify_sql(&active_sql);
-    let page = engine.query_read_only(&active_sql)?;
+    let ws = SqlWorkspaceState::new(engine, source_label.clone(), source_path.clone(), query)?;
+    let _plan = ws.engine.explain_query_plan(&ws.active_sql).unwrap_or_default();
+    let _csv_preview = export_csv_rfc4180(&ws.last_page);
+    let _first_page = ws.schema.first().and_then(|t| ws.engine.query_table_page(&t.name, 10, 0).ok());
+
     if out_ndjson {
-        println!("{}", export_ndjson(&page));
+        println!("{}", export_ndjson(&ws.last_page));
         return Ok(());
     }
-    let _plan = engine.explain_query_plan(&active_sql).unwrap_or_default();
-    let _csv_preview = export_csv_rfc4180(&page);
-    let _first_page = schema.first().and_then(|t| engine.query_table_page(&t.name, 10, 0).ok());
 
     if headless {
+        let risk = classify_sql(&ws.active_sql);
         if json_out {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
-                    "source": source_label,
-                    "sql": active_sql,
+                    "source": ws.source_label,
+                    "sql": ws.active_sql,
                     "risk_class": risk,
-                    "schema": schema,
-                    "columns": page.columns,
-                    "rows": page.rows,
+                    "schema": ws.schema,
+                    "columns": ws.last_page.columns,
+                    "rows": ws.last_page.rows,
+                    "advice": ws.last_advice,
                 }))?
             );
         } else {
-            println!("=== {source_label} ===");
-            println!("SQL: {active_sql}");
-            println!("{}", page.columns.join(" | "));
-            for r in &page.rows {
+            println!("=== {} ===", ws.source_label);
+            println!("SQL: {}", ws.active_sql);
+            println!("{}", ws.last_page.columns.join(" | "));
+            for r in &ws.last_page.rows {
                 println!("{}", r.join(" | "));
             }
         }
         return Ok(());
     }
 
-    let live_rows: Vec<LiveDataRow> = page
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(idx, r)| LiveDataRow {
-            key: format!("#{:03}", idx + 1),
-            label: r.first().cloned().unwrap_or_default(),
-            value: r.iter().skip(1).cloned().collect::<Vec<_>>().join(" · "),
-            tag: Some(format!("{} cols", r.len())),
-            highlight: idx == 0,
-        })
-        .collect();
+    let live = ws.build_live_shell_data();
+    let ws_arc = Arc::new(Mutex::new(ws));
 
-    let inspector_cards: Vec<InspectorCardData> = schema
-        .iter()
-        .map(|t| InspectorCardData {
-            id: format!("tbl-{}", t.name),
-            title: format!("TABLE: {}", t.name),
-            badge: format!("{} ROWS", t.row_count),
-            priority: 100,
-            rows: vec![
-                ("Columns".into(), t.columns.join(", ")),
-                ("SQL Gate".into(), format!("{risk:?}")),
-            ],
-        })
-        .collect();
-
-    let live = LiveShellData {
-        header_subtitle: format!("{source_label} · {} table(s)", schema.len()),
-        status_badge: "AI SQL READ-ONLY GATE".into(),
-        actions: vec![
-            LiveActionSpec { id: "refresh-query".into(), label: "Re-Run SQL".into(), primary: true },
-            LiveActionSpec { id: "test-drop-gate".into(), label: "Test DROP Gate".into(), primary: false },
-        ],
-        filter_query: String::new(),
-        selected_row: Some(0),
-        tab_titles: vec![
-            schema
-                .first()
-                .map(|t| format!("Table: {}", t.name))
-                .unwrap_or_else(|| "SQL Query".into()),
-            "Schema Introspector".into(),
-        ],
-        chart_title: None,
-        chart_badge: None,
-        chart_points: vec![],
-        rows: live_rows,
-        inspector_cards,
-        bottom_log_lines: vec![
-            format!("[data-studio] executed safe query: {active_sql}"),
-            format!("[data-studio] returned {} rows", page.rows.len()),
-        ],
-        ..Default::default()
-    };
-
-    let eng_arc = Arc::new(Mutex::new(engine));
-    let sql_for_handler = active_sql.clone();
     let handler = Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
-        let eng = eng_arc.lock().map_err(|_| "db lock poisoned".to_string())?;
-        match action_id {
-            "refresh-query" => {
-                let page = eng.query_read_only(&sql_for_handler).map_err(|e| e.to_string())?;
-                data.rows = page
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, r)| LiveDataRow {
-                        key: format!("#{:03}", idx + 1),
-                        label: r.first().cloned().unwrap_or_default(),
-                        value: r.iter().skip(1).cloned().collect::<Vec<_>>().join(" · "),
-                        tag: Some(format!("{} cols", r.len())),
-                        highlight: idx == 0,
-                    })
-                    .collect();
-                Ok(format!("Re-executed SQL: {} rows returned", data.rows.len()))
+        let mut ws = ws_arc.lock().map_err(|_| "workspace lock poisoned".to_string())?;
+        let mut trigger_approval: Option<(String, String, String, u64)> = None;
+
+        let msg = if let Some(path_str) = action_id.strip_prefix("open-file:") {
+            ws.open_path(PathBuf::from(path_str.trim()).as_path())
+                .map_err(|e| e.to_string())?
+        } else {
+            match action_id {
+                "run-sql" => {
+                    let sql = if data.connection_target.trim().is_empty() {
+                        ws.active_sql.clone()
+                    } else {
+                        data.connection_target.trim().to_string()
+                    };
+                    match ws.execute_sql(&sql).map_err(|e| {
+                        let refreshed = ws.build_live_shell_data();
+                        *data = refreshed;
+                        e.to_string()
+                    })? {
+                        SqlExecutionOutcome::Executed {
+                            row_count,
+                            elapsed_ms,
+                            advice_summary,
+                        } => format!("{row_count} rows in {elapsed_ms:.2} ms · {advice_summary}"),
+                        SqlExecutionOutcome::NeedsMcpConsent { sql: gated_sql } => {
+                            trigger_approval = Some((
+                                "data-studio-mcp".into(),
+                                "sqlite/execute_mutating".into(),
+                                format!("Approve mutating SQL? `{gated_sql}`"),
+                                30_000,
+                            ));
+                            "Mutating SQL gated — awaiting MCP 2026-07-28 approval".into()
+                        }
+                    }
+                }
+                "next-table" => ws.cycle_next_table().map_err(|e| e.to_string())?,
+                "prev-history" => {
+                    let sql = ws.recall_previous_query().map_err(|e| e.to_string())?;
+                    format!("Recalled SQL: {sql}")
+                }
+                "export-csv" => {
+                    let path = ws.export_active_csv_file().map_err(|e| e.to_string())?;
+                    format!("Exported RFC-4180 CSV to {}", path.display())
+                }
+                "test-drop-gate" => {
+                    let sql = "DROP TABLE telemetry_samples";
+                    let _ = ws.execute_sql(sql);
+                    trigger_approval = Some((
+                        "data-studio-mcp".into(),
+                        "sqlite/drop_table".into(),
+                        format!("Destructive DDL detected: `{sql}`"),
+                        30_000,
+                    ));
+                    "DROP TABLE gated by MCP 2026-07-28 Approval Modal".into()
+                }
+                "mcp-approved" => ws.approve_pending_mutating().map_err(|e| e.to_string())?,
+                "mcp-denied" => ws.deny_pending_mutating(),
+                other => return Err(format!("unknown action `{other}`")),
             }
-            "test-drop-gate" => {
-                eng.query_read_only("DROP TABLE telemetry_samples").map_err(|e| e.to_string())?;
-                Ok("executed".into())
-            }
-            other => Err(format!("unknown action `{other}`")),
-        }
+        };
+
+        let mut refreshed = ws.build_live_shell_data();
+        refreshed.filter_query = data.filter_query.clone();
+        refreshed.pending_approval_prompt = trigger_approval;
+        *data = refreshed;
+        Ok(msg)
     });
 
     let app = NexaAppBuilder::new(
         "com.nexa.data-studio",
-        "Nexa Data & SQLite Studio v3.2",
+        "Nexa Data & SQLite Studio v1.0 GA",
         AppArchetype::EnterpriseApp,
     )
     .with_live_data(live)

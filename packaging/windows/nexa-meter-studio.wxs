@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Nexa Meter Studio"
+           Manufacturer="Nexa Engineering"
+           Version="$(var.AppVersion)"
+           UpgradeCode="E4D8B921-4B8F-49F4-8F21-69A87D0E4A01"
+           Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Nexa Meter Studio is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Nexa Meter Studio">
+        <Component Id="MainExecutable" Guid="B7C2D115-9A3C-4418-B9E1-7C3F6D221001">
+          <File Id="NexaMeterStudioExe" Source="$(var.BinPath)" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Nexa Meter Studio">
+        <Component Id="StartMenuShortcut" Guid="A9F1C204-5D1B-42F9-9C72-3A8E11B04002">
+          <Shortcut Id="ApplicationStartMenuShortcut"
+                    Name="Nexa Meter Studio"
+                    Description="Native GPUI Smart Meter &amp; Industrial Fieldbus Workbench"
+                    Target="[INSTALLFOLDER]nexa-meter-studio.exe"
+                    WorkingDirectory="INSTALLFOLDER" />
+          <RemoveFolder Id="CleanUpShortCut" On="uninstall" />
+          <RegistryValue Root="HKCU" Key="Software\Nexa\MeterStudio" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Nexa Meter Studio" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>
