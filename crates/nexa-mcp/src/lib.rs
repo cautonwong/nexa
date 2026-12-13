@@ -5,6 +5,8 @@ pub mod host;
 pub mod http;
 pub mod protocol;
 pub mod resilience;
+pub mod router;
+pub use router::{DataClassification, HybridModelRouter, ModelEndpoint, RoutingDecision, redact_cloud_secrets};
 pub use enterprise::{
     AccessGroup, CostCatalog, CrossServerToolset, EnterpriseDecision, EnterpriseMcpGovernor,
     RiskTier, TeamPolicy, TeamSpendSnapshot,

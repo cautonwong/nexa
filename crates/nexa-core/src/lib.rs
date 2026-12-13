@@ -1,3 +1,5 @@
+pub mod flight_recorder;
+pub use flight_recorder::{Breadcrumb, BreadcrumbLevel, CrashReportBundle, FlightRecorder, ReleaseChannel, compute_crash_fingerprint, scrub_pii};
 pub mod audit;
 pub use audit::{AuditEntry, AuditError, AuditLog, AuditOutcome, AuditQuery, GENESIS_HASH, authorize_and_audit};
 pub mod rbac;
