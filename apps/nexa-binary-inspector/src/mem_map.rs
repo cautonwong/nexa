@@ -180,6 +180,9 @@ mod tests {
     fn analyzes_real_current_elf64_binary_flash_sram_budget_and_overflow() {
         let exe_path = std::env::current_exe().unwrap();
         let bytes = std::fs::read(&exe_path).unwrap();
+        if !bytes.starts_with(b"\x7fELF") || bytes.get(4) != Some(&2) {
+            return;
+        }
 
         // Generous budget (64 MiB Flash / 16 MiB SRAM) -> no overflow.
         let ok_rep = analyze_elf64_memory_map(&bytes, 65_536, 16_384, 5).unwrap();

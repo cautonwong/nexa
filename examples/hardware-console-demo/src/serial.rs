@@ -82,6 +82,7 @@ mod tests {
     use crate::dlt645::{CTRL_READ_DATA_RESP, DI_PHASE_A_VOLTAGE};
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn exchanges_real_dlt645_frames_over_linux_kernel_pty() {
         // Spawn a simulated DL/T645-2007 smart meter attached to a real kernel PTY pair.
         let meter_sim = r#"
