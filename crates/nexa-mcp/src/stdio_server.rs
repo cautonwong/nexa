@@ -42,6 +42,7 @@ pub struct StdioMcpServer {
     pub allow_destructive: bool,
     tools: BTreeMap<String, McpServerTool>,
     resources: Vec<McpServerResource>,
+    resource_contents: BTreeMap<String, (String, String)>,
 }
 
 impl StdioMcpServer {
@@ -52,6 +53,7 @@ impl StdioMcpServer {
             allow_destructive: false,
             tools: BTreeMap::new(),
             resources: Vec::new(),
+            resource_contents: BTreeMap::new(),
         }
     }
 
@@ -84,6 +86,16 @@ impl StdioMcpServer {
     }
 
     pub fn register_resource(&mut self, resource: McpServerResource) {
+        self.resources.push(resource);
+    }
+
+    pub fn register_resource_with_text(
+        &mut self,
+        resource: McpServerResource,
+        text_content: impl Into<String>,
+    ) {
+        self.resource_contents
+            .insert(resource.uri.clone(), (resource.mime_type.clone(), text_content.into()));
         self.resources.push(resource);
     }
 
@@ -165,6 +177,28 @@ impl StdioMcpServer {
                     "id": id,
                     "result": { "resources": resources }
                 }))
+            }
+            "resources/read" => {
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+                if let Some((mime, text)) = self.resource_contents.get(uri) {
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "contents": [{
+                                "uri": uri,
+                                "mimeType": mime,
+                                "text": text,
+                            }]
+                        }
+                    }))
+                } else {
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32602, "message": format!("resource not found: `{uri}`") }
+                    }))
+                }
             }
             "tools/call" => {
                 let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");

@@ -7,6 +7,8 @@
 
 pub mod a11y;
 pub mod domain_views;
+pub mod mcp_apps;
+pub use mcp_apps::{MCP_APP_UI_MIME, McpAppUiResource, build_binary_3pane_mcp_app, build_oscilloscope_mcp_app};
 pub use domain_views::{
     ChannelCursorDelta, CursorMeasurement, HexDisasmLinkView, LinkedSectionEntry,
     MultiChannelOscilloscope, OscilloscopeChannel, OscilloscopeCursor,

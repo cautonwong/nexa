@@ -69,6 +69,36 @@ fn main() -> anyhow::Result<()> {
                 headless = true;
                 i += 2;
             }
+            "--record-mcap" => {
+                let out_path = PathBuf::from(args.get(i + 1).context("--record-mcap requires <out.mcap>")?);
+                let file = std::fs::File::create(&out_path)?;
+                let mut writer = nexa_sdk::storage::McapWriter::new(file, "nexa-fieldbus", "nexa-meter-studio/0.3.0")?;
+                let schema_id = writer.add_schema("meter.telemetry", "jsonschema", br#"{"type":"object"}"#)?;
+                let mut meta = BTreeMap::new();
+                meta.insert("protocol".into(), "dlt645-2007".into());
+                let ch_id = writer.add_channel(schema_id, "/meter/feeder/phase_a", "json", meta)?;
+                for seq in 1..=8u32 {
+                    let ua = 220.4 + (seq as f64) * 0.15;
+                    let ia = 12.4 + (seq as f64) * 0.05;
+                    writer.write_message(&nexa_sdk::storage::McapMessage {
+                        channel_id: ch_id,
+                        sequence: seq,
+                        log_time_ns: seq as u64 * 20_000_000,
+                        publish_time_ns: seq as u64 * 20_000_000,
+                        data: serde_json::to_vec(&serde_json::json!({ "seq": seq, "ua_v": ua, "ia_a": ia }))?,
+                    })?;
+                }
+                writer.finish()?;
+                let cap = nexa_sdk::storage::McapCapture::from_reader(std::fs::File::open(&out_path)?)?;
+                println!("{}", serde_json::to_string_pretty(&cap.summary())?);
+                return Ok(());
+            }
+            "--inspect-mcap" => {
+                let in_path = PathBuf::from(args.get(i + 1).context("--inspect-mcap requires <file.mcap>")?);
+                let cap = nexa_sdk::storage::McapCapture::from_reader(std::fs::File::open(&in_path)?)?;
+                println!("{}", serde_json::to_string_pretty(&cap.summary())?);
+                return Ok(());
+            }
             "--wasm-plugin" => {
                 let dir = PathBuf::from(args.get(i + 1).context("--wasm-plugin requires <plugin-dir> [arg0] [arg1]")?);
                 let a0: i32 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(0x68);
@@ -1104,6 +1134,20 @@ fn run_meter_mcp_stdio(allow_destructive: bool) -> anyhow::Result<()> {
     let mut srv = StdioMcpServer::new("nexa-meter-studio", "0.2.0")
         .with_allow_destructive(allow_destructive);
 
+    let mcp_app = nexa_sdk::gpui_host::build_oscilloscope_mcp_app(
+        "50Hz Feeder Live Scope",
+        &build_default_oscilloscope(0.0, false),
+        &[],
+    );
+    srv.register_resource_with_text(
+        McpServerResource {
+            uri: mcp_app.uri,
+            name: mcp_app.name,
+            description: mcp_app.description,
+            mime_type: mcp_app.mime_type,
+        },
+        mcp_app.html,
+    );
     srv.register_resource(McpServerResource {
         uri: "nexa://meter-studio/codecs".into(),
         name: "Registered Fieldbus Codecs".into(),

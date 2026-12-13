@@ -1,5 +1,7 @@
 //! Model Context Protocol (MCP) Host runtime for Nexa desktop applications.
 
+pub mod a2a;
+pub use a2a::{A2A_PROTOCOL_VERSION, A2aTaskRecord, A2aTaskState, A2aTaskStore, AgentCapabilities, AgentCard, AgentSkill};
 pub mod enterprise;
 pub mod host;
 pub mod http;

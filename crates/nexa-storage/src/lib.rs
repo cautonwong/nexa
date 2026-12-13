@@ -1,5 +1,8 @@
 //! Lightweight, atomic local KV / JSON document store with ordered schema migrations.
 
+pub mod mcap;
+pub use mcap::{MCAP_MAGIC, McapCapture, McapChannel, McapError, McapHeader, McapMessage, McapSchema, McapSummary, McapWriter, crc32_ieee};
+
 pub mod backup;
 pub mod snapshot_io;
 pub use snapshot_io::{EncryptedSnapshotEnvelope, SnapshotDiff, SnapshotIoError, diff_snapshots};

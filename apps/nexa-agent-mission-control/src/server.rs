@@ -7,6 +7,7 @@ use nexa_sdk::core::{AuditLog, RbacError, RbacManager, authorize_and_audit};
 
 use anyhow::Context;
 use nexa_sdk::mcp::{
+    A2aTaskRecord, A2aTaskState, A2aTaskStore, AgentCard,
     AccessGroup, CapabilityFlag, CrossServerToolset, DeterministicPolicyEngine, ElicitationRequest,
     EnterpriseDecision, EnterpriseMcpGovernor, McpRoutingHeaders, PolicyDecision, RiskTier,
     ScopeGuard, TeamPolicy, TokenBucketLimiter, ToolCallPolicy, ToolRiskProfile,
@@ -164,6 +165,11 @@ fn enterprise_gateway() -> &'static Mutex<EnterpriseGatewayState> {
 fn span_collector() -> &'static SpanCollector {
     static SPANS: OnceLock<SpanCollector> = OnceLock::new();
     SPANS.get_or_init(|| SpanCollector::new(256))
+}
+
+fn a2a_store() -> &'static Mutex<A2aTaskStore> {
+    static A2A: OnceLock<Mutex<A2aTaskStore>> = OnceLock::new();
+    A2A.get_or_init(|| Mutex::new(A2aTaskStore::default()))
 }
 
 fn server_metrics() -> &'static RuntimeMetrics {
@@ -527,6 +533,116 @@ fn handle_streamable_mcp_rpc(
     }
 }
 
+
+/// A2A v1 (`POST /a2a`) JSON-RPC 2.0 task delegation handler.
+fn handle_a2a_rpc(
+    body: &[u8],
+    caller_agent: &str,
+    state: &Arc<Mutex<MissionControl>>,
+) -> (u16, &'static str, Value) {
+    let req: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                400,
+                "Bad Request",
+                json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32700, "message": format!("parse error: {e}") } }),
+            )
+        }
+    };
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    match method {
+        "tasks/send" => {
+            let task_id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| format!("a2a-{}", now_epoch_ms()));
+            let skill_id = params
+                .get("skillId")
+                .and_then(Value::as_str)
+                .unwrap_or("meter.fieldbus.decode")
+                .to_string();
+            let message = params
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Delegated A2A task")
+                .to_string();
+
+            let card = AgentCard::nexa_suite_default("http://127.0.0.1:8787");
+            let requires_approval = card
+                .skills
+                .iter()
+                .find(|s| s.id == skill_id)
+                .map(|s| s.requires_human_approval)
+                .unwrap_or(true);
+
+            let rec = if requires_approval {
+                let mut mc = state.lock().unwrap();
+                match mc.submit_destructive_action(caller_agent, &skill_id, &message, 30_000) {
+                    Ok(mc_task_id) => A2aTaskRecord {
+                        id: task_id,
+                        skill_id,
+                        caller_agent: caller_agent.to_string(),
+                        state: A2aTaskState::InputRequired,
+                        message: format!("Queued for operator approval ({mc_task_id})"),
+                        artifact: Some(json!({ "mission_control_task_id": mc_task_id })),
+                    },
+                    Err(e) => A2aTaskRecord {
+                        id: task_id,
+                        skill_id,
+                        caller_agent: caller_agent.to_string(),
+                        state: A2aTaskState::Failed,
+                        message: e.to_string(),
+                        artifact: None,
+                    },
+                }
+            } else {
+                A2aTaskRecord {
+                    id: task_id,
+                    skill_id: skill_id.clone(),
+                    caller_agent: caller_agent.to_string(),
+                    state: A2aTaskState::Completed,
+                    message: format!("Executed read-only skill `{skill_id}`"),
+                    artifact: Some(json!({ "skill": skill_id, "status": "ok" })),
+                }
+            };
+            a2a_store().lock().unwrap().upsert(rec.clone());
+            (200, "OK", A2aTaskStore::to_rpc_result(id, &rec))
+        }
+        "tasks/get" => {
+            let tid = params.get("id").and_then(Value::as_str).unwrap_or("");
+            match a2a_store().lock().unwrap().get(tid).cloned() {
+                Some(rec) => (200, "OK", A2aTaskStore::to_rpc_result(id, &rec)),
+                None => (
+                    404,
+                    "Not Found",
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32004, "message": format!("task `{tid}` not found") } }),
+                ),
+            }
+        }
+        "tasks/cancel" => {
+            let tid = params.get("id").and_then(Value::as_str).unwrap_or("");
+            match a2a_store().lock().unwrap().cancel(tid).cloned() {
+                Some(rec) => (200, "OK", A2aTaskStore::to_rpc_result(id, &rec)),
+                None => (
+                    404,
+                    "Not Found",
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32004, "message": format!("task `{tid}` not found") } }),
+                ),
+            }
+        }
+        other => (
+            200,
+            "OK",
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("A2A method not found: `{other}`") } }),
+        ),
+    }
+}
+
 fn dispatch_route(
     method: &str,
     path: &str,
@@ -545,6 +661,18 @@ fn dispatch_route(
                     "spans": spans,
                 }),
             )
+        }
+        ("GET", "/.well-known/agent-card.json") => {
+            let card = AgentCard::nexa_suite_default("http://127.0.0.1:8787");
+            (200, "OK", serde_json::to_value(card).unwrap_or_else(|_| json!({})))
+        }
+        ("POST", "/a2a") => {
+            let caller = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("x-agent-id"))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("a2a-remote-agent");
+            handle_a2a_rpc(body, caller, state)
         }
         ("GET", "/health") => {
             let mc = state.lock().unwrap();
@@ -1285,5 +1413,26 @@ mod tests {
             "awaiting_approval"
         );
         assert_eq!(state.lock().unwrap().pending.len(), 1);
+    }
+
+    #[test]
+    fn a2a_v1_agent_card_and_task_delegation_gates_destructive_skills() {
+        let state = Arc::new(Mutex::new(MissionControl::new(nexa_sdk::mcp::McpTaskPolicy::default())));
+        let (st, _, res) = handle_a2a_rpc(
+            br#"{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"a2a-test-1","skillId":"meter.calibration.write","message":"Calibrate gain"}}"#,
+            "external-adk-agent",
+            &state,
+        );
+        assert_eq!(st, 200);
+        assert_eq!(res["result"]["state"], "input-required");
+        assert_eq!(state.lock().unwrap().pending.len(), 1);
+
+        let (st2, _, res2) = handle_a2a_rpc(
+            br#"{"jsonrpc":"2.0","id":2,"method":"tasks/get","params":{"id":"a2a-test-1"}}"#,
+            "external-adk-agent",
+            &state,
+        );
+        assert_eq!(st2, 200);
+        assert_eq!(res2["result"]["id"], "a2a-test-1");
     }
 }
