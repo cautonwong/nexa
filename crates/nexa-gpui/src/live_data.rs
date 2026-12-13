@@ -61,6 +61,12 @@ pub struct LiveShellData {
     pub active_job: Option<StatusBarJobCapsule>,
     #[serde(default)]
     pub undo_action_id: Option<String>,
+    #[serde(default)]
+    pub connection_target: String,
+    #[serde(default)]
+    pub auto_poll_action_id: Option<String>,
+    #[serde(default)]
+    pub pending_approval_prompt: Option<(String, String, String, u64)>,
     pub inspector_cards: Vec<InspectorCardData>,
     pub bottom_log_lines: Vec<String>,
 }

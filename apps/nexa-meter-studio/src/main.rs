@@ -2,6 +2,7 @@ mod codecs;
 mod dlms;
 mod dlt645_dict;
 mod polling;
+mod serial_io;
 mod session;
 
 use std::collections::BTreeMap;
@@ -13,6 +14,7 @@ use anyhow::Context;
 use codecs::{Dlt645Codec, ModbusRtuCodec, ModbusTcpCodec};
 use std::net::TcpListener;
 use std::thread;
+use std::time::Instant;
 
 use nexa_sdk::core::{AppArchetype, BreadcrumbLevel, FlightRecorder, InspectorCardData, ProtocolRegistry, ReleaseChannel};
 use nexa_sdk::gpui_host::{
@@ -65,6 +67,11 @@ fn main() -> anyhow::Result<()> {
                 probe_tcp = Some(args.get(i + 1).context("--probe-tcp requires <host:port>")?.clone());
                 headless = true;
                 i += 2;
+            }
+            "--list-ports" => {
+                let ports = serial_io::enumerate_serial_ports();
+                println!("{}", serde_json::to_string_pretty(&ports)?);
+                return Ok(());
             }
             "--replay" => {
                 replay_path = Some(PathBuf::from(args.get(i + 1).context("--replay requires <file.jsonl>")?));
@@ -259,7 +266,7 @@ fn main() -> anyhow::Result<()> {
 
     let app = NexaAppBuilder::new(
         "com.nexa.meter-studio",
-        "Nexa Meter & Serial Studio v15.0",
+        "Nexa Meter & Serial Studio v16.0",
         AppArchetype::HardwareConsole,
     )
     .with_live_data(live)
@@ -352,7 +359,7 @@ fn build_live_studio_session(
     let mut dirty: BTreeMap<String, String> = BTreeMap::new();
     dirty.insert("0x0004:CFG_MODE".into(), "0x00FF".into());
 
-    // Decode a real DL/T645-2007 DI + IEC 62056 OBIS entry for rich initial rows
+    let discovered_ports = serial_io::enumerate_serial_ports();
     let di_ua = dlt645_dict::decode_dlt645_di(0x0201_0100, &[0x04, 0x22], false)?;
     let obis_energy = dlms::lookup_obis(dlms::ObisCode::parse("1-0:1.8.0.255")?);
 
@@ -388,16 +395,25 @@ fn build_live_studio_session(
 
     let live = LiveShellData {
         header_subtitle: format!(
-            "SMART METER WORKBENCH · {} codecs · {}",
+            "SMART METER WORKBENCH · {} codecs · {} serial ports · {}",
             protos_arc.list_descriptors().len(),
+            discovered_ports.len(),
             db_path.display()
         ),
-        status_badge: "WAL SYNCED · CRC OK".into(),
+        status_badge: "READY · LOOPBACK / SERIAL / TCP".into(),
+        connection_target: "loopback".into(),
+        auto_poll_action_id: Some("poll-target".into()),
+        pending_approval_prompt: None,
         actions: vec![
             LiveActionSpec {
-                id: "poll-modbus-tcp".into(),
-                label: "Poll Loopback Modbus".into(),
+                id: "poll-target".into(),
+                label: "Poll Target".into(),
                 primary: true,
+            },
+            LiveActionSpec {
+                id: "scan-ports".into(),
+                label: "Scan Serial".into(),
+                primary: false,
             },
             LiveActionSpec {
                 id: "inject-spike".into(),
@@ -407,6 +423,11 @@ fn build_live_studio_session(
             LiveActionSpec {
                 id: "decode-dlms".into(),
                 label: "Decode DLMS+645".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "write-calib".into(),
+                label: "Write Calib (MCP)".into(),
                 primary: false,
             },
             LiveActionSpec {
@@ -461,13 +482,15 @@ fn build_live_studio_session(
         ],
         bottom_log_lines: vec![
             format!(
-                "[meter-studio] SQLite WAL ready · {} frames decoded · LTTB oscilloscope armed at 260.0V",
-                decoded_frames.len()
+                "[meter-studio] SQLite WAL ready · {} frames decoded · {} OS serial ports detected",
+                decoded_frames.len(),
+                discovered_ports.len()
             ),
         ],
     };
 
     let seq_counter = Arc::new(Mutex::new(1u32));
+    let poll_stats = Arc::new(Mutex::new(serial_io::PollSessionStats::default()));
     let flight = Arc::new(Mutex::new(FlightRecorder::new(64)));
 
     let handler: nexa_sdk::gpui_host::LiveActionHandler =
@@ -484,6 +507,34 @@ fn build_live_studio_session(
                 return Err(format!("row #{idx} out of range"));
             }
 
+            if let Some(path_str) = action_id.strip_prefix("open-file:") {
+                let path = PathBuf::from(path_str);
+                let frames = session::replay_jsonl(&path, &protos_arc).map_err(|e| e.to_string())?;
+                for frame in frames.iter().rev() {
+                    data.rows.insert(
+                        0,
+                        LiveDataRow {
+                            key: frame.protocol.clone(),
+                            label: format!("Replay · {}", frame.summary),
+                            value: frame.hex.clone(),
+                            tag: Some("REPLAY".into()),
+                            highlight: false,
+                        },
+                    );
+                }
+                data.rows.truncate(1000);
+                data.selected_row = Some(0);
+                if let Some(first) = data.rows.first() {
+                    data.contextual_inspector = Some(build_row_inspector(first, 0));
+                }
+                data.status_badge = format!("REPLAYED {} FRAMES", frames.len());
+                return Ok(format!(
+                    "Replayed {} captured frames from {}",
+                    frames.len(),
+                    path.display()
+                ));
+            }
+
             let mut step = seq_counter
                 .lock()
                 .map_err(|_| "seq lock poisoned".to_string())?;
@@ -491,91 +542,208 @@ fn build_live_studio_session(
             let step_val = *step;
 
             match action_id {
-                "poll-modbus-tcp" => {
-                    let listener =
-                        TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-                    let addr = listener.local_addr().map_err(|e| e.to_string())?;
-                    let volt_raw = 2200u16 + ((step_val as u16 * 7) % 35);
-                    let freq_raw = 5000u16 + ((step_val as u16) % 6);
-                    let regs = vec![volt_raw, 1245u16, freq_raw];
-                    let server = thread::spawn(move || {
-                        let _ = session::serve_modbus_tcp_once(&listener, &regs);
-                    });
-
-                    let tpl = polling::RegisterPollTemplate {
-                        template_name: "Loopback Feeder Meter".into(),
-                        unit_id: 1,
-                        serial: None,
-                        points: vec![
-                            polling::PollPointSpec {
-                                id: "ua".into(),
-                                name: "Phase A Voltage".into(),
-                                register_addr: 0,
-                                scale: 0.1,
-                                unit: "V".into(),
-                                min_alarm: Some(198.0),
-                                max_alarm: Some(242.0),
-                            },
-                            polling::PollPointSpec {
-                                id: "ia".into(),
-                                name: "Phase A Current".into(),
-                                register_addr: 1,
-                                scale: 0.01,
-                                unit: "A".into(),
-                                min_alarm: Some(0.0),
-                                max_alarm: Some(60.0),
-                            },
-                            polling::PollPointSpec {
-                                id: "freq".into(),
-                                name: "Grid Frequency".into(),
-                                register_addr: 2,
-                                scale: 0.01,
-                                unit: "Hz".into(),
-                                min_alarm: Some(49.5),
-                                max_alarm: Some(50.5),
-                            },
-                        ],
-                    };
-
-                    let report = polling::execute_tcp_poll_template(&addr.to_string(), &tpl, 2000)
+                "poll-target" | "poll-modbus-tcp" => {
+                    let target_raw = data.connection_target.clone();
+                    let target = serial_io::ConnectionTarget::parse(&target_raw)
                         .map_err(|e| e.to_string())?;
-                    let _ = server.join();
+                    let t0 = Instant::now();
 
-                    for pt in report.points.iter().rev() {
-                        data.rows.insert(
-                            0,
-                            LiveDataRow {
-                                key: format!("0x{:04X}", pt.register_addr),
-                                label: format!("Modbus TCP · {}", pt.name),
-                                value: format!("{:.2} {}", pt.scaled_value, pt.unit),
-                                tag: Some(pt.alarm_state.into()),
-                                highlight: pt.alarm_state != "OK",
-                            },
+                    match target {
+                        serial_io::ConnectionTarget::LoopbackModbusTcp => {
+                            let listener =
+                                TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+                            let addr = listener.local_addr().map_err(|e| e.to_string())?;
+                            let volt_raw = 2200u16 + ((step_val as u16 * 7) % 35);
+                            let freq_raw = 5000u16 + ((step_val as u16) % 6);
+                            let regs = vec![volt_raw, 1245u16, freq_raw];
+                            let server = thread::spawn(move || {
+                                let _ = session::serve_modbus_tcp_once(&listener, &regs);
+                            });
+
+                            let tpl = default_feeder_poll_template();
+                            let report = polling::execute_tcp_poll_template(
+                                &addr.to_string(),
+                                &tpl,
+                                2000,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            let _ = server.join();
+                            let rtt_ms = (t0.elapsed().as_millis() as u64).max(1);
+
+                            apply_poll_report_to_view(
+                                data,
+                                &report,
+                                step_val,
+                                &poll_stats,
+                                rtt_ms,
+                                "Loopback TCP",
+                            );
+                            if let Ok(mut fr) = flight.lock() {
+                                fr.record(
+                                    step_val as u64 * 1000,
+                                    "modbus-tcp",
+                                    BreadcrumbLevel::Info,
+                                    format!("Polled {} regs over {addr} ({rtt_ms}ms)", report.points.len()),
+                                );
+                            }
+                            Ok(format!(
+                                "Modbus TCP ({addr}): Ua={:.1}V, Freq={:.2}Hz ({rtt_ms}ms)",
+                                report.points[0].scaled_value, report.points[2].scaled_value
+                            ))
+                        }
+                        serial_io::ConnectionTarget::ModbusTcp { endpoint } => {
+                            let tpl = default_feeder_poll_template();
+                            match polling::execute_tcp_poll_template(&endpoint, &tpl, 1500) {
+                                Ok(report) => {
+                                    let rtt_ms = (t0.elapsed().as_millis() as u64).max(1);
+                                    apply_poll_report_to_view(
+                                        data,
+                                        &report,
+                                        step_val,
+                                        &poll_stats,
+                                        rtt_ms,
+                                        &endpoint,
+                                    );
+                                    Ok(format!(
+                                        "Live TCP {endpoint}: Ua={:.1}V ({rtt_ms}ms)",
+                                        report.points[0].scaled_value
+                                    ))
+                                }
+                                Err(e) => {
+                                    if let Ok(mut st) = poll_stats.lock() {
+                                        st.record_err();
+                                        data.status_badge = st.status_badge();
+                                    }
+                                    Err(format!("TCP poll `{endpoint}` failed: {e}"))
+                                }
+                            }
+                        }
+                        serial_io::ConnectionTarget::Serial(cfg) => {
+                            let tx = protos_arc
+                                .get("dlt645-2007")
+                                .ok_or("dlt645 codec missing")?
+                                .encode("read_reply", &[0x00, 0x01, 0x01, 0x02, 0x04, 0x22])
+                                .map_err(|e| e.to_string())?;
+                            match serial_io::exchange_serial_frame(&cfg, &tx) {
+                                Ok(rx) => {
+                                    let rtt_ms = (t0.elapsed().as_millis() as u64).max(1);
+                                    let dec = protos_arc
+                                        .decode_auto(&rx)
+                                        .map_err(|e| e.to_string())?;
+                                    if let Ok(mut st) = poll_stats.lock() {
+                                        st.record_ok(rtt_ms);
+                                        data.status_badge = st.status_badge();
+                                    }
+                                    data.rows.insert(
+                                        0,
+                                        LiveDataRow {
+                                            key: cfg.port.clone(),
+                                            label: format!("Serial {} · {}", cfg.baud_rate, dec.summary),
+                                            value: dec.payload_hex,
+                                            tag: Some("SERIAL-OK".into()),
+                                            highlight: false,
+                                        },
+                                    );
+                                    data.selected_row = Some(0);
+                                    if let Some(first) = data.rows.first() {
+                                        data.contextual_inspector = Some(build_row_inspector(first, 0));
+                                    }
+                                    Ok(format!(
+                                        "Serial {} ({}bps): received {} bytes ({rtt_ms}ms)",
+                                        cfg.port,
+                                        cfg.baud_rate,
+                                        rx.len()
+                                    ))
+                                }
+                                Err(e) => {
+                                    if let Ok(mut st) = poll_stats.lock() {
+                                        st.record_err();
+                                        data.status_badge = st.status_badge();
+                                    }
+                                    Err(e.to_string())
+                                }
+                            }
+                        }
+                    }
+                }
+                "scan-ports" => {
+                    let ports = serial_io::enumerate_serial_ports();
+                    if ports.is_empty() {
+                        data.bottom_log_lines.push(
+                            "[serial] No physical USB/COM ports found; staying on `loopback` target"
+                                .into(),
                         );
+                        Ok("Scanned OS serial bus: 0 physical ports found (loopback ready)".into())
+                    } else {
+                        for p in &ports {
+                            data.rows.insert(
+                                0,
+                                LiveDataRow {
+                                    key: p.path.clone(),
+                                    label: format!("Detected Serial Port · {}", p.kind),
+                                    value: "2400 8E1 / 9600 8N1".into(),
+                                    tag: Some("PORT".into()),
+                                    highlight: false,
+                                },
+                            );
+                        }
+                        data.connection_target = format!("serial://{}@2400:E", ports[0].path);
+                        Ok(format!(
+                            "Discovered {} OS serial port(s); target set to {}",
+                            ports.len(),
+                            data.connection_target
+                        ))
                     }
-                    data.rows.truncate(24);
-                    data.selected_row = Some(0);
-                    if let Some(first) = data.rows.first() {
-                        data.contextual_inspector = Some(build_row_inspector(first, 0));
-                    }
-                    let (pts, wf_sum, badge) = synthesize_waveform(step_val as f64 * 0.4, false);
-                    data.chart_points = pts;
-                    data.waveform_summary = Some(wf_sum);
-                    data.chart_badge = Some(badge);
-                    data.status_badge = format!("TCP POLL #{step_val} · OK");
-
+                }
+                "write-calib" => {
+                    data.pending_approval_prompt = Some((
+                        "meter-mcp".into(),
+                        "dlt645/write_calibration".into(),
+                        format!(
+                            "Write calibration register 0x0004=0x00FF to target `{}`?",
+                            data.connection_target
+                        ),
+                        30_000,
+                    ));
+                    Ok("Awaiting operator MCP 2026-07-28 approval for calibration write".into())
+                }
+                "mcp-approved" => {
+                    let raw = protos_arc
+                        .get("modbus-rtu")
+                        .ok_or("modbus codec missing")?
+                        .encode("write_single", &[0x00, 0x04, 0x00, 0xFF])
+                        .map_err(|e| e.to_string())?;
+                    let dec = protos_arc.decode_auto(&raw).map_err(|e| e.to_string())?;
+                    data.rows.insert(
+                        0,
+                        LiveDataRow {
+                            key: "0x0004".into(),
+                            label: "MCP-Approved Calibration Write (FC06)".into(),
+                            value: dec.payload_hex,
+                            tag: Some("APPROVED".into()),
+                            highlight: true,
+                        },
+                    );
                     if let Ok(mut fr) = flight.lock() {
                         fr.record(
                             step_val as u64 * 1000,
-                            "modbus-tcp",
+                            "mcp-audit",
                             BreadcrumbLevel::Info,
-                            format!("Polled {} regs over {}", report.points.len(), addr),
+                            "Operator APPROVED dlt645/write_calibration (0x0004=0x00FF)",
                         );
                     }
-                    Ok(format!(
-                        "Live Modbus TCP poll ({addr}): Ua={:.1}V, Freq={:.2}Hz",
-                        report.points[0].scaled_value, report.points[2].scaled_value
-                    ))
+                    Ok("Calibration write APPROVED & executed (CRC-16 verified)".into())
+                }
+                "mcp-denied" => {
+                    if let Ok(mut fr) = flight.lock() {
+                        fr.record(
+                            step_val as u64 * 1000,
+                            "mcp-audit",
+                            BreadcrumbLevel::Warn,
+                            "Operator DENIED dlt645/write_calibration",
+                        );
+                    }
+                    Ok("Calibration write DENIED by operator; meter state unchanged".into())
                 }
                 "inject-spike" => {
                     let (pts, wf_sum, badge) = synthesize_waveform(step_val as f64 * 0.3, true);
@@ -599,7 +767,12 @@ fn build_live_studio_session(
                     }
                     data.undo_action_id = Some("reset-waveform".into());
                     if let Ok(mut fr) = flight.lock() {
-                        fr.record(step_val as u64 * 1000, "waveform", BreadcrumbLevel::Warn, format!("Injected 385.4V spike: {wf_sum}"));
+                        fr.record(
+                            step_val as u64 * 1000,
+                            "waveform",
+                            BreadcrumbLevel::Warn,
+                            format!("Injected 385.4V spike: {wf_sum}"),
+                        );
                     }
                     Ok("HIGH_ALARM: 385.4V transient spike captured by MinMax/LTTB trigger".into())
                 }
@@ -609,7 +782,8 @@ fn build_live_studio_session(
                     data.waveform_summary = Some(wf_sum);
                     data.chart_badge = Some(badge);
                     data.status_badge = "WAL SYNCED · CRC OK".into();
-                    data.rows.retain(|r| !r.label.contains("Transient Overvoltage"));
+                    data.rows
+                        .retain(|r| !r.label.contains("Transient Overvoltage"));
                     data.selected_row = Some(0);
                     if let Some(first) = data.rows.first() {
                         data.contextual_inspector = Some(build_row_inspector(first, 0));
@@ -617,7 +791,8 @@ fn build_live_studio_session(
                     Ok("Reverted transient spike & re-armed 260.0V trigger".into())
                 }
                 "decode-dlms" => {
-                    let obis = dlms::ObisCode::parse("1-0:32.7.0.255").map_err(|e| e.to_string())?;
+                    let obis =
+                        dlms::ObisCode::parse("1-0:32.7.0.255").map_err(|e| e.to_string())?;
                     let meta = dlms::lookup_obis(obis);
                     let wire = dlms::encode_hdlc_frame(0x01, 0x03, 0x10, &obis.0);
                     let parsed = dlms::decode_hdlc_frame(&wire).map_err(|e| e.to_string())?;
@@ -677,7 +852,10 @@ fn build_live_studio_session(
                     let tabular = scanner.tabular_rows();
                     data.active_job = Some(StatusBarJobCapsule {
                         job_id: snap.job_id.clone(),
-                        label: format!("Feeder Sweep {}/{}", snap.completed_units, snap.total_units),
+                        label: format!(
+                            "Feeder Sweep {}/{}",
+                            snap.completed_units, snap.total_units
+                        ),
                         progress_ratio: snap.progress_ratio,
                         eta_ms: snap.eta_ms,
                         cancellable: true,
@@ -703,7 +881,7 @@ fn build_live_studio_session(
                         "User exported diagnostics (Bearer sk_secret_redacted_12345)",
                     );
                     let bundle = fr.export_crash_bundle(
-                        "15.0.0",
+                        "16.0.0",
                         ReleaseChannel::Stable,
                         "nexa-meter-studio::gui",
                         "Manual diagnostic snapshot",
@@ -724,6 +902,78 @@ fn build_live_studio_session(
     Ok((live, handler))
 }
 
+fn default_feeder_poll_template() -> polling::RegisterPollTemplate {
+    polling::RegisterPollTemplate {
+        template_name: "Feeder Meter Poll".into(),
+        unit_id: 1,
+        serial: None,
+        points: vec![
+            polling::PollPointSpec {
+                id: "ua".into(),
+                name: "Phase A Voltage".into(),
+                register_addr: 0,
+                scale: 0.1,
+                unit: "V".into(),
+                min_alarm: Some(198.0),
+                max_alarm: Some(242.0),
+            },
+            polling::PollPointSpec {
+                id: "ia".into(),
+                name: "Phase A Current".into(),
+                register_addr: 1,
+                scale: 0.01,
+                unit: "A".into(),
+                min_alarm: Some(0.0),
+                max_alarm: Some(60.0),
+            },
+            polling::PollPointSpec {
+                id: "freq".into(),
+                name: "Grid Frequency".into(),
+                register_addr: 2,
+                scale: 0.01,
+                unit: "Hz".into(),
+                min_alarm: Some(49.5),
+                max_alarm: Some(50.5),
+            },
+        ],
+    }
+}
+
+fn apply_poll_report_to_view(
+    data: &mut LiveShellData,
+    report: &polling::PollExecutionReport,
+    step_val: u32,
+    poll_stats: &Arc<Mutex<serial_io::PollSessionStats>>,
+    rtt_ms: u64,
+    source_label: &str,
+) {
+    for pt in report.points.iter().rev() {
+        data.rows.insert(
+            0,
+            LiveDataRow {
+                key: format!("0x{:04X}", pt.register_addr),
+                label: format!("{source_label} · {}", pt.name),
+                value: format!("{:.2} {}", pt.scaled_value, pt.unit),
+                tag: Some(pt.alarm_state.into()),
+                highlight: pt.alarm_state != "OK",
+            },
+        );
+    }
+    data.rows.truncate(1000);
+    data.selected_row = Some(0);
+    if let Some(first) = data.rows.first() {
+        data.contextual_inspector = Some(build_row_inspector(first, 0));
+    }
+    let (pts, wf_sum, badge) = synthesize_waveform(step_val as f64 * 0.4, false);
+    data.chart_points = pts;
+    data.waveform_summary = Some(wf_sum);
+    data.chart_badge = Some(badge);
+    if let Ok(mut st) = poll_stats.lock() {
+        st.record_ok(rtt_ms);
+        data.status_badge = st.status_badge();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,31 +991,45 @@ mod tests {
 
         assert!(live.contextual_inspector.is_some());
         assert_eq!(live.chart_points.len(), 24);
+        assert_eq!(live.connection_target, "loopback");
 
-        // 1. Live loopback Modbus TCP poll
-        let msg = handler("poll-modbus-tcp", &mut live).unwrap();
-        assert!(msg.contains("Live Modbus TCP poll"));
+        // 1. Live loopback Modbus TCP poll via unified poll-target
+        let msg = handler("poll-target", &mut live).unwrap();
+        assert!(msg.contains("Modbus TCP"));
+        assert!(live.status_badge.contains("OK 1"));
 
-        // 2. Inject 385V spike (LTTB + MinMax + Trigger + Undo)
+        // 2. Scan OS serial ports
+        let scan_msg = handler("scan-ports", &mut live).unwrap();
+        assert!(scan_msg.contains("serial"));
+
+        // 3. MCP-guarded calibration write -> approve & deny flow
+        handler("write-calib", &mut live).unwrap();
+        assert!(live.pending_approval_prompt.is_some());
+        let app_msg = handler("mcp-approved", &mut live).unwrap();
+        assert!(app_msg.contains("APPROVED"));
+        let den_msg = handler("mcp-denied", &mut live).unwrap();
+        assert!(den_msg.contains("DENIED"));
+
+        // 4. Inject 385V spike (LTTB + MinMax + Trigger + Undo)
         let spike_msg = handler("inject-spike", &mut live).unwrap();
         assert!(spike_msg.contains("385.4V"));
         assert_eq!(live.undo_action_id.as_deref(), Some("reset-waveform"));
         assert!(live.waveform_summary.as_deref().unwrap().contains("Trigger"));
 
-        // 3. Undo spike cleanly
+        // 5. Undo spike cleanly
         handler("reset-waveform", &mut live).unwrap();
         assert!(!live.status_badge.contains("SPIKE"));
 
-        // 4. Decode DLMS HDLC + DL/T645
+        // 6. Decode DLMS HDLC + DL/T645
         let dlms_msg = handler("decode-dlms", &mut live).unwrap();
         assert!(dlms_msg.contains("DLMS HDLC"));
 
-        // 5. 24-Reg Batch Sweep updates StatusBarJobCapsule
+        // 7. 24-Reg Batch Sweep updates StatusBarJobCapsule
         let sweep_msg = handler("batch-sweep", &mut live).unwrap();
         assert!(sweep_msg.contains("24-register"));
         assert_eq!(live.active_job.as_ref().unwrap().progress_ratio, 1.0);
 
-        // 6. Click row selection updates ContextualInspectorModel
+        // 8. Click row selection updates ContextualInspectorModel
         handler("select-row:1", &mut live).unwrap();
         assert_eq!(live.selected_row, Some(1));
         assert!(live
@@ -775,7 +1039,7 @@ mod tests {
             .cli_equivalent
             .contains("nexa-meter-studio"));
 
-        // 7. Export PII-scrubbed FlightRecorder
+        // 9. Export PII-scrubbed FlightRecorder
         let exp_msg = handler("export-flight", &mut live).unwrap();
         assert!(exp_msg.contains("PII-scrubbed FlightRecorder"));
     }

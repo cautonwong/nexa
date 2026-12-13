@@ -422,7 +422,7 @@ impl ShellViewModel {
         self.clock_ms = self.clock_ms.saturating_add(250);
         self.frecency.record_execution(action_id, self.clock_ms, false);
 
-        let (res, undo_action, job_capsule) = {
+        let (res, undo_action, job_capsule, pending_approval) = {
             let mut guard = ld
                 .write()
                 .map_err(|_| "live data lock poisoned".to_string())?;
@@ -442,11 +442,24 @@ impl ShellViewModel {
                         .push(format!("[action:{action_id}][ERR] {err}"));
                 }
             }
-            (res, guard.undo_action_id.take(), guard.active_job.clone())
+            (
+                res,
+                guard.undo_action_id.take(),
+                guard.active_job.clone(),
+                guard.pending_approval_prompt.take(),
+            )
         };
 
         if let Some(job) = job_capsule {
             self.notifications.upsert_job_capsule(job);
+        }
+        if let Some((server_id, tool_name, summary, ttl_ms)) = pending_approval {
+            self.request_mcp_approval(PendingMcpApproval {
+                server_id,
+                tool_name,
+                summary,
+                ttl_ms,
+            });
         }
 
         match &res {
@@ -569,8 +582,11 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     use std::rc::Rc;
     use std::time::Instant;
 
+    use std::time::Duration;
+
     use gpui_kit::assets::Assets;
     use gpui_kit::component::button::{Button, ButtonVariants};
+    use gpui_kit::component::input::{Input, InputEvent, InputState};
     use gpui_kit::component::label::Label;
     use gpui_kit::component::resizable::{h_resizable, resizable_panel};
     use gpui_kit::component::sidebar::{
@@ -585,6 +601,188 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
 
     struct NexaShellRoot {
         vm: ShellViewModel,
+        filter_input: Entity<InputState>,
+        connection_input: Entity<InputState>,
+        palette_input: Entity<InputState>,
+        auto_poll_running: bool,
+        auto_poll_task: Option<Task<()>>,
+        _subscriptions: Vec<Subscription>,
+    }
+
+    impl NexaShellRoot {
+        fn new(vm: ShellViewModel, window: &mut Window, cx: &mut Context<Self>) -> Self {
+            let initial_target = vm
+                .live_data
+                .as_ref()
+                .and_then(|ld| ld.read().ok().map(|g| g.connection_target.clone()))
+                .unwrap_or_else(|| "loopback".into());
+
+            let filter_input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Filter rows (key, label, value, alarm)...")
+            });
+            let connection_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("loopback | tcp://host:502 | serial:///dev/ttyUSB0@2400:E")
+                    .default_value(initial_target)
+            });
+            let palette_input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Type command or live action (Enter to run)...")
+            });
+
+            let sub_filter = cx.subscribe_in(&filter_input, window, |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let q = state.read(cx).value().to_string();
+                    if let Some(ref ld) = this.vm.live_data {
+                        if let Ok(mut guard) = ld.write() {
+                            guard.filter_query = q;
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+
+            let sub_conn = cx.subscribe_in(&connection_input, window, |this, state, event: &InputEvent, _window, cx| {
+                let target = state.read(cx).value().to_string();
+                match event {
+                    InputEvent::Change => {
+                        if let Some(ref ld) = this.vm.live_data {
+                            if let Ok(mut guard) = ld.write() {
+                                guard.connection_target = target;
+                            }
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(ref ld) = this.vm.live_data {
+                            if let Ok(mut guard) = ld.write() {
+                                guard.connection_target = target;
+                            }
+                        }
+                        let poll_id = this
+                            .vm
+                            .live_data
+                            .as_ref()
+                            .and_then(|ld| ld.read().ok().and_then(|g| g.auto_poll_action_id.clone()))
+                            .unwrap_or_else(|| "poll-modbus-tcp".into());
+                        let _ = this.vm.trigger_live_action(&poll_id);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            });
+
+            let sub_palette = cx.subscribe_in(&palette_input, window, |this, state, event: &InputEvent, _window, cx| {
+                let q = state.read(cx).value().to_string();
+                match event {
+                    InputEvent::Change => {
+                        this.vm.palette.set_query(q, &this.vm.commands);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        let live_actions = this
+                            .vm
+                            .live_data
+                            .as_ref()
+                            .and_then(|ld| ld.read().ok().map(|g| g.actions.clone()))
+                            .unwrap_or_default();
+                        let mut specs: Vec<CommandSpec> = live_actions
+                            .iter()
+                            .map(|a| CommandSpec {
+                                id: format!("live:{}", a.id),
+                                title: a.label.clone(),
+                                category: "Live Action".into(),
+                                default_keystroke: None,
+                                when: None,
+                            })
+                            .collect();
+                        specs.extend(this.vm.commands.list_all());
+                        let ranked = this.vm.frecency.rank(
+                            &specs,
+                            &q,
+                            Some(this.vm.archetype.as_str()),
+                            this.vm.clock_ms,
+                        );
+                        if let Some(top) = ranked.first() {
+                            let cmd_id = top.command.id.clone();
+                            if let Some(live_id) = cmd_id.strip_prefix("live:") {
+                                let _ = this.vm.trigger_live_action(live_id);
+                            } else {
+                                let _ = this.vm.commands.execute(&cmd_id, &json!({}));
+                                this.vm.clock_ms = this.vm.clock_ms.saturating_add(100);
+                                this.vm.frecency.record_execution(&cmd_id, this.vm.clock_ms, false);
+                            }
+                            this.vm.palette.close();
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            });
+
+            Self {
+                vm,
+                filter_input,
+                connection_input,
+                palette_input,
+                auto_poll_running: false,
+                auto_poll_task: None,
+                _subscriptions: vec![sub_filter, sub_conn, sub_palette],
+            }
+        }
+
+        fn toggle_auto_poll(&mut self, cx: &mut Context<Self>) {
+            if self.auto_poll_running {
+                self.auto_poll_running = false;
+                self.auto_poll_task = None;
+                self.vm.clock_ms = self.vm.clock_ms.saturating_add(100);
+                self.vm.notifications.push_toast(
+                    ToastSeverity::Info,
+                    "Continuous background auto-polling paused",
+                    None,
+                    self.vm.clock_ms,
+                    None,
+                );
+                cx.notify();
+                return;
+            }
+
+            self.auto_poll_running = true;
+            let poll_action = self
+                .vm
+                .live_data
+                .as_ref()
+                .and_then(|ld| ld.read().ok().and_then(|g| g.auto_poll_action_id.clone()))
+                .unwrap_or_else(|| "poll-modbus-tcp".into());
+
+            self.vm.clock_ms = self.vm.clock_ms.saturating_add(100);
+            self.vm.notifications.push_toast(
+                ToastSeverity::Success,
+                "Continuous non-blocking auto-poll started (1.0s interval)",
+                None,
+                self.vm.clock_ms,
+                None,
+            );
+
+            self.auto_poll_task = Some(cx.spawn(async move |weak, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(1000)).await;
+                    let keep_going = weak
+                        .update(cx, |this, cx| {
+                            if !this.auto_poll_running {
+                                return false;
+                            }
+                            let _ = this.vm.trigger_live_action(&poll_action);
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            }));
+            cx.notify();
+        }
     }
 
     impl Render for NexaShellRoot {
@@ -630,6 +828,17 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 ("packet-capture", "Capture"),
             ];
 
+            let mut auto_poll_btn = Button::new("toggle-auto-poll")
+                .small()
+                .label(if self.auto_poll_running {
+                    "Auto-Poll: ON (1s)"
+                } else {
+                    "Auto-Poll: OFF"
+                });
+            if self.auto_poll_running {
+                auto_poll_btn = auto_poll_btn.primary();
+            }
+
             let topbar = h_flex()
                 .px_4()
                 .py_2()
@@ -674,6 +883,37 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .child(
                     h_flex()
                         .gap_2()
+                        .items_center()
+                        .child(auto_poll_btn.on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_auto_poll(cx);
+                        })))
+                        .child(
+                            Button::new("open-native-file")
+                                .small()
+                                .label("Open File...")
+                                .on_click(cx.listener(|_this, _, _window, cx| {
+                                    let paths_rx = cx.prompt_for_paths(PathPromptOptions {
+                                        files: true,
+                                        directories: false,
+                                        multiple: false,
+                                        prompt: Some("Select capture / firmware / database file".into()),
+                                    });
+                                    cx.spawn(async move |weak, cx| {
+                                        if let Ok(Ok(Some(paths))) = paths_rx.await {
+                                            if let Some(first) = paths.first() {
+                                                let path_str = first.display().to_string();
+                                                let _ = weak.update(cx, |this, cx| {
+                                                    let _ = this
+                                                        .vm
+                                                        .trigger_live_action(&format!("open-file:{path_str}"));
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }
+                                    })
+                                    .detach();
+                                })),
+                        )
                         .child(
                             Button::new("cmd-palette")
                                 .small()
@@ -873,6 +1113,30 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         .children(right_status),
                 );
 
+            let input_bar = h_flex()
+                .px_3()
+                .py_1()
+                .gap_3()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .flex_1()
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Target:"))
+                        .child(div().flex_1().child(Input::new(&self.connection_input).small())),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .flex_1()
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Filter:"))
+                        .child(div().flex_1().child(Input::new(&self.filter_input).small())),
+                );
+
             let main_column = v_flex()
                 .flex_1()
                 .size_full()
@@ -908,6 +1172,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                 })),
                         ),
                 )
+                .child(input_bar)
                 .child(div().flex_1().p_3().flex().flex_col().child(body))
                 .child(status_bar);
 
@@ -948,7 +1213,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 }))
                 .child(workspace_split);
 
-            // Interactive Frecency-Ranked Command Palette (live actions + registered commands)
+            // Interactive Frecency-Ranked Command Palette with live Input search
             if self.vm.palette.open {
                 let mut palette_specs: Vec<CommandSpec> = live_actions
                     .iter()
@@ -986,7 +1251,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                 h_flex()
                                     .justify_between()
                                     .items_center()
-                                    .child(Label::new("Command Palette · Frecency Ranked (Click to Execute)"))
+                                    .child(Label::new("Command Palette · Frecency Ranked"))
                                     .child(
                                         Button::new("close-palette")
                                             .small()
@@ -997,6 +1262,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                             })),
                                     ),
                             )
+                            .child(Input::new(&self.palette_input).small())
                             .children(ranked.into_iter().take(8).enumerate().map(|(i, item)| {
                                 let cmd_id = item.command.id.clone();
                                 let title = format!("{} — {}", item.command.category, item.command.title);
@@ -1130,17 +1396,17 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     .absolute()
                     .top(px(96.0))
                     .left(px(360.0))
-                    .w(px(460.0))
+                    .w(px(480.0))
                     .rounded_md()
                     .border_1()
-                    .border_color(cx.theme().border)
+                    .border_color(rgb(0xd29922))
                     .bg(cx.theme().popover)
                     .p_4()
                     .child(
                         v_flex()
                             .gap_3()
                             .child(Label::new(format!(
-                                "MCP Approval Required: {}/{}",
+                                "MCP 2026-07-28 Approval Required: {}/{}",
                                 req.server_id, req.tool_name
                             )))
                             .child(
@@ -1156,6 +1422,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                     .child(Button::new("mcp-deny").small().label("Deny").on_click(
                                         cx.listener(|this, _, _, cx| {
                                             this.vm.resolve_mcp_approval(false);
+                                            let _ = this.vm.trigger_live_action("mcp-denied");
                                             cx.notify();
                                         }),
                                     ))
@@ -1163,9 +1430,10 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                         Button::new("mcp-approve")
                                             .small()
                                             .primary()
-                                            .label("Approve")
+                                            .label("Approve Write")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.vm.resolve_mcp_approval(true);
+                                                let _ = this.vm.trigger_live_action("mcp-approved");
                                                 cx.notify();
                                             })),
                                     ),
@@ -1220,7 +1488,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
             vm.attach_live_binding(config.live_data.clone(), config.live_action_handler.clone());
             vm.notifications.push_toast(
                 ToastSeverity::Info,
-                format!("{} ready · Click any register row or ⌘K Palette", config.title),
+                format!("{} ready · Edit Target/Filter, toggle Auto-Poll, or press ⌘K", config.title),
                 None,
                 1_000,
                 None,
@@ -1232,8 +1500,10 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 }),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| NexaShellRoot { vm }))
-                .detach_and_log_err(cx);
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| NexaShellRoot::new(vm, window, cx))
+            })
+            .detach_and_log_err(cx);
         });
     Ok(())
 }
