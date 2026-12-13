@@ -265,6 +265,7 @@ fn main() -> anyhow::Result<()> {
             format!("[data-studio] executed safe query: {active_sql}"),
             format!("[data-studio] returned {} rows", page.rows.len()),
         ],
+        ..Default::default()
     };
 
     let eng_arc = Arc::new(Mutex::new(engine));

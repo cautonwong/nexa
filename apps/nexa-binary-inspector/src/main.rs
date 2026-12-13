@@ -254,6 +254,7 @@ fn inspect_file_to_live_data(
             format!("[binary-inspector] opened {} ({} bytes)", path.display(), raw.len()),
             format!("[binary-inspector] detected format: {format_kind}"),
         ],
+        ..Default::default()
     };
 
     Ok((live, summary_json))

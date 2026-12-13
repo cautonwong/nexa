@@ -191,6 +191,7 @@ fn main() -> anyhow::Result<()> {
             "[mission-control] SHA-256 hash chain verified across {} entries",
             mc.audit.len()
         )],
+        ..Default::default()
     };
 
     let mc_arc = Arc::new(Mutex::new(mc));

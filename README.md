@@ -160,9 +160,17 @@ cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
 - **`nexa-runtime::optimistic`（Linear 乐观 UI + 慢任务体验准则）**：`OptimisticStore` 本地瞬时响应并在服务端拒绝时精准回滚重放后续编辑；`SlowJobTracker` 支持分片流式结果、吞吐率诚实 ETA 与无阻塞取消。
 - **`TODAY_TODO.md`**：沉淀三波桌面 UI/UX 专业化路线图（Wave 1 已完成，Wave 2 `v12.5.0` / Wave 3 `v13.0.0` 就绪）。
 
-## v14.0.0 里程碑（跨平台稳定性、高频示波器、固件内存预算与隐私混合路由）
+## v15.0.0 里程碑（跨平台稳定性、高频示波器、固件内存预算与隐私混合路由）
 
 - **`nexa-core::flight_recorder`（Zed / Sentry 跨平台稳定性模式）**：有界环形 `FlightRecorder`（零后台静默上报）、`scrub_pii` 确定性脱敏（Bearer/API Key/password/邮箱/IPv4）与 `compute_crash_fingerprint` 跨平台 SHA-256 崩溃聚类指纹。
 - **`nexa-gpui::waveform`（Rerun.io / Saleae Logic 2 高频波形引擎）**：精确 LTTB（Largest-Triangle-Three-Buckets）降采样 + 像素列极值包络（`downsample_minmax_envelope`，单点尖峰绝不丢失）+ 带噪声滞回的示波器上升/下降沿触发器（`find_edge_trigger`）。
 - **`nexa-binary-inspector::mem_map`（STM32CubeIDE Build Analyzer 模式）**：ELF64 `SHF_ALLOC` 节区 Flash/SRAM 内存预算分析器（`--mem-map --flash-kb <N> --sram-kb <N>`），精准识别 `.text`/`.rodata`/`.data`/`.bss` 溢出与 Top-N 最大节区。
 - **`nexa-mcp::router`（企业隐私混合模型路由）**：`HybridModelRouter` 强制 `Restricted` 涉密数据仅路由至本地健康模型（本地不可用即 Fail-Closed 绝不泄露到云端）；云端回退前执行确定性密钥脱敏并按上下文与微美元单价择优路由。
+
+
+### v15.0.0 — `nexa-meter-studio` Real Native GPUI Desktop GUI (`--features gpui-host`)
+- **Zero-Placeholder Real GPUI Window**: Fixed `launch_desktop_host` live-data binding and wired `nexa-meter-studio` end-to-end into `gpui-kit` v0.13.0 with zero warnings under `--features gpui-host`.
+- **Interactive Telemetry Table + Contextual Inspector**: Click any register/frame row to dynamically update the right-hand Figma/Xcode-style `ContextualInspectorModel` with `NumericTabular` readings, alarm badges, and `"UI on top, CLI underneath"` copyable CLI equivalents.
+- **Live LTTB + MinMax Oscilloscope**: Real `LineChart` fed by 2,000-sample `downsample_lttb` + `downsample_minmax_envelope` + `find_edge_trigger` with one-click **Inject 385V Spike** & **Undo** toast recovery.
+- **Interactive Frecency `⌘K` Palette, Workspace Presets & Non-Blocking Toasts**: Clickable `FrecencyPaletteRanker` command palette, `WorkspacePresetManager` switcher (`Meter Debug` / `Stress` / `Capture` / `Reset`), Blender-style floating toast stack with Undo/Dismiss, `StatusBarJobCapsule` progress bar, and live 120Hz `FrameBudgetProfiler` readout.
+- **Launch Locally**: `cargo run -p nexa-meter-studio --features gpui-host`

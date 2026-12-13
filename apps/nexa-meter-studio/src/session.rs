@@ -174,7 +174,6 @@ pub fn probe_modbus_tcp(
     })
 }
 
-#[cfg(test)]
 pub fn serve_modbus_tcp_once(listener: &std::net::TcpListener, holding_regs: &[u16]) -> anyhow::Result<()> {
     let (mut stream, _) = listener.accept()?;
     let mut req = [0u8; 12];
