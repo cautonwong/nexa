@@ -79,6 +79,11 @@ impl SingleInstanceIpcServer {
             while flag.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        // On macOS/BSD, accepted sockets inherit O_NONBLOCK from the listener;
+                        // switch back to blocking with a bounded timeout so `read_line` does not
+                        // immediately fail with WouldBlock and close the peer with EPIPE.
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                         let mut reader = BufReader::new(stream);
                         let mut line = String::new();
                         if reader.read_line(&mut line).is_ok() {
