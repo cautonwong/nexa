@@ -1,13 +1,17 @@
-//! Real live application data binding & interactive action dispatch for GPUI desktop shells (v3.3).
+//! Real live application data binding & interactive action dispatch for GPUI desktop shells (v15.0).
 //!
 //! Connects real Rust domain engines (PCAP/ELF/HEX paging, SQLite queries,
-//! DL/T645 & Modbus polling, MCP 2026-07-28 approvals & SHA-256 audit chains)
-//! bidirectionally to the GPUI 120 FPS interface with live row filtering & selection.
+//! DL/T645 & Modbus & DLMS polling, LTTB waveform decimation, MCP 2026-07-28 approvals)
+//! bidirectionally to the GPUI 120 FPS interface with live row selection, contextual
+//! inspector, status-bar job capsules, and non-blocking undo toasts.
 
 use std::sync::Arc;
 
 use nexa_core::InspectorCardData;
 use serde::{Deserialize, Serialize};
+
+use crate::inspector::ContextualInspectorModel;
+use crate::notifications::StatusBarJobCapsule;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveDataRow {
@@ -46,9 +50,17 @@ pub struct LiveShellData {
     pub filter_query: String,
     pub chart_title: Option<String>,
     pub chart_badge: Option<String>,
+    #[serde(default)]
+    pub waveform_summary: Option<String>,
     pub chart_points: Vec<LiveChartPoint>,
     pub rows: Vec<LiveDataRow>,
     pub selected_row: Option<usize>,
+    #[serde(default)]
+    pub contextual_inspector: Option<ContextualInspectorModel>,
+    #[serde(default)]
+    pub active_job: Option<StatusBarJobCapsule>,
+    #[serde(default)]
+    pub undo_action_id: Option<String>,
     pub inspector_cards: Vec<InspectorCardData>,
     pub bottom_log_lines: Vec<String>,
 }
@@ -80,14 +92,15 @@ impl LiveShellData {
             .collect()
     }
 
-    /// Returns a structured Inspector card summarizing the currently selected row.
-
     /// Sorts `self.rows` by key, label, or natural numeric-first value ordering (e.g. `220.4 V` < `1280.0 V`).
     pub fn sort_rows_by(&mut self, field: LiveSortField, ascending: bool) {
         self.rows.sort_by(|a, b| {
             let ord = match field {
                 LiveSortField::Key => a.key.cmp(&b.key),
-                LiveSortField::Label => a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()),
+                LiveSortField::Label => a
+                    .label
+                    .to_ascii_lowercase()
+                    .cmp(&b.label.to_ascii_lowercase()),
                 LiveSortField::ValueNumericOrText => {
                     match (leading_number(&a.value), leading_number(&b.value)) {
                         (Some(na), Some(nb)) => na.total_cmp(&nb),
@@ -110,14 +123,23 @@ impl LiveShellData {
         })
     }
 
-
     /// Computes an O(1) virtualized viewport slice (plus overscan) when unfiltered, or exact filtered window when a query is active.
-    pub fn virtual_window(&self, scroll_row: usize, viewport_rows: usize, overscan: usize) -> VirtualWindowSlice<'_> {
+    pub fn virtual_window(
+        &self,
+        scroll_row: usize,
+        viewport_rows: usize,
+        overscan: usize,
+    ) -> VirtualWindowSlice<'_> {
         let q = self.filter_query.trim();
         if q.is_empty() {
             let total = self.rows.len();
             if total == 0 || viewport_rows == 0 {
-                return VirtualWindowSlice { total_filtered: total, start_idx: 0, end_idx: 0, rows: Vec::new() };
+                return VirtualWindowSlice {
+                    total_filtered: total,
+                    start_idx: 0,
+                    end_idx: 0,
+                    rows: Vec::new(),
+                };
             }
             let clamped_scroll = scroll_row.min(total.saturating_sub(1));
             let start = clamped_scroll.saturating_sub(overscan);
@@ -127,12 +149,22 @@ impl LiveShellData {
                 .enumerate()
                 .map(|(offset, r)| (start + offset, r))
                 .collect();
-            VirtualWindowSlice { total_filtered: total, start_idx: start, end_idx: end, rows }
+            VirtualWindowSlice {
+                total_filtered: total,
+                start_idx: start,
+                end_idx: end,
+                rows,
+            }
         } else {
             let filtered = self.filtered_rows();
             let total = filtered.len();
             if total == 0 || viewport_rows == 0 {
-                return VirtualWindowSlice { total_filtered: total, start_idx: 0, end_idx: 0, rows: Vec::new() };
+                return VirtualWindowSlice {
+                    total_filtered: total,
+                    start_idx: 0,
+                    end_idx: 0,
+                    rows: Vec::new(),
+                };
             }
             let clamped_scroll = scroll_row.min(total.saturating_sub(1));
             let start = clamped_scroll.saturating_sub(overscan);
@@ -146,6 +178,7 @@ impl LiveShellData {
         }
     }
 
+    /// Returns a structured Inspector card summarizing the currently selected row.
     pub fn selected_row_card(&self) -> Option<InspectorCardData> {
         let idx = self.selected_row?;
         let row = self.rows.get(idx)?;
@@ -163,8 +196,6 @@ impl LiveShellData {
     }
 }
 
-
-/// Column selector for sorting live data rows in GPUI tables.
 /// Virtualized visible viewport slice for large GPUI tables (100k+ rows without O(N) UI allocation).
 #[derive(Debug, Clone)]
 pub struct VirtualWindowSlice<'a> {
@@ -174,6 +205,7 @@ pub struct VirtualWindowSlice<'a> {
     pub rows: Vec<(usize, &'a LiveDataRow)>,
 }
 
+/// Column selector for sorting live data rows in GPUI tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveSortField {
     Key,
@@ -228,13 +260,39 @@ mod tests {
     fn sorts_rows_with_numeric_first_ordering_and_matches_toolbar_actions() {
         let mut data = LiveShellData {
             rows: vec![
-                LiveDataRow { key: "B".into(), label: "High".into(), value: "1000.5 V".into(), tag: None, highlight: false },
-                LiveDataRow { key: "A".into(), label: "Low".into(), value: "220.4 V".into(), tag: None, highlight: false },
-                LiveDataRow { key: "C".into(), label: "Mid".into(), value: "480.0 V".into(), tag: None, highlight: false },
+                LiveDataRow {
+                    key: "B".into(),
+                    label: "High".into(),
+                    value: "1000.5 V".into(),
+                    tag: None,
+                    highlight: false,
+                },
+                LiveDataRow {
+                    key: "A".into(),
+                    label: "Low".into(),
+                    value: "220.4 V".into(),
+                    tag: None,
+                    highlight: false,
+                },
+                LiveDataRow {
+                    key: "C".into(),
+                    label: "Mid".into(),
+                    value: "480.0 V".into(),
+                    tag: None,
+                    highlight: false,
+                },
             ],
             actions: vec![
-                LiveActionSpec { id: "export-csv".into(), label: "Export RFC-4180 CSV".into(), primary: true },
-                LiveActionSpec { id: "vacuum-backup".into(), label: "Online SQLite Backup".into(), primary: false },
+                LiveActionSpec {
+                    id: "export-csv".into(),
+                    label: "Export RFC-4180 CSV".into(),
+                    primary: true,
+                },
+                LiveActionSpec {
+                    id: "vacuum-backup".into(),
+                    label: "Online SQLite Backup".into(),
+                    primary: false,
+                },
             ],
             ..Default::default()
         };
@@ -263,7 +321,10 @@ mod tests {
                 highlight: false,
             })
             .collect();
-        let data = LiveShellData { rows, ..Default::default() };
+        let data = LiveShellData {
+            rows,
+            ..Default::default()
+        };
         let win = data.virtual_window(50_000, 30, 5);
         assert_eq!(win.total_filtered, 100_000);
         assert_eq!(win.start_idx, 49_995);

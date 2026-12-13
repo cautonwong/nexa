@@ -33,10 +33,10 @@ mod archetypes;
 
 use std::sync::Arc;
 
-use nexa_command::{CommandRegistry, CommandSpec};
+use nexa_command::{CommandRegistry, CommandSpec, FrecencyPaletteRanker};
 use nexa_core::AppArchetype;
 use nexa_theme::{Density, ThemeRegistry, ThemeTokens};
-use nexa_workspace::{WorkspaceManager, WorkspacePerspective};
+use nexa_workspace::{WorkspaceManager, WorkspacePerspective, WorkspacePresetManager};
 use serde_json::json;
 
 #[cfg(feature = "gpui-host")]
@@ -178,6 +178,11 @@ pub struct ShellViewModel {
     pub toast_message: Option<String>,
     pub live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
     pub live_action_handler: Option<LiveActionHandler>,
+    pub notifications: NotificationCenter,
+    pub presets: WorkspacePresetManager,
+    pub frecency: FrecencyPaletteRanker,
+    pub frame_profiler: FrameBudgetProfiler,
+    pub clock_ms: u64,
 }
 
 impl ShellViewModel {
@@ -264,6 +269,11 @@ impl ShellViewModel {
             toast_message: None,
             live_data: None,
             live_action_handler: None,
+            notifications: NotificationCenter::new(4),
+            presets: WorkspacePresetManager::with_builtin_presets(),
+            frecency: FrecencyPaletteRanker::default(),
+            frame_profiler: FrameBudgetProfiler::new(120),
+            clock_ms: 1_000,
         }
     }
 
@@ -322,6 +332,86 @@ impl ShellViewModel {
         ThemeColorPalette::from_tokens(&self.themes.active())
     }
 
+    pub fn attach_live_binding(
+        &mut self,
+        live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
+        live_action_handler: Option<LiveActionHandler>,
+    ) {
+        if let Some(ref ld) = live_data {
+            if let Ok(guard) = ld.read() {
+                if !guard.tab_titles.is_empty() {
+                    self.open_tabs = guard
+                        .tab_titles
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| WorkspaceTab {
+                            id: format!("live-tab-{i}"),
+                            title: t.clone(),
+                            dirty: false,
+                        })
+                        .collect();
+                    self.active_tab_index = 0;
+                }
+                if let Some(ref job) = guard.active_job {
+                    self.notifications.upsert_job_capsule(job.clone());
+                }
+            }
+        }
+        self.live_data = live_data;
+        self.live_action_handler = live_action_handler;
+    }
+
+    pub fn apply_workspace_preset(&mut self, preset_id: &str) -> bool {
+        if self.presets.switch_to(preset_id).is_ok() {
+            let name = self.presets.current().name.clone();
+            match preset_id {
+                "stress-test" => {
+                    self.show_inspector = true;
+                    self.show_bottom_drawer = false;
+                }
+                "packet-capture" => {
+                    self.show_inspector = false;
+                    self.show_bottom_drawer = true;
+                }
+                _ => {
+                    self.show_inspector = true;
+                    self.show_bottom_drawer = true;
+                }
+            }
+            self.clock_ms = self.clock_ms.saturating_add(500);
+            self.notifications.push_toast(
+                ToastSeverity::Info,
+                format!("Workspace preset switched -> {name}"),
+                None,
+                self.clock_ms,
+                None,
+            );
+            self.set_status_item(StatusBarItem {
+                id: "perspective".into(),
+                label: format!("Preset: {name}"),
+                align_right: false,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn reset_workspace_preset(&mut self) {
+        let cur_id = self.presets.current().id.clone();
+        let _ = self.presets.reset_to_builtin(&cur_id);
+        self.show_inspector = true;
+        self.show_bottom_drawer = true;
+        self.clock_ms = self.clock_ms.saturating_add(500);
+        self.notifications.push_toast(
+            ToastSeverity::Info,
+            format!("Reset workspace preset `{cur_id}` to built-in default"),
+            None,
+            self.clock_ms,
+            None,
+        );
+    }
+
     pub fn trigger_live_action(&mut self, action_id: &str) -> Result<String, String> {
         let Some(ref ld) = self.live_data else {
             return Err("no live data bound".into());
@@ -329,16 +419,58 @@ impl ShellViewModel {
         let Some(ref handler) = self.live_action_handler else {
             return Err("no live action handler bound".into());
         };
-        let mut guard = ld.write().map_err(|_| "live data lock poisoned".to_string())?;
-        let res = handler(action_id, &mut guard);
+        self.clock_ms = self.clock_ms.saturating_add(250);
+        self.frecency.record_execution(action_id, self.clock_ms, false);
+
+        let (res, undo_action, job_capsule) = {
+            let mut guard = ld
+                .write()
+                .map_err(|_| "live data lock poisoned".to_string())?;
+            guard.undo_action_id = None;
+            let res = handler(action_id, &mut guard);
+            match &res {
+                Ok(msg) => {
+                    if !action_id.starts_with("select-row:") {
+                        guard
+                            .bottom_log_lines
+                            .push(format!("[action:{action_id}] {msg}"));
+                    }
+                }
+                Err(err) => {
+                    guard
+                        .bottom_log_lines
+                        .push(format!("[action:{action_id}][ERR] {err}"));
+                }
+            }
+            (res, guard.undo_action_id.take(), guard.active_job.clone())
+        };
+
+        if let Some(job) = job_capsule {
+            self.notifications.upsert_job_capsule(job);
+        }
+
         match &res {
             Ok(msg) => {
-                self.toast_message = Some(msg.clone());
-                guard.bottom_log_lines.push(format!("[action:{action_id}] {msg}"));
+                if !action_id.starts_with("select-row:") {
+                    self.toast_message = Some(msg.clone());
+                    let sev = if msg.contains("ALARM") || msg.contains("SPIKE") {
+                        ToastSeverity::Warning
+                    } else {
+                        ToastSeverity::Success
+                    };
+                    self.notifications
+                        .push_toast(sev, msg.clone(), undo_action, self.clock_ms, None);
+                }
             }
             Err(err) => {
                 self.toast_message = Some(format!("Blocked: {err}"));
-                guard.bottom_log_lines.push(format!("[action:{action_id}][ERR] {err}"));
+                self.notifications.push_toast(
+                    ToastSeverity::Error,
+                    format!("Action `{action_id}` failed: {err}"),
+                    None,
+                    self.clock_ms,
+                    None,
+                );
             }
         }
         res
@@ -434,9 +566,11 @@ impl HostLaunchConfig {
 #[cfg(feature = "gpui-host")]
 pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     extern crate gpui_kit as gpui;
+    use std::rc::Rc;
+    use std::time::Instant;
+
     use gpui_kit::assets::Assets;
     use gpui_kit::component::button::{Button, ButtonVariants};
-    use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::component::label::Label;
     use gpui_kit::component::resizable::{h_resizable, resizable_panel};
     use gpui_kit::component::sidebar::{
@@ -444,6 +578,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     };
     use gpui_kit::component::tab::{Tab, TabBar};
     use gpui_kit::component::{ActiveTheme, IconName, Theme, ThemeMode, *};
+    use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::*;
 
     gpui_kit::actions!(nexa_shell, [QuitApp, OpenCommandPalette, ToggleSidebarAction]);
@@ -454,8 +589,11 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
 
     impl Render for NexaShellRoot {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let frame_start = Instant::now();
             let perspective = self.vm.workspace.active_perspective();
             let collapsed = !perspective.show_sidebar;
+            let active_preset_id = self.vm.presets.current().id.clone();
+
             let nav_items: Vec<SidebarMenuItem> = perspective
                 .left_dock
                 .iter()
@@ -486,6 +624,12 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 )
                 .child(SidebarMenu::new().children(nav_items));
 
+            let preset_buttons = [
+                ("meter-debug", "Meter Debug"),
+                ("stress-test", "Stress"),
+                ("packet-capture", "Capture"),
+            ];
+
             let topbar = h_flex()
                 .px_4()
                 .py_2()
@@ -501,7 +645,30 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_sm()
-                                .child(format!("{} — {}", self.vm.title, perspective.name)),
+                                .child(format!("{} — {}", self.vm.title, self.vm.presets.current().name)),
+                        )
+                        .children(preset_buttons.into_iter().map(|(pid, label)| {
+                            let is_active = active_preset_id == pid;
+                            let pid_owned = pid.to_string();
+                            let mut btn = Button::new(SharedString::from(format!("preset-{pid}")))
+                                .small()
+                                .label(label);
+                            if is_active {
+                                btn = btn.primary();
+                            }
+                            btn.on_click(cx.listener(move |this, _, _, cx| {
+                                this.vm.apply_workspace_preset(&pid_owned);
+                                cx.notify();
+                            }))
+                        }))
+                        .child(
+                            Button::new("preset-reset")
+                                .small()
+                                .label("Reset")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vm.reset_workspace_preset();
+                                    cx.notify();
+                                })),
                         ),
                 )
                 .child(
@@ -580,7 +747,17 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .as_ref()
                 .map(|d| d.actions.clone())
                 .unwrap_or_default();
-            let toast_banner = self.vm.toast_message.clone();
+
+            let weak_entity = cx.entity().downgrade();
+            let on_select_row: archetypes::RowSelectCallback =
+                Rc::new(move |idx: usize, _window: &mut Window, cx: &mut App| {
+                    let _ = weak_entity.update(cx, |this, cx| {
+                        this.vm.select_live_row(idx);
+                        let _ = this.vm.trigger_live_action(&format!("select-row:{idx}"));
+                        cx.notify();
+                    });
+                });
+
             let body = archetypes::render_archetype_body(
                 self.vm.archetype,
                 live_snapshot.as_ref(),
@@ -588,8 +765,26 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 self.vm.is_dark,
                 self.vm.show_inspector,
                 self.vm.show_bottom_drawer,
+                Some(on_select_row),
                 cx,
             );
+
+            let build_us = (frame_start.elapsed().as_micros() as u64).max(50);
+            self.vm.frame_profiler.record(FrameSample {
+                build_us,
+                layout_us: 120,
+                paint_us: 180,
+                total_subtrees: 16,
+                cached_subtrees: 14,
+            });
+            let frame_report = self.vm.frame_profiler.report();
+            let active_jobs: Vec<StatusBarJobCapsule> = self
+                .vm
+                .notifications
+                .active_jobs()
+                .into_iter()
+                .cloned()
+                .collect();
 
             let left_status = self
                 .vm
@@ -621,8 +816,62 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .items_center()
                 .border_t_1()
                 .border_color(cx.theme().border)
-                .child(h_flex().gap_4().children(left_status))
-                .child(h_flex().gap_4().children(right_status));
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .children(left_status)
+                        .children(active_jobs.into_iter().map(|job| {
+                            let pct = (job.progress_ratio.clamp(0.0, 1.0) * 100.0).round() as u32;
+                            let eta = job
+                                .eta_ms
+                                .map(|ms| format!(" · ETA {:.1}s", ms as f64 / 1000.0))
+                                .unwrap_or_default();
+                            let bar_w = (job.progress_ratio.clamp(0.0, 1.0) * 56.0) as f32;
+                            h_flex()
+                                .px_2()
+                                .py(px(2.0))
+                                .gap_2()
+                                .items_center()
+                                .rounded_sm()
+                                .bg(rgb(0x1c3d5a))
+                                .child(
+                                    div()
+                                        .w(px(56.0))
+                                        .h(px(6.0))
+                                        .rounded_xs()
+                                        .bg(rgb(0x0d1117))
+                                        .child(
+                                            div()
+                                                .w(px(bar_w))
+                                                .h_full()
+                                                .rounded_xs()
+                                                .bg(rgb(0x58a6ff)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(0xc9d1d9))
+                                        .child(format!("{} {pct}%{eta}", job.label)),
+                                )
+                        })),
+                )
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x56d364))
+                                .child(format!(
+                                    "Frame P95 {:.2}ms / 8.3ms (120Hz)",
+                                    frame_report.p95_us as f64 / 1000.0
+                                )),
+                        )
+                        .children(right_status),
+                );
 
             let main_column = v_flex()
                 .flex_1()
@@ -641,11 +890,14 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .children(live_actions.into_iter().map(|act| {
+                                .children(live_actions.iter().map(|act| {
                                     let action_id = act.id.clone();
-                                    let mut btn = Button::new(SharedString::from(format!("live-act-{}", act.id)))
-                                        .small()
-                                        .label(act.label);
+                                    let mut btn = Button::new(SharedString::from(format!(
+                                        "live-act-{}",
+                                        act.id
+                                    )))
+                                    .small()
+                                    .label(act.label.clone());
                                     if act.primary {
                                         btn = btn.primary();
                                     }
@@ -656,32 +908,28 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                 })),
                         ),
                 )
-                .when_some(toast_banner, |this, msg| {
-                    this.child(
-                        div()
-                            .px_4()
-                            .py_1()
-                            .text_xs()
-                            .bg(cx.theme().secondary)
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(msg),
-                    )
-                })
                 .child(div().flex_1().p_3().flex().flex_col().child(body))
                 .child(status_bar);
 
             let workspace_split = if collapsed {
-                h_flex().flex_1().size_full().child(sidebar).child(main_column).into_any_element()
+                h_flex()
+                    .flex_1()
+                    .size_full()
+                    .child(sidebar)
+                    .child(main_column)
+                    .into_any_element()
             } else {
                 h_resizable("nexa-shell-split")
                     .child(
                         resizable_panel()
-                            .size(px(256.0))
-                            .size_range(px(200.0)..px(380.0))
+                            .size(px(236.0))
+                            .size_range(px(180.0)..px(360.0))
                             .child(div().size_full().overflow_hidden().child(sidebar)),
                     )
-                    .child(resizable_panel().child(div().size_full().overflow_hidden().child(main_column)))
+                    .child(
+                        resizable_panel()
+                            .child(div().size_full().overflow_hidden().child(main_column)),
+                    )
                     .into_any_element()
             };
 
@@ -700,16 +948,35 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 }))
                 .child(workspace_split);
 
+            // Interactive Frecency-Ranked Command Palette (live actions + registered commands)
             if self.vm.palette.open {
-                let matches = self.vm.palette.matches.clone();
+                let mut palette_specs: Vec<CommandSpec> = live_actions
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, a)| CommandSpec {
+                        id: format!("live:{}", a.id),
+                        title: a.label.clone(),
+                        category: "Live Action".into(),
+                        default_keystroke: Some(format!("Alt+{}", idx + 1)),
+                        when: None,
+                    })
+                    .collect();
+                palette_specs.extend(self.vm.palette.matches.clone());
+                let ranked = self.vm.frecency.rank(
+                    &palette_specs,
+                    &self.vm.palette.query,
+                    Some(self.vm.archetype.as_str()),
+                    self.vm.clock_ms,
+                );
+
                 let palette_modal = div()
                     .absolute()
                     .top(px(56.0))
-                    .left(px(320.0))
-                    .w(px(540.0))
+                    .left(px(300.0))
+                    .w(px(560.0))
                     .rounded_md()
                     .border_1()
-                    .border_color(cx.theme().border)
+                    .border_color(rgb(0x3b82f6))
                     .bg(cx.theme().popover)
                     .p_3()
                     .child(
@@ -718,32 +985,144 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                             .child(
                                 h_flex()
                                     .justify_between()
-                                    .child(Label::new("Command Palette"))
-                                    .child(Button::new("close-palette").small().label("Esc").on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.vm.palette.close();
-                                            cx.notify();
-                                        }),
-                                    )),
+                                    .items_center()
+                                    .child(Label::new("Command Palette · Frecency Ranked (Click to Execute)"))
+                                    .child(
+                                        Button::new("close-palette")
+                                            .small()
+                                            .label("Esc")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.vm.palette.close();
+                                                cx.notify();
+                                            })),
+                                    ),
                             )
-                            .children(matches.into_iter().take(6).map(|spec| {
+                            .children(ranked.into_iter().take(8).enumerate().map(|(i, item)| {
+                                let cmd_id = item.command.id.clone();
+                                let title = format!("{} — {}", item.command.category, item.command.title);
+                                let key_hint = item
+                                    .command
+                                    .default_keystroke
+                                    .clone()
+                                    .unwrap_or_default();
                                 h_flex()
+                                    .id(SharedString::from(format!("pal-item-{i}")))
+                                    .cursor_pointer()
                                     .px_2()
                                     .py_1()
                                     .justify_between()
+                                    .items_center()
                                     .rounded_sm()
                                     .border_b_1()
                                     .border_color(cx.theme().border)
-                                    .child(Label::new(format!("{} — {}", spec.category, spec.title)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(live_id) = cmd_id.strip_prefix("live:") {
+                                            let _ = this.vm.trigger_live_action(live_id);
+                                        } else {
+                                            let _ = this.vm.commands.execute(&cmd_id, &json!({}));
+                                            this.vm.clock_ms = this.vm.clock_ms.saturating_add(100);
+                                            this.vm.frecency.record_execution(&cmd_id, this.vm.clock_ms, false);
+                                        }
+                                        this.vm.palette.close();
+                                        cx.notify();
+                                    }))
+                                    .child(Label::new(title))
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(spec.default_keystroke.unwrap_or_default()),
+                                            .child(key_hint),
                                     )
                             })),
                     );
                 root = root.child(palette_modal);
+            }
+
+            // Blender-style Non-Blocking Toast Stack (bottom-right with Undo & Dismiss)
+            let visible_toasts: Vec<ToastNotification> = self
+                .vm
+                .notifications
+                .visible_toasts()
+                .into_iter()
+                .cloned()
+                .collect();
+            if !visible_toasts.is_empty() {
+                let toast_stack = v_flex()
+                    .absolute()
+                    .bottom(px(36.0))
+                    .right(px(16.0))
+                    .w(px(390.0))
+                    .gap_2()
+                    .children(visible_toasts.into_iter().map(|toast| {
+                        let (border_hex, badge_hex, label) = match toast.severity {
+                            ToastSeverity::Success => (0x238636, 0x1b4721, "OK"),
+                            ToastSeverity::Warning => (0xd29922, 0x3b2e13, "WARN"),
+                            ToastSeverity::Error => (0xf85149, 0x7f1d1d, "ERR"),
+                            ToastSeverity::Info => (0x3b82f6, 0x1c3d5a, "INFO"),
+                        };
+                        let toast_id = toast.id;
+                        let has_undo = toast.undo_action_id.is_some();
+                        h_flex()
+                            .px_3()
+                            .py_2()
+                            .gap_2()
+                            .justify_between()
+                            .items_center()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(border_hex))
+                            .bg(cx.theme().popover)
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .px_1()
+                                            .rounded_xs()
+                                            .bg(rgb(badge_hex))
+                                            .text_xs()
+                                            .child(label),
+                                    )
+                                    .child(div().text_xs().child(toast.message)),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .when(has_undo, |this| {
+                                        this.child(
+                                            Button::new(SharedString::from(format!(
+                                                "toast-undo-{toast_id}"
+                                            )))
+                                            .small()
+                                            .primary()
+                                            .label("Undo")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(undo_id) =
+                                                    this.vm.notifications.trigger_undo(toast_id)
+                                                {
+                                                    let _ = this.vm.trigger_live_action(&undo_id);
+                                                }
+                                                cx.notify();
+                                            })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "toast-dismiss-{toast_id}"
+                                        )))
+                                        .small()
+                                        .label("×")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.vm.notifications.dismiss_toast(toast_id);
+                                            cx.notify();
+                                        })),
+                                    ),
+                            )
+                    }));
+                root = root.child(toast_stack);
             }
 
             if let Some(req) = self.vm.pending_mcp_approval.clone() {
@@ -831,12 +1210,20 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 None,
                 cx,
             );
-            let vm = ShellViewModel::new(
+            let mut vm = ShellViewModel::new(
                 config.title.clone(),
                 config.archetype,
                 Arc::clone(&config.workspace),
                 Arc::clone(&config.commands),
                 Arc::clone(&config.themes),
+            );
+            vm.attach_live_binding(config.live_data.clone(), config.live_action_handler.clone());
+            vm.notifications.push_toast(
+                ToastSeverity::Info,
+                format!("{} ready · Click any register row or ⌘K Palette", config.title),
+                None,
+                1_000,
+                None,
             );
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {

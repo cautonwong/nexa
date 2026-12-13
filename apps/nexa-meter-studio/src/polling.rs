@@ -171,7 +171,6 @@ pub fn execute_tcp_poll_template(
 
 /// Formats a polled telemetry register using fixed-width `tabular-nums` alignment
 /// so 20+ live registers refresh on screen without horizontal column jitter.
-#[cfg(test)]
 pub fn format_tabular_telemetry_row(pt: &PolledPointResult) -> String {
     format!(
         "0x{:04X} | {:<18} | {:>10.2} {:<4} | {:<10}",
@@ -181,12 +180,10 @@ pub fn format_tabular_telemetry_row(pt: &PolledPointResult) -> String {
 
 /// High-density batch meter scanner backed by `nexa-runtime::SlowJobTracker`,
 /// streaming partial register readings with honest ETA and non-blocking cancel.
-#[cfg(test)]
 pub struct BatchMeterScanner {
     tracker: SlowJobTracker<PolledPointResult>,
 }
 
-#[cfg(test)]
 impl BatchMeterScanner {
     pub fn start(job_id: impl Into<String>, total_registers: u64, started_ms: u64) -> Self {
         Self {
@@ -198,6 +195,7 @@ impl BatchMeterScanner {
         self.tracker.push_partial(1, reading);
     }
 
+    #[allow(dead_code)]
     pub fn cancel(&mut self) {
         self.tracker.cancel();
     }

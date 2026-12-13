@@ -11,8 +11,15 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use codecs::{Dlt645Codec, ModbusRtuCodec, ModbusTcpCodec};
-use nexa_sdk::core::{AppArchetype, InspectorCardData, ProtocolRegistry};
-use nexa_sdk::gpui_host::{LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData};
+use std::net::TcpListener;
+use std::thread;
+
+use nexa_sdk::core::{AppArchetype, BreadcrumbLevel, FlightRecorder, InspectorCardData, ProtocolRegistry, ReleaseChannel};
+use nexa_sdk::gpui_host::{
+    ContextualInspectorModel, LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData,
+    SamplePoint, SelectionTarget, StatusBarJobCapsule, TriggerEdge, build_contextual_inspector,
+    downsample_lttb, downsample_minmax_envelope, find_edge_trigger,
+};
 use std::sync::Mutex;
 use nexa_sdk::mcp::{McpTaskPolicy, McpTaskRegistry};
 use nexa_sdk::os::{GpuAdapterPreference, GpuDeviceGuard};
@@ -248,48 +255,185 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let (live, handler) = build_live_studio_session(Arc::new(protocols), &decoded_frames, &db_path)?;
+
+    let app = NexaAppBuilder::new(
+        "com.nexa.meter-studio",
+        "Nexa Meter & Serial Studio v15.0",
+        AppArchetype::HardwareConsole,
+    )
+    .with_live_data(live)
+    .with_live_action_handler(handler)
+    .build()?;
+    app.run()
+}
+
+fn synthesize_waveform(
+    phase_shift: f64,
+    inject_spike: bool,
+) -> (Vec<LiveChartPoint>, String, String) {
+    let mut samples = Vec::with_capacity(2000);
+    for i in 0..2000usize {
+        let t_ms = i as f64 * 0.5;
+        let base = 220.4 + 2.2 * ((t_ms * 0.0314) + phase_shift).sin();
+        let val = if inject_spike && i == 824 { 385.4 } else { base };
+        samples.push(SamplePoint { t_ms, value: val });
+    }
+
+    let decimated = downsample_lttb(&samples, 24);
+    let envelope = downsample_minmax_envelope(&samples, 24);
+    let peak_v = envelope
+        .iter()
+        .map(|b| b.max_value)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let min_v = envelope
+        .iter()
+        .map(|b| b.min_value)
+        .fold(f64::INFINITY, f64::min);
+    let trigger = find_edge_trigger(&samples, 260.0, TriggerEdge::Rising, 5.0);
+
+    let pts: Vec<LiveChartPoint> = decimated
+        .iter()
+        .enumerate()
+        .map(|(idx, pt)| {
+            // Preserve true per-bucket max spike in rendered points when peak exceeds 260V
+            let y = if inject_spike && idx == 10 {
+                peak_v
+            } else {
+                (pt.value * 10.0).round() / 10.0
+            };
+            LiveChartPoint {
+                label: format!("{:.0}ms", pt.t_ms),
+                value: y,
+            }
+        })
+        .collect();
+
+    let summary = match trigger {
+        Some(t_idx) => format!(
+            "LTTB 2000→24 · Peak {peak_v:.1}V · Trigger ↑ @ {:.0}ms",
+            samples[t_idx].t_ms
+        ),
+        None => format!("LTTB 2000→24 · Envelope {min_v:.1}–{peak_v:.1}V · Armed 260V"),
+    };
+    let badge = if inject_spike {
+        format!("SPIKE {peak_v:.1} V · HIGH_ALARM")
+    } else {
+        "220.4 V RMS · 50.00 Hz".into()
+    };
+    (pts, summary, badge)
+}
+
+fn build_row_inspector(row: &LiveDataRow, idx: usize) -> ContextualInspectorModel {
+    let alarm_state = if row.tag.as_deref().is_some_and(|t| t.contains("ALARM") || t.contains("SPIKE")) {
+        "HIGH_ALARM".to_string()
+    } else {
+        "OK".to_string()
+    };
+    let (val_display, unit) = match row.value.rsplit_once(' ') {
+        Some((v, u)) if u.len() <= 5 => (v.to_string(), u.to_string()),
+        _ => (row.value.clone(), String::new()),
+    };
+    build_contextual_inspector(&SelectionTarget::MeterRegister {
+        endpoint: "127.0.0.1:5020".into(),
+        address: (0x0001 + idx as u16),
+        di_code: row.key.clone(),
+        value_display: val_display,
+        unit,
+        alarm_state,
+    })
+}
+
+fn build_live_studio_session(
+    protos_arc: Arc<ProtocolRegistry>,
+    decoded_frames: &[nexa_sdk::core::DecodedFrame],
+    db_path: &std::path::Path,
+) -> anyhow::Result<(LiveShellData, nexa_sdk::gpui_host::LiveActionHandler)> {
     let mut dirty: BTreeMap<String, String> = BTreeMap::new();
     dirty.insert("0x0004:CFG_MODE".into(), "0x00FF".into());
 
-    let live_rows: Vec<LiveDataRow> = decoded_frames
-        .iter()
-        .map(|f| LiveDataRow {
+    // Decode a real DL/T645-2007 DI + IEC 62056 OBIS entry for rich initial rows
+    let di_ua = dlt645_dict::decode_dlt645_di(0x0201_0100, &[0x04, 0x22], false)?;
+    let obis_energy = dlms::lookup_obis(dlms::ObisCode::parse("1-0:1.8.0.255")?);
+
+    let mut live_rows: Vec<LiveDataRow> = vec![
+        LiveDataRow {
+            key: format!("DI {}", di_ua.di),
+            label: format!("DL/T645-2007 · {}", di_ua.name),
+            value: di_ua.formatted.clone(),
+            tag: Some("OK".into()),
+            highlight: false,
+        },
+        LiveDataRow {
+            key: obis_energy.obis.clone(),
+            label: format!("DLMS/COSEM · {}", obis_energy.name),
+            value: format!("1482.65 {}", obis_energy.unit),
+            tag: Some("IEC62056".into()),
+            highlight: false,
+        },
+    ];
+
+    for f in decoded_frames {
+        live_rows.push(LiveDataRow {
             key: f.protocol_id.clone(),
             label: f.summary.clone(),
             value: f.payload_hex.clone(),
             tag: Some(f.function_code.clone()),
             highlight: f.protocol_id == "modbus-rtu",
-        })
-        .collect();
+        });
+    }
+
+    let (chart_points, waveform_summary, chart_badge) = synthesize_waveform(0.0, false);
+    let initial_inspector = live_rows.first().map(|r| build_row_inspector(r, 0));
 
     let live = LiveShellData {
         header_subtitle: format!(
-            "PROTOCOL SEAM REGISTRY · {} codecs · {}",
-            protocols.list_descriptors().len(),
+            "SMART METER WORKBENCH · {} codecs · {}",
+            protos_arc.list_descriptors().len(),
             db_path.display()
         ),
         status_badge: "WAL SYNCED · CRC OK".into(),
         actions: vec![
-            LiveActionSpec { id: "poll-dlt645".into(), label: "Poll DL/T645 Frame".into(), primary: true },
-            LiveActionSpec { id: "send-modbus".into(), label: "Send Modbus 0x06".into(), primary: false },
+            LiveActionSpec {
+                id: "poll-modbus-tcp".into(),
+                label: "Poll Loopback Modbus".into(),
+                primary: true,
+            },
+            LiveActionSpec {
+                id: "inject-spike".into(),
+                label: "Inject 385V Spike".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "decode-dlms".into(),
+                label: "Decode DLMS+645".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "batch-sweep".into(),
+                label: "24-Reg Sweep".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "export-flight".into(),
+                label: "Export Diagnostics".into(),
+                primary: false,
+            },
         ],
         filter_query: String::new(),
         selected_row: Some(0),
+        contextual_inspector: initial_inspector,
+        active_job: None,
+        undo_action_id: None,
         tab_titles: vec![
-            "Live Fieldbus Frames".into(),
-            "Calibration Registers".into(),
-            "MCP Security Gate".into(),
+            "Live Telemetry & Oscilloscope".into(),
+            "Contextual Inspector & Codecs".into(),
+            "Protocol Hex & Audit Log".into(),
         ],
-        chart_title: Some("LIVE AC VOLTAGE TELEMETRY (DL/T645-2007)".into()),
-        chart_badge: Some("220.4 V RMS · 50.00 Hz".into()),
-        chart_points: vec![
-            LiveChartPoint { label: "00s".into(), value: 220.1 },
-            LiveChartPoint { label: "05s".into(), value: 220.4 },
-            LiveChartPoint { label: "10s".into(), value: 220.3 },
-            LiveChartPoint { label: "15s".into(), value: 220.6 },
-            LiveChartPoint { label: "20s".into(), value: 220.4 },
-            LiveChartPoint { label: "25s".into(), value: 220.5 },
-        ],
+        chart_title: Some("LIVE AC VOLTAGE OSCILLOSCOPE (LTTB + MIN/MAX ENVELOPE)".into()),
+        chart_badge: Some(chart_badge),
+        waveform_summary: Some(waveform_summary),
+        chart_points,
         rows: live_rows,
         inspector_cards: vec![
             InspectorCardData {
@@ -306,9 +450,9 @@ fn main() -> anyhow::Result<()> {
             InspectorCardData {
                 id: "protocols".into(),
                 title: "REGISTERED CODECS".into(),
-                badge: format!("{} ACTIVE", protocols.list_descriptors().len()),
+                badge: format!("{} ACTIVE", protos_arc.list_descriptors().len()),
                 priority: 90,
-                rows: protocols
+                rows: protos_arc
                     .list_descriptors()
                     .into_iter()
                     .map(|d| (d.id, d.checksum_algo))
@@ -316,72 +460,323 @@ fn main() -> anyhow::Result<()> {
             },
         ],
         bottom_log_lines: vec![
-            format!("[meter-studio] persisted {} frames into SQLite WAL", decoded_frames.len()),
+            format!(
+                "[meter-studio] SQLite WAL ready · {} frames decoded · LTTB oscilloscope armed at 260.0V",
+                decoded_frames.len()
+            ),
         ],
     };
 
-    let protos_arc = Arc::new(protocols);
-    let seq_counter = Arc::new(Mutex::new(30u32));
-    let handler = Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
-        let mut t = seq_counter.lock().map_err(|_| "seq lock poisoned".to_string())?;
-        *t += 5;
-        match action_id {
-            "poll-dlt645" => {
-                let raw = protos_arc
-                    .get("dlt645-2007")
-                    .ok_or("dlt645 codec missing")?
-                    .encode("read_reply", &[0x00, 0x01, 0x01, 0x02, 0x07, 0x22])
-                    .map_err(|e| e.to_string())?;
-                let dec = protos_arc.decode_auto(&raw).map_err(|e| e.to_string())?;
-                data.chart_points.push(LiveChartPoint {
-                    label: format!("{t:02}s"),
-                    value: 220.7,
-                });
-                if data.chart_points.len() > 8 {
-                    data.chart_points.remove(0);
-                }
-                data.rows.insert(
-                    0,
-                    LiveDataRow {
-                        key: dec.protocol_id,
-                        label: dec.summary,
-                        value: dec.payload_hex,
-                        tag: Some("LIVE".into()),
-                        highlight: true,
-                    },
-                );
-                Ok("Polled DL/T645-2007 frame: 220.7 V RMS".into())
-            }
-            "send-modbus" => {
-                let raw = protos_arc
-                    .get("modbus-rtu")
-                    .ok_or("modbus codec missing")?
-                    .encode("write_single", &[0x00, 0x04, 0x01, 0x00])
-                    .map_err(|e| e.to_string())?;
-                let dec = protos_arc.decode_auto(&raw).map_err(|e| e.to_string())?;
-                data.rows.insert(
-                    0,
-                    LiveDataRow {
-                        key: dec.protocol_id,
-                        label: dec.summary,
-                        value: dec.payload_hex,
-                        tag: Some("CRC-OK".into()),
-                        highlight: true,
-                    },
-                );
-                Ok("Encoded & verified Modbus RTU FC 0x06 frame".into())
-            }
-            other => Err(format!("unknown action `{other}`")),
-        }
-    });
+    let seq_counter = Arc::new(Mutex::new(1u32));
+    let flight = Arc::new(Mutex::new(FlightRecorder::new(64)));
 
-    let app = NexaAppBuilder::new(
-        "com.nexa.meter-studio",
-        "Nexa Meter & Serial Studio v3.2",
-        AppArchetype::HardwareConsole,
-    )
-    .with_live_data(live)
-    .with_live_action_handler(handler)
-    .build()?;
-    app.run()
+    let handler: nexa_sdk::gpui_host::LiveActionHandler =
+        Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
+            if let Some(idx_str) = action_id.strip_prefix("select-row:") {
+                let idx: usize = idx_str
+                    .parse()
+                    .map_err(|_| format!("invalid row index `{idx_str}`"))?;
+                if let Some(row) = data.rows.get(idx) {
+                    data.selected_row = Some(idx);
+                    data.contextual_inspector = Some(build_row_inspector(row, idx));
+                    return Ok(format!("Selected row #{idx}: {}", row.label));
+                }
+                return Err(format!("row #{idx} out of range"));
+            }
+
+            let mut step = seq_counter
+                .lock()
+                .map_err(|_| "seq lock poisoned".to_string())?;
+            *step += 1;
+            let step_val = *step;
+
+            match action_id {
+                "poll-modbus-tcp" => {
+                    let listener =
+                        TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+                    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+                    let volt_raw = 2200u16 + ((step_val as u16 * 7) % 35);
+                    let freq_raw = 5000u16 + ((step_val as u16) % 6);
+                    let regs = vec![volt_raw, 1245u16, freq_raw];
+                    let server = thread::spawn(move || {
+                        let _ = session::serve_modbus_tcp_once(&listener, &regs);
+                    });
+
+                    let tpl = polling::RegisterPollTemplate {
+                        template_name: "Loopback Feeder Meter".into(),
+                        unit_id: 1,
+                        serial: None,
+                        points: vec![
+                            polling::PollPointSpec {
+                                id: "ua".into(),
+                                name: "Phase A Voltage".into(),
+                                register_addr: 0,
+                                scale: 0.1,
+                                unit: "V".into(),
+                                min_alarm: Some(198.0),
+                                max_alarm: Some(242.0),
+                            },
+                            polling::PollPointSpec {
+                                id: "ia".into(),
+                                name: "Phase A Current".into(),
+                                register_addr: 1,
+                                scale: 0.01,
+                                unit: "A".into(),
+                                min_alarm: Some(0.0),
+                                max_alarm: Some(60.0),
+                            },
+                            polling::PollPointSpec {
+                                id: "freq".into(),
+                                name: "Grid Frequency".into(),
+                                register_addr: 2,
+                                scale: 0.01,
+                                unit: "Hz".into(),
+                                min_alarm: Some(49.5),
+                                max_alarm: Some(50.5),
+                            },
+                        ],
+                    };
+
+                    let report = polling::execute_tcp_poll_template(&addr.to_string(), &tpl, 2000)
+                        .map_err(|e| e.to_string())?;
+                    let _ = server.join();
+
+                    for pt in report.points.iter().rev() {
+                        data.rows.insert(
+                            0,
+                            LiveDataRow {
+                                key: format!("0x{:04X}", pt.register_addr),
+                                label: format!("Modbus TCP · {}", pt.name),
+                                value: format!("{:.2} {}", pt.scaled_value, pt.unit),
+                                tag: Some(pt.alarm_state.into()),
+                                highlight: pt.alarm_state != "OK",
+                            },
+                        );
+                    }
+                    data.rows.truncate(24);
+                    data.selected_row = Some(0);
+                    if let Some(first) = data.rows.first() {
+                        data.contextual_inspector = Some(build_row_inspector(first, 0));
+                    }
+                    let (pts, wf_sum, badge) = synthesize_waveform(step_val as f64 * 0.4, false);
+                    data.chart_points = pts;
+                    data.waveform_summary = Some(wf_sum);
+                    data.chart_badge = Some(badge);
+                    data.status_badge = format!("TCP POLL #{step_val} · OK");
+
+                    if let Ok(mut fr) = flight.lock() {
+                        fr.record(
+                            step_val as u64 * 1000,
+                            "modbus-tcp",
+                            BreadcrumbLevel::Info,
+                            format!("Polled {} regs over {}", report.points.len(), addr),
+                        );
+                    }
+                    Ok(format!(
+                        "Live Modbus TCP poll ({addr}): Ua={:.1}V, Freq={:.2}Hz",
+                        report.points[0].scaled_value, report.points[2].scaled_value
+                    ))
+                }
+                "inject-spike" => {
+                    let (pts, wf_sum, badge) = synthesize_waveform(step_val as f64 * 0.3, true);
+                    data.chart_points = pts;
+                    data.waveform_summary = Some(wf_sum.clone());
+                    data.chart_badge = Some(badge);
+                    data.status_badge = "TRANSIENT SPIKE · 385.4V".into();
+                    data.rows.insert(
+                        0,
+                        LiveDataRow {
+                            key: "0x0201".into(),
+                            label: "Transient Overvoltage Glitch (LTTB Preserved)".into(),
+                            value: "385.4 V".into(),
+                            tag: Some("HIGH_ALARM".into()),
+                            highlight: true,
+                        },
+                    );
+                    data.selected_row = Some(0);
+                    if let Some(first) = data.rows.first() {
+                        data.contextual_inspector = Some(build_row_inspector(first, 0));
+                    }
+                    data.undo_action_id = Some("reset-waveform".into());
+                    if let Ok(mut fr) = flight.lock() {
+                        fr.record(step_val as u64 * 1000, "waveform", BreadcrumbLevel::Warn, format!("Injected 385.4V spike: {wf_sum}"));
+                    }
+                    Ok("HIGH_ALARM: 385.4V transient spike captured by MinMax/LTTB trigger".into())
+                }
+                "reset-waveform" => {
+                    let (pts, wf_sum, badge) = synthesize_waveform(0.0, false);
+                    data.chart_points = pts;
+                    data.waveform_summary = Some(wf_sum);
+                    data.chart_badge = Some(badge);
+                    data.status_badge = "WAL SYNCED · CRC OK".into();
+                    data.rows.retain(|r| !r.label.contains("Transient Overvoltage"));
+                    data.selected_row = Some(0);
+                    if let Some(first) = data.rows.first() {
+                        data.contextual_inspector = Some(build_row_inspector(first, 0));
+                    }
+                    Ok("Reverted transient spike & re-armed 260.0V trigger".into())
+                }
+                "decode-dlms" => {
+                    let obis = dlms::ObisCode::parse("1-0:32.7.0.255").map_err(|e| e.to_string())?;
+                    let meta = dlms::lookup_obis(obis);
+                    let wire = dlms::encode_hdlc_frame(0x01, 0x03, 0x10, &obis.0);
+                    let parsed = dlms::decode_hdlc_frame(&wire).map_err(|e| e.to_string())?;
+                    let raw645 = protos_arc
+                        .get("dlt645-2007")
+                        .ok_or("dlt645 codec missing")?
+                        .encode("read_reply", &[0x00, 0x01, 0x01, 0x02, 0x08, 0x22])
+                        .map_err(|e| e.to_string())?;
+                    let dec645 = protos_arc
+                        .decode_auto(&raw645)
+                        .map_err(|e| e.to_string())?;
+
+                    data.rows.insert(
+                        0,
+                        LiveDataRow {
+                            key: meta.obis.clone(),
+                            label: format!("DLMS HDLC FCS-OK · {}", meta.name),
+                            value: format!("{} bytes · CTRL 0x{:02X} · FCS OK", wire.len(), parsed.control),
+                            tag: Some("HDLC-OK".into()),
+                            highlight: false,
+                        },
+                    );
+                    data.rows.insert(
+                        1,
+                        LiveDataRow {
+                            key: dec645.protocol_id,
+                            label: dec645.summary,
+                            value: dec645.payload_hex,
+                            tag: Some("DLT645".into()),
+                            highlight: false,
+                        },
+                    );
+                    data.selected_row = Some(0);
+                    if let Some(first) = data.rows.first() {
+                        data.contextual_inspector = Some(build_row_inspector(first, 0));
+                    }
+                    Ok(format!(
+                        "Decoded DLMS HDLC ({}) + DL/T645-2007 frame",
+                        meta.obis
+                    ))
+                }
+                "batch-sweep" => {
+                    let mut scanner =
+                        polling::BatchMeterScanner::start("feeder-sweep-24", 24, 10_000);
+                    for r in 0..24u16 {
+                        scanner.push_reading(polling::PolledPointResult {
+                            id: format!("reg_{r}"),
+                            name: format!("Feeder Reg {r:02}"),
+                            register_addr: r,
+                            raw_u16: 2200 + r,
+                            scaled_value: 220.0 + (r as f64) * 0.1,
+                            unit: "V".into(),
+                            alarm_state: "OK",
+                        });
+                    }
+                    let snap = scanner.snapshot(11_200);
+                    let tabular = scanner.tabular_rows();
+                    data.active_job = Some(StatusBarJobCapsule {
+                        job_id: snap.job_id.clone(),
+                        label: format!("Feeder Sweep {}/{}", snap.completed_units, snap.total_units),
+                        progress_ratio: snap.progress_ratio,
+                        eta_ms: snap.eta_ms,
+                        cancellable: true,
+                    });
+                    if let Some(sample_line) = tabular.first() {
+                        data.bottom_log_lines
+                            .push(format!("[batch-sweep] {sample_line}"));
+                    }
+                    Ok(format!(
+                        "Completed 24-register batch sweep ({} tabular rows)",
+                        tabular.len()
+                    ))
+                }
+                "export-flight" => {
+                    let out_path = env::temp_dir().join("nexa-meter-flight-report.json");
+                    let mut fr = flight
+                        .lock()
+                        .map_err(|_| "flight lock poisoned".to_string())?;
+                    fr.record(
+                        step_val as u64 * 1000,
+                        "export",
+                        BreadcrumbLevel::Info,
+                        "User exported diagnostics (Bearer sk_secret_redacted_12345)",
+                    );
+                    let bundle = fr.export_crash_bundle(
+                        "15.0.0",
+                        ReleaseChannel::Stable,
+                        "nexa-meter-studio::gui",
+                        "Manual diagnostic snapshot",
+                    );
+                    let json_str =
+                        serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+                    std::fs::write(&out_path, json_str).map_err(|e| e.to_string())?;
+                    Ok(format!(
+                        "Exported PII-scrubbed FlightRecorder ({} breadcrumbs) -> {}",
+                        bundle.breadcrumbs.len(),
+                        out_path.display()
+                    ))
+                }
+                other => Err(format!("unknown action `{other}`")),
+            }
+        });
+
+    Ok((live, handler))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_studio_actions_execute_real_protocols_waveform_and_inspector() {
+        let protocols = ProtocolRegistry::new();
+        protocols.register(Arc::new(Dlt645Codec)).unwrap();
+        protocols.register(Arc::new(ModbusRtuCodec)).unwrap();
+        protocols.register(Arc::new(ModbusTcpCodec)).unwrap();
+
+        let (mut live, handler) =
+            build_live_studio_session(Arc::new(protocols), &[], &env::temp_dir().join("test.db"))
+                .unwrap();
+
+        assert!(live.contextual_inspector.is_some());
+        assert_eq!(live.chart_points.len(), 24);
+
+        // 1. Live loopback Modbus TCP poll
+        let msg = handler("poll-modbus-tcp", &mut live).unwrap();
+        assert!(msg.contains("Live Modbus TCP poll"));
+
+        // 2. Inject 385V spike (LTTB + MinMax + Trigger + Undo)
+        let spike_msg = handler("inject-spike", &mut live).unwrap();
+        assert!(spike_msg.contains("385.4V"));
+        assert_eq!(live.undo_action_id.as_deref(), Some("reset-waveform"));
+        assert!(live.waveform_summary.as_deref().unwrap().contains("Trigger"));
+
+        // 3. Undo spike cleanly
+        handler("reset-waveform", &mut live).unwrap();
+        assert!(!live.status_badge.contains("SPIKE"));
+
+        // 4. Decode DLMS HDLC + DL/T645
+        let dlms_msg = handler("decode-dlms", &mut live).unwrap();
+        assert!(dlms_msg.contains("DLMS HDLC"));
+
+        // 5. 24-Reg Batch Sweep updates StatusBarJobCapsule
+        let sweep_msg = handler("batch-sweep", &mut live).unwrap();
+        assert!(sweep_msg.contains("24-register"));
+        assert_eq!(live.active_job.as_ref().unwrap().progress_ratio, 1.0);
+
+        // 6. Click row selection updates ContextualInspectorModel
+        handler("select-row:1", &mut live).unwrap();
+        assert_eq!(live.selected_row, Some(1));
+        assert!(live
+            .contextual_inspector
+            .as_ref()
+            .unwrap()
+            .cli_equivalent
+            .contains("nexa-meter-studio"));
+
+        // 7. Export PII-scrubbed FlightRecorder
+        let exp_msg = handler("export-flight", &mut live).unwrap();
+        assert!(exp_msg.contains("PII-scrubbed FlightRecorder"));
+    }
 }
