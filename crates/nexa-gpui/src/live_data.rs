@@ -10,6 +10,7 @@ use std::sync::Arc;
 use nexa_core::InspectorCardData;
 use serde::{Deserialize, Serialize};
 
+use crate::domain_views::{HexDisasmLinkView, MultiChannelOscilloscope};
 use crate::inspector::ContextualInspectorModel;
 use crate::notifications::StatusBarJobCapsule;
 
@@ -52,6 +53,10 @@ pub struct LiveShellData {
     pub chart_badge: Option<String>,
     #[serde(default)]
     pub waveform_summary: Option<String>,
+    #[serde(default)]
+    pub oscilloscope: Option<MultiChannelOscilloscope>,
+    #[serde(default)]
+    pub hex_disasm_link: Option<HexDisasmLinkView>,
     pub chart_points: Vec<LiveChartPoint>,
     pub rows: Vec<LiveDataRow>,
     pub selected_row: Option<usize>,

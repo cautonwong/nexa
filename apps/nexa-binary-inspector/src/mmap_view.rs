@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 use memmap2::Mmap;
 use nexa_sdk::core::InspectorCardData;
 use nexa_sdk::gpui_host::{
+    HexDisasmLinkView, LinkedSectionEntry,
     ContextualInspectorModel, LiveActionSpec, LiveChartPoint, LiveDataRow, LiveShellData,
     SelectionTarget, StatusBarJobCapsule, build_contextual_inspector,
 };
@@ -654,6 +655,34 @@ impl BinaryWorkspaceState {
             },
         );
 
+        let disasm_preview = crate::symbols::disassemble_x86_64(raw, self.offset as u64, 1)
+            .into_iter()
+            .next()
+            .map(|ins| ins.mnemonic)
+            .unwrap_or_else(|| "(data)".into());
+        let hex_preview: String = raw
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let first_entropy = entropy_blocks
+            .first()
+            .map(|b| b.shannon_entropy)
+            .unwrap_or(0.0);
+        let hex_disasm_link = HexDisasmLinkView::new(
+            file_name.clone(),
+            vec![LinkedSectionEntry {
+                section_name: format!("{format_kind}"),
+                symbol_name: format!("offset_0x{:08X}", self.offset),
+                file_offset: self.offset as u64,
+                vaddr: self.offset as u64,
+                hex_preview,
+                disasm_preview,
+                entropy: first_entropy,
+            }],
+        );
+
         let live = LiveShellData {
             header_subtitle: format!("{file_name} · {format_kind} · {:?}", self.view_mode),
             status_badge: format!("MMAP ZERO-COPY · 0x{:08X}", self.offset),
@@ -704,6 +733,11 @@ impl BinaryWorkspaceState {
                     label: "Cortex-M".into(),
                     primary: false,
                 },
+                LiveActionSpec {
+                    id: "export-html".into(),
+                    label: "Export HTML Report".into(),
+                    primary: false,
+                },
             ],
             filter_query: String::new(),
             chart_title: if chart_points.len() >= 2 {
@@ -720,6 +754,8 @@ impl BinaryWorkspaceState {
                 "Target syntax: 0x1000 | hex:7F454C46 | str:ELF · Mode: {:?}",
                 self.view_mode
             )),
+            oscilloscope: None,
+            hex_disasm_link: Some(hex_disasm_link),
             chart_points,
             rows,
             selected_row: Some(0),

@@ -228,6 +228,8 @@ impl MissionGuiState {
                 "Control Plane: {} · Ledger: WAL Persistent",
                 self.control_plane_url
             )),
+            oscilloscope: None,
+            hex_disasm_link: None,
             chart_points,
             rows,
             selected_row: Some(0),

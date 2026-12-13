@@ -1075,6 +1075,38 @@ fn render_live_data_view(
             );
         }
 
+        if let Some(ref scope) = data.oscilloscope {
+            center_col = center_col.child(
+                h_flex()
+                    .px_3()
+                    .py_1()
+                    .justify_between()
+                    .items_center()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(border_col)
+                    .bg(rgb(row_bg))
+                    .child(section_title(scope.title.clone(), muted))
+                    .child(badge(scope.summary_line(), 0x163a2a, 0x3fb950)),
+            );
+        }
+
+        if let Some(ref link) = data.hex_disasm_link {
+            center_col = center_col.child(
+                h_flex()
+                    .px_3()
+                    .py_1()
+                    .justify_between()
+                    .items_center()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(border_col)
+                    .bg(rgb(row_bg))
+                    .child(section_title(format!("3-PANE LINK · {}", link.file_label), muted))
+                    .child(badge(link.summary_line(), 0x2b1f44, 0xd2a8ff)),
+            );
+        }
+
         let owned_rows: Vec<(usize, crate::live_data::LiveDataRow)> = filtered
             .into_iter()
             .map(|(i, r)| (i, r.clone()))

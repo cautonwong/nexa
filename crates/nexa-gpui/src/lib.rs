@@ -6,6 +6,12 @@
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
 pub mod a11y;
+pub mod domain_views;
+pub use domain_views::{
+    ChannelCursorDelta, CursorMeasurement, HexDisasmLinkView, LinkedSectionEntry,
+    MultiChannelOscilloscope, OscilloscopeChannel, OscilloscopeCursor,
+    export_shareable_html_report,
+};
 pub mod waveform;
 pub use waveform::{EnvelopeBucket, SamplePoint, TriggerEdge, downsample_lttb, downsample_minmax_envelope, find_edge_trigger};
 pub mod inspector;
