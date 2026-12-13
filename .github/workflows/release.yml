@@ -67,6 +67,7 @@ jobs:
             libwayland-dev libasound2-dev libvulkan-dev pkg-config
 
       - name: Build All 4 Flagship Native GPUI Desktop Apps (--features gpui-host)
+        shell: bash
         run: |
           cargo build --release --target ${{ matrix.target }} \
             -p nexa-meter-studio \

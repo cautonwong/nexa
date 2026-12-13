@@ -201,7 +201,8 @@ pub fn exchange_serial_frame(cfg: &SerialPortConfig, tx: &[u8]) -> anyhow::Resul
     let baud_str = cfg.baud_rate.to_string();
 
     let mut cmd = Command::new("stty");
-    cmd.args(["-F", &cfg.port, &baud_str, "cs8", "-cstopb", "raw", "-echo"]);
+    let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
+    cmd.args([flag, &cfg.port, &baud_str, "cs8", "-cstopb", "raw", "-echo"]);
     cmd.args(parity_args);
     cmd.args(["min", "0", "time", &deciseconds]);
     let status = cmd
