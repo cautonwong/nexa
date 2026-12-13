@@ -6,6 +6,10 @@
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
 pub mod a11y;
+pub mod inspector;
+pub mod notifications;
+pub use inspector::{ContextualInspectorModel, InspectorField, InspectorFieldKind, InspectorSection, SelectionTarget, build_contextual_inspector};
+pub use notifications::{NotificationCenter, StatusBarJobCapsule, ToastNotification, ToastSeverity};
 pub mod ux_audit;
 pub use ux_audit::{FocusVisibilityCheck, NativeFeelSpec, UxAuditFinding, UxAuditReport, UxFindingSeverity, audit_focus_not_obscured, audit_native_feel};
 pub mod chrome;
