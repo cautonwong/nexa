@@ -1,3 +1,6 @@
+pub mod dtcg;
+pub use dtcg::{DtcgThemePackage, TypographyScale, derive_from_system_accent, export_dtcg_json, import_dtcg_json};
+
 use std::collections::HashMap;
 use std::sync::RwLock;
 

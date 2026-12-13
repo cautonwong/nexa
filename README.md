@@ -152,3 +152,10 @@ cargo run -p nexa-agent-mission-control -- --serve 127.0.0.1:8787
 - **`nexa-mcp::enterprise` + `nexa-agent-mission-control`（LiteLLM Enterprise MCP 模式）**：双层资源治理（`AccessGroup` 服务器白名单 + 跨服务器 `CrossServerToolset` 风险分级）、微美元级精确计费账本（服务器默认单价 + 单工具覆盖单价）、团队 `soft_budget_microusd` 软告警与 `max_budget_microusd` 硬熔断（HTTP `402 Payment Required` / `403 Forbidden`），开放 `POST /mcp/enterprise/evaluate` 与 `GET /mcp/enterprise/budgets`。
 - **`nexa-gpui::chrome`（gpui-kit & Better Stack 性能实测洞察）**：Wayland 客户端装饰（CSD）`WindowChromeSpec` 指针命中分类（拖拽/缩放边框/最小化/最大化/关闭）、`BootstrapGuard` 强制主题与组件注册顺序防启动 Panic，以及 `FrameBudgetProfiler`（60fps/120fps 帧预算 P50/P95/P99 + 未变更子树缓存命中率诊断）。
 - **`nexa-gpui::sandbox`（gpui-shell QuickJS 能力边界模式）**：默认拒绝的嵌入式脚本/插件能力沙箱（`ExtensionSandbox`），强制路径遍历（`..`）拦截、工作区前缀白名单与 SSRF 回环/云元数据地址防护（`127.*` / `169.254.*` / `localhost`）。
+
+## v12.0.0 里程碑（顶流 PC 软件 UI/UX 深度调研 Wave 1 落地）
+
+- **`nexa-command::frecency`（Raycast / Linear 模式）**：模糊子序列高亮匹配 + 指数衰减 Frecency 排序 + 工作区上下文加权（Context Boost）+ 内联快捷键教练与快捷键掌握率统计。
+- **`nexa-gpui::ux_audit`（Raycast 2.0 Native-Feel Audit + WCAG 2.2 SC 2.4.12）**：原生质感发布门禁（拦截 `cursor: pointer` 列表行、切页淡入动画、阻塞弹窗、缺少 `tabular-nums`、冷启动 `>150ms` 与 RAIL `>100ms` 延迟）与几何级键盘焦点防遮挡校验。
+- **`nexa-runtime::optimistic`（Linear 乐观 UI + 慢任务体验准则）**：`OptimisticStore` 本地瞬时响应并在服务端拒绝时精准回滚重放后续编辑；`SlowJobTracker` 支持分片流式结果、吞吐率诚实 ETA 与无阻塞取消。
+- **`TODAY_TODO.md`**：沉淀三波桌面 UI/UX 专业化路线图（Wave 1 已完成，Wave 2 `v12.5.0` / Wave 3 `v13.0.0` 就绪）。
