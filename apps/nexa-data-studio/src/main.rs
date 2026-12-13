@@ -12,6 +12,7 @@ use engine::{DataStudioEngine, classify_sql, export_csv_rfc4180, export_ndjson};
 use nexa_sdk::core::AppArchetype;
 use nexa_sdk::gpui_host::LiveShellData;
 use nexa_sdk::NexaAppBuilder;
+use nexa_sdk::mcp::{McpServerResource, StdioMcpServer};
 use workspace::{SqlExecutionOutcome, SqlWorkspaceState};
 
 fn print_usage() {
@@ -30,6 +31,10 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         print_usage();
         return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--mcp-stdio") {
+        let allow_destructive = args.iter().any(|a| a == "--allow-destructive");
+        return run_data_mcp_stdio(allow_destructive);
     }
     if args.first().map(String::as_str) == Some("--advise") {
         let db = args.get(1).context("--advise requires <file.db> <sql>")?;
@@ -296,4 +301,108 @@ fn main() -> anyhow::Result<()> {
     .with_live_action_handler(handler)
     .build()?;
     app.run()
+}
+
+fn run_data_mcp_stdio(allow_destructive: bool) -> anyhow::Result<()> {
+    let mut srv = StdioMcpServer::new("nexa-data-studio", "0.2.0")
+        .with_allow_destructive(allow_destructive);
+
+    srv.register_resource(McpServerResource {
+        uri: "nexa://data-studio/sql-safety-gate".into(),
+        name: "AI SQL Safety Gate".into(),
+        description: "Blocks mutating/DDL SQL statements unless explicitly approved".into(),
+        mime_type: "application/json".into(),
+    });
+
+    srv.register_tool(
+        "data/list_tables",
+        "List all tables in a SQLite database file",
+        serde_json::json!({
+            "type": "object",
+            "properties": { "db_path": { "type": "string" } },
+            "required": ["db_path"]
+        }),
+        false,
+        |args| {
+            let db_path = args.get("db_path").and_then(|v| v.as_str()).ok_or("missing `db_path`")?;
+            let eng = DataStudioEngine::open_file(&PathBuf::from(db_path)).map_err(|e| e.to_string())?;
+            let tables = eng.introspect_schema().map_err(|e| e.to_string())?;
+            serde_json::to_value(tables).map_err(|e| e.to_string())
+        },
+    );
+
+    srv.register_tool(
+        "data/query_sql",
+        "Execute a read-only SQL query against a SQLite database (protected by AI SQL Safety Gate)",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "db_path": { "type": "string" },
+                "sql": { "type": "string" }
+            },
+            "required": ["db_path", "sql"]
+        }),
+        false,
+        |args| {
+            let db_path = args.get("db_path").and_then(|v| v.as_str()).ok_or("missing `db_path`")?;
+            let sql = args.get("sql").and_then(|v| v.as_str()).ok_or("missing `sql`")?;
+            let kind = classify_sql(sql);
+            if !matches!(kind, engine::SqlRiskClass::ReadOnly) {
+                return Err(format!(
+                    "SQL_SAFETY_GATE_BLOCKED: statement classified as {:?}; mutating/DDL SQL requires explicit operator approval",
+                    kind
+                ));
+            }
+            let eng = DataStudioEngine::open_file(&PathBuf::from(db_path)).map_err(|e| e.to_string())?;
+            let res = eng.query_read_only(sql).map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        },
+    );
+
+    srv.register_tool(
+        "data/advise_query",
+        "Run EXPLAIN QUERY PLAN and index advisor on a SQL query",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "db_path": { "type": "string" },
+                "sql": { "type": "string" }
+            },
+            "required": ["db_path", "sql"]
+        }),
+        false,
+        |args| {
+            let db_path = args.get("db_path").and_then(|v| v.as_str()).ok_or("missing `db_path`")?;
+            let sql = args.get("sql").and_then(|v| v.as_str()).ok_or("missing `sql`")?;
+            let report = advisor::advise_file_query(db_path, sql).map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        },
+    );
+
+    srv.register_tool(
+        "data/schema_diff",
+        "Compare table & index schemas between two SQLite databases",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "before_db": { "type": "string" },
+                "after_db": { "type": "string" }
+            },
+            "required": ["before_db", "after_db"]
+        }),
+        false,
+        |args| {
+            let a = args.get("before_db").and_then(|v| v.as_str()).ok_or("missing `before_db`")?;
+            let b = args.get("after_db").and_then(|v| v.as_str()).ok_or("missing `after_db`")?;
+            let diff = advisor::diff_file_schemas(a, b).map_err(|e| e.to_string())?;
+            serde_json::to_value(diff).map_err(|e| e.to_string())
+        },
+    );
+
+    eprintln!(
+        "[nexa-data-studio] MCP 2026-07-28 stdio server ready ({} tools)",
+        srv.tool_count()
+    );
+    srv.serve_stdio()?;
+    Ok(())
 }

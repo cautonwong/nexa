@@ -258,6 +258,32 @@ fn main() -> anyhow::Result<()> {
                     ws.view_mode = InspectorViewMode::CortexM;
                     "ARM Cortex-M Vector Table view".into()
                 }
+                "link-next" | "link-prev" => {
+                    if let Some(ref link) = data.hex_disasm_link {
+                        if !link.entries.is_empty() {
+                            let cur_idx = link
+                                .entries
+                                .iter()
+                                .position(|e| e.file_offset == ws.offset as u64)
+                                .unwrap_or(0);
+                            let next_idx = if action_id == "link-next" {
+                                (cur_idx + 1) % link.entries.len()
+                            } else if cur_idx == 0 {
+                                link.entries.len() - 1
+                            } else {
+                                cur_idx - 1
+                            };
+                            let target_entry = &link.entries[next_idx];
+                            ws.offset = (target_entry.file_offset as usize).min(ws.mapped.len().saturating_sub(16));
+                            ws.target_query = format!("0x{:08X}", ws.offset);
+                            format!("Synced 3-pane inspector -> {} @ 0x{:08X}", target_entry.symbol_name, ws.offset)
+                        } else {
+                            "No linked symbols available".into()
+                        }
+                    } else {
+                        "3-pane link not initialized".into()
+                    }
+                }
                 "export-html" => {
                     let html = export_shareable_html_report(
                         "Nexa Binary Inspector Report",

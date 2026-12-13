@@ -40,6 +40,10 @@
     "nexa-binary-inspector": {
       "command": "nexa-binary-inspector",
       "args": ["--mcp-stdio"]
+    },
+    "nexa-data-studio": {
+      "command": "nexa-data-studio",
+      "args": ["--mcp-stdio"]
     }
   }
 }

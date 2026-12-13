@@ -1334,42 +1334,43 @@ fn render_oscilloscope_panel(
         .border_1()
         .border_color(border_col);
 
-    const BINS: usize = 40;
+    const SAMPLES: usize = 32;
     for ch in scope.channels.iter().filter(|c| c.visible && !c.samples.is_empty()) {
         let ch_col = crate::parse_hex_rgb(&ch.color_hex).unwrap_or(0x3b82f6);
-        let (lo, hi) = ch.min_max().unwrap_or((0.0, 1.0));
-        let span_v = (hi - lo).max(1e-6);
-        let mut bar_row = h_flex().h(px(34.0)).w_full().items_end().gap(px(2.0));
-        for b in 0..BINS {
-            let t = t0 + (b as f64 / (BINS - 1) as f64) * span_t;
-            let val = ch.sample_at(t).unwrap_or(lo);
-            let norm = ((val - lo) / span_v).clamp(0.08, 1.0);
-            let is_cursor = scope.cursor.is_some_and(|c| {
-                let tol = span_t / (BINS as f64 * 1.4);
-                (t - c.t1_ms).abs() <= tol || (t - c.t2_ms).abs() <= tol
-            });
-            let bar_col = if is_cursor { 0xf0883e } else { ch_col };
-            bar_row = bar_row.child(
-                div()
-                    .flex_1()
-                    .h(px((norm * 32.0) as f32))
-                    .rounded_sm()
-                    .bg(rgb(bar_col)),
-            );
-        }
+        let pts: Vec<LiveChartPoint> = (0..SAMPLES)
+            .map(|b| {
+                let t = t0 + (b as f64 / (SAMPLES - 1) as f64) * span_t;
+                let val = ch.sample_at(t).unwrap_or(0.0);
+                LiveChartPoint {
+                    label: format!("{t:.1}ms"),
+                    value: (val * 100.0).round() / 100.0,
+                }
+            })
+            .collect();
+        let ch_chart = LineChart::new(pts)
+            .x(|p: &LiveChartPoint| SharedString::from(p.label.clone()))
+            .y(|p: &LiveChartPoint| p.value)
+            .stroke(rgb(ch_col))
+            .tick_margin(4);
         traces = traces.child(
             h_flex()
+                .h(px(76.0))
                 .gap_2()
                 .items_center()
                 .child(
-                    div()
-                        .w(px(46.0))
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(ch_col))
-                        .child(format!("{} ({})", ch.id, ch.unit)),
+                    v_flex()
+                        .w(px(64.0))
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(ch_col))
+                                .child(format!("{} ({})", ch.id, ch.unit)),
+                        )
+                        .child(div().text_xs().text_color(muted).child(ch.label.clone())),
                 )
-                .child(div().flex_1().child(bar_row)),
+                .child(div().flex_1().h_full().child(ch_chart)),
         );
     }
 

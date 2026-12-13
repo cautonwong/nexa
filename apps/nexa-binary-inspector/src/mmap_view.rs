@@ -660,12 +660,14 @@ impl BinaryWorkspaceState {
             for sym in syms.iter().filter(|s| !s.name.is_empty()).take(8) {
                 let off = (sym.address as usize).min(self.mapped.len().saturating_sub(16));
                 let slice = self.mapped.read_window(off, 16);
-                let hex_preview = slice.iter().take(8).map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
-                let disasm_preview = crate::symbols::disassemble_x86_64(slice, sym.address, 1)
+                let hex_part = slice.iter().take(16).map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+                let ascii_part: String = slice.iter().take(16).map(|&b| if (0x20..=0x7e).contains(&b) { b as char } else { '.' }).collect();
+                let hex_preview = format!("{hex_part}  |{ascii_part}|");
+                let disasm_list: Vec<String> = crate::symbols::disassemble_x86_64(slice, sym.address, 3)
                     .into_iter()
-                    .next()
                     .map(|ins| ins.mnemonic)
-                    .unwrap_or_else(|| "(data)".into());
+                    .collect();
+                let disasm_preview = if disasm_list.is_empty() { "(data)".into() } else { disasm_list.join(" ; ") };
                 let ent = entropy_blocks
                     .iter()
                     .min_by_key(|b| b.offset.abs_diff(off))
@@ -686,12 +688,14 @@ impl BinaryWorkspaceState {
             let block_count = entropy_blocks.len().clamp(1, 6);
             for b in entropy_blocks.iter().take(block_count) {
                 let slice = self.mapped.read_window(b.offset, 16);
-                let hex_preview = slice.iter().take(8).map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ");
-                let disasm_preview = crate::symbols::disassemble_x86_64(slice, b.offset as u64, 1)
+                let hex_part = slice.iter().take(16).map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ");
+                let ascii_part: String = slice.iter().take(16).map(|&x| if (0x20..=0x7e).contains(&x) { x as char } else { '.' }).collect();
+                let hex_preview = format!("{hex_part}  |{ascii_part}|");
+                let disasm_list: Vec<String> = crate::symbols::disassemble_x86_64(slice, b.offset as u64, 3)
                     .into_iter()
-                    .next()
                     .map(|ins| ins.mnemonic)
-                    .unwrap_or_else(|| "(data)".into());
+                    .collect();
+                let disasm_preview = if disasm_list.is_empty() { "(data)".into() } else { disasm_list.join(" ; ") };
                 linked_entries.push(LinkedSectionEntry {
                     section_name: format!("{format_kind}"),
                     symbol_name: format!("blk_0x{:06X}", b.offset),
@@ -754,6 +758,16 @@ impl BinaryWorkspaceState {
                 LiveActionSpec {
                     id: "view-cortexm".into(),
                     label: "Cortex-M".into(),
+                    primary: false,
+                },
+                LiveActionSpec {
+                    id: "link-prev".into(),
+                    label: "Prev Symbol".into(),
+                    primary: false,
+                },
+                LiveActionSpec {
+                    id: "link-next".into(),
+                    label: "Next Symbol".into(),
                     primary: false,
                 },
                 LiveActionSpec {
