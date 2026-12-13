@@ -190,6 +190,41 @@ pub fn disassemble_x86_64(code: &[u8], base_addr: u64, max_insns: usize) -> Vec<
     out
 }
 
+
+/// Translates an ELF64 virtual address (`vaddr`) to its exact raw file offset via `PT_LOAD`
+/// program headers (`p_type == 1`: `p_offset + (vaddr - p_vaddr)`).
+pub fn elf64_vaddr_to_file_offset(bytes: &[u8], vaddr: u64) -> Option<usize> {
+    if bytes.len() < 64 || &bytes[0..4] != b"\x7fELF" || bytes[4] != 2 || bytes[5] != 1 {
+        return None;
+    }
+    let e_phoff = u64::from_le_bytes(bytes[32..40].try_into().ok()?) as usize;
+    let e_phentsize = u16::from_le_bytes(bytes[54..56].try_into().ok()?) as usize;
+    let e_phnum = u16::from_le_bytes(bytes[56..58].try_into().ok()?) as usize;
+    if e_phentsize < 56 || e_phnum == 0 {
+        return None;
+    }
+    for i in 0..e_phnum {
+        let off = e_phoff.checked_add(i.checked_mul(e_phentsize)?)?;
+        if off + 56 > bytes.len() {
+            break;
+        }
+        let p_type = u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
+        if p_type != 1 {
+            continue; // PT_LOAD = 1
+        }
+        let p_offset = u64::from_le_bytes(bytes[off + 8..off + 16].try_into().ok()?);
+        let p_vaddr = u64::from_le_bytes(bytes[off + 16..off + 24].try_into().ok()?);
+        let p_filesz = u64::from_le_bytes(bytes[off + 32..off + 40].try_into().ok()?);
+        if vaddr >= p_vaddr && vaddr < p_vaddr.saturating_add(p_filesz) {
+            let file_off = p_offset.checked_add(vaddr - p_vaddr)? as usize;
+            if file_off < bytes.len() {
+                return Some(file_off);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +269,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn maps_elf64_pt_load_vaddr_to_exact_file_offset() {
+        let mut elf = vec![0u8; 0x400];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // 64-bit
+        elf[5] = 1; // little-endian
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff = 64
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize = 56
+        elf[56..58].copy_from_slice(&1u16.to_le_bytes());  // e_phnum = 1
+        // PT_LOAD at offset 64: p_offset=0x200, p_vaddr=0x08001000, p_filesz=0x100
+        elf[64..68].copy_from_slice(&1u32.to_le_bytes());
+        elf[72..80].copy_from_slice(&0x200u64.to_le_bytes());
+        elf[80..88].copy_from_slice(&0x0800_1000u64.to_le_bytes());
+        elf[96..104].copy_from_slice(&0x100u64.to_le_bytes());
+
+        assert_eq!(elf64_vaddr_to_file_offset(&elf, 0x0800_1040), Some(0x240));
+        assert_eq!(elf64_vaddr_to_file_offset(&elf, 0x0800_2000), None);
     }
 }

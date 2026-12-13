@@ -658,7 +658,9 @@ impl BinaryWorkspaceState {
         let mut linked_entries: Vec<LinkedSectionEntry> = Vec::new();
         if let Ok(syms) = crate::symbols::parse_elf64_symbols(self.mapped.as_slice()) {
             for sym in syms.iter().filter(|s| !s.name.is_empty()).take(8) {
-                let off = (sym.address as usize).min(self.mapped.len().saturating_sub(16));
+                let Some(off) = crate::symbols::elf64_vaddr_to_file_offset(self.mapped.as_slice(), sym.address) else {
+                    continue;
+                };
                 let slice = self.mapped.read_window(off, 16);
                 let hex_part = slice.iter().take(16).map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
                 let ascii_part: String = slice.iter().take(16).map(|&b| if (0x20..=0x7e).contains(&b) { b as char } else { '.' }).collect();

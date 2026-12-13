@@ -208,7 +208,12 @@ fn main() -> anyhow::Result<()> {
     let ws_arc = Arc::new(Mutex::new(ws));
     let handler = Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
         let mut ws = ws_arc.lock().map_err(|_| "binary workspace lock poisoned".to_string())?;
-        let msg = if let Some(path_str) = action_id.strip_prefix("open-file:") {
+        let msg = if let Some(off_str) = action_id.strip_prefix("jump-offset:") {
+            let target_off: usize = off_str.parse().map_err(|_| format!("invalid offset `{off_str}`"))?;
+            ws.offset = target_off.min(ws.mapped.len().saturating_sub(16));
+            ws.target_query = format!("0x{:08X}", ws.offset);
+            format!("Jumped 3-pane inspector -> 0x{:08X}", ws.offset)
+        } else if let Some(path_str) = action_id.strip_prefix("open-file:") {
             ws.hot_open(path_str.trim()).map_err(|e| e.to_string())?
         } else {
             match action_id {

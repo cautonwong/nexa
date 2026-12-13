@@ -601,13 +601,26 @@ fn handle_a2a_rpc(
                     },
                 }
             } else {
+                let mc = state.lock().unwrap();
+                let snapshot = json!({
+                    "skill": skill_id,
+                    "pending_approvals": mc.pending.len(),
+                    "audit_entries": mc.audit.len(),
+                    "sha256_chain_intact": mc.audit.verify_integrity(),
+                    "mcp_endpoint": "/mcp",
+                    "sse_endpoint": "/events",
+                });
                 A2aTaskRecord {
                     id: task_id,
                     skill_id: skill_id.clone(),
                     caller_agent: caller_agent.to_string(),
                     state: A2aTaskState::Completed,
-                    message: format!("Executed read-only skill `{skill_id}`"),
-                    artifact: Some(json!({ "skill": skill_id, "status": "ok" })),
+                    message: format!(
+                        "Executed `{skill_id}` against live MissionControl ({} audit entries, chain_intact={})",
+                        mc.audit.len(),
+                        mc.audit.verify_integrity()
+                    ),
+                    artifact: Some(snapshot),
                 }
             };
             a2a_store().lock().unwrap().upsert(rec.clone());

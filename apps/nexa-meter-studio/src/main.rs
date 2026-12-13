@@ -70,22 +70,51 @@ fn main() -> anyhow::Result<()> {
                 i += 2;
             }
             "--record-mcap" => {
-                let out_path = PathBuf::from(args.get(i + 1).context("--record-mcap requires <out.mcap>")?);
+                let out_path = PathBuf::from(args.get(i + 1).context("--record-mcap requires <out.mcap> [--hex <HEX>]")?);
+                let hex_override = if args.get(i + 2).map(String::as_str) == Some("--hex") {
+                    args.get(i + 3).cloned()
+                } else {
+                    None
+                };
+                let protos = ProtocolRegistry::new();
+                protos.register(Arc::new(Dlt645Codec))?;
+                protos.register(Arc::new(ModbusRtuCodec))?;
+                protos.register(Arc::new(ModbusTcpCodec))?;
+
+                let mut raw_frames: Vec<Vec<u8>> = Vec::new();
+                if let Some(h) = hex_override {
+                    raw_frames.push(parse_hex_bytes(&h)?);
+                } else {
+                    raw_frames.push(protos.get("dlt645-2007").unwrap().encode("read_reply", &[0x00, 0x01, 0x01, 0x02, 0x04, 0x22])?);
+                    raw_frames.push(protos.get("modbus-rtu").unwrap().encode("write_single", &[0x00, 0x04, 0x00, 0xFF])?);
+                }
+
                 let file = std::fs::File::create(&out_path)?;
                 let mut writer = nexa_sdk::storage::McapWriter::new(file, "nexa-fieldbus", "nexa-meter-studio/0.3.0")?;
-                let schema_id = writer.add_schema("meter.telemetry", "jsonschema", br#"{"type":"object"}"#)?;
+                let schema_id = writer.add_schema("nexa.decoded_frame", "jsonschema", br#"{"type":"object"}"#)?;
                 let mut meta = BTreeMap::new();
-                meta.insert("protocol".into(), "dlt645-2007".into());
-                let ch_id = writer.add_channel(schema_id, "/meter/feeder/phase_a", "json", meta)?;
-                for seq in 1..=8u32 {
-                    let ua = 220.4 + (seq as f64) * 0.15;
-                    let ia = 12.4 + (seq as f64) * 0.05;
+                meta.insert("codecs".into(), "dlt645-2007,modbus-rtu,modbus-tcp".into());
+                let ch_id = writer.add_channel(schema_id, "/meter/fieldbus/decoded", "json", meta)?;
+                let base_ns = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(1_700_000_000_000_000_000);
+                for (idx, wire) in raw_frames.iter().enumerate() {
+                    let decoded = protos.decode_auto(wire)?;
+                    let ts = base_ns + (idx as u64) * 1_000_000;
+                    let wire_hex: String = wire.iter().map(|b| format!("{b:02X}")).collect();
                     writer.write_message(&nexa_sdk::storage::McapMessage {
                         channel_id: ch_id,
-                        sequence: seq,
-                        log_time_ns: seq as u64 * 20_000_000,
-                        publish_time_ns: seq as u64 * 20_000_000,
-                        data: serde_json::to_vec(&serde_json::json!({ "seq": seq, "ua_v": ua, "ia_a": ia }))?,
+                        sequence: (idx + 1) as u32,
+                        log_time_ns: ts,
+                        publish_time_ns: ts,
+                        data: serde_json::to_vec(&serde_json::json!({
+                            "protocol": decoded.protocol_id,
+                            "function_code": decoded.function_code,
+                            "summary": decoded.summary,
+                            "wire_hex": wire_hex,
+                            "metrics": decoded.metrics,
+                        }))?,
                     })?;
                 }
                 writer.finish()?;
@@ -100,19 +129,31 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "--wasm-plugin" => {
-                let dir = PathBuf::from(args.get(i + 1).context("--wasm-plugin requires <plugin-dir> [arg0] [arg1]")?);
-                let a0: i32 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(0x68);
-                let a1: i32 = args.get(i + 3).and_then(|s| s.parse().ok()).unwrap_or(0x16);
+                let dir = PathBuf::from(args.get(i + 1).context("--wasm-plugin requires <plugin-dir> [--hex <HEX> | arg0 arg1]")?);
                 let reg = nexa_sdk::plugin::WasmProtocolRegistry::new(nexa_sdk::plugin::WasmSandboxPolicy::default());
                 let desc = reg.load_from_dir(&dir)?;
-                let out = reg.invoke_i32(&desc.plugin_id, None, &[a0, a1])?;
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-                    "plugin_id": desc.plugin_id,
-                    "wit_world": desc.wit_world,
-                    "size_bytes": desc.size_bytes,
-                    "args": [a0, a1],
-                    "result": out,
-                }))?);
+                if args.get(i + 2).map(String::as_str) == Some("--hex") {
+                    let hex_str = args.get(i + 3).context("--hex requires hex frame bytes")?;
+                    let frame = parse_hex_bytes(hex_str)?;
+                    let out = reg.invoke_bytes(&desc.plugin_id, None, &frame)?;
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                        "plugin_id": desc.plugin_id,
+                        "mode": "linear-memory-bytes",
+                        "frame_len": frame.len(),
+                        "result": out,
+                        "result_hex": format!("0x{:02X}", out & 0xFF),
+                    }))?);
+                } else {
+                    let a0: i32 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(0x68);
+                    let a1: i32 = args.get(i + 3).and_then(|s| s.parse().ok()).unwrap_or(0x16);
+                    let out = reg.invoke_i32(&desc.plugin_id, None, &[a0, a1])?;
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                        "plugin_id": desc.plugin_id,
+                        "mode": "i32-args",
+                        "args": [a0, a1],
+                        "result": out,
+                    }))?);
+                }
                 return Ok(());
             }
             "--mcp-stdio" => {
@@ -604,6 +645,21 @@ fn build_live_studio_session(
 
     let handler: nexa_sdk::gpui_host::LiveActionHandler =
         Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
+            if let Some(ch_id) = action_id.strip_prefix("scope-toggle:") {
+                if let Some(ref mut scope) = data.oscilloscope {
+                    if let Some(ch) = scope.channels.iter_mut().find(|c| c.id == ch_id) {
+                        ch.visible = !ch.visible;
+                        let id_out = ch.id.clone();
+                        let state_out = if ch.visible { "ON" } else { "OFF" };
+                        return Ok(format!(
+                            "Channel {id_out} -> {state_out} ({})",
+                            scope.summary_line()
+                        ));
+                    }
+                }
+                return Err(format!("oscilloscope channel `{ch_id}` not found"));
+            }
+
             if let Some(idx_str) = action_id.strip_prefix("select-row:") {
                 let idx: usize = idx_str
                     .parse()
@@ -1267,25 +1323,41 @@ fn run_meter_mcp_stdio(allow_destructive: bool) -> anyhow::Result<()> {
         },
     );
 
+    let protos_calib = Arc::clone(&protocols);
     srv.register_tool(
         "meter/write_calibration",
-        "Write calibration register to a smart meter (DESTRUCTIVE: gated by human consent)",
+        "Encode & verify a CRC-16 Modbus RTU FC06 calibration write frame (DESTRUCTIVE: gated by human consent)",
         serde_json::json!({
             "type": "object",
             "properties": {
-                "register": { "type": "string" },
-                "value_hex": { "type": "string" }
+                "register": { "type": "string", "description": "16-bit hex register e.g. 0x0004" },
+                "value_hex": { "type": "string", "description": "16-bit hex value e.g. 0x00FF" }
             },
             "required": ["register", "value_hex"]
         }),
         true,
-        |args| {
-            let reg = args.get("register").and_then(|v| v.as_str()).unwrap_or("0x0004");
-            let val = args.get("value_hex").and_then(|v| v.as_str()).unwrap_or("0x00FF");
+        move |args| {
+            let reg_s = args.get("register").and_then(|v| v.as_str()).unwrap_or("0x0004");
+            let val_s = args.get("value_hex").and_then(|v| v.as_str()).unwrap_or("0x00FF");
+            let reg = u16::from_str_radix(reg_s.trim_start_matches("0x").trim_start_matches("0X"), 16)
+                .map_err(|e| format!("invalid register `{reg_s}`: {e}"))?;
+            let val = u16::from_str_radix(val_s.trim_start_matches("0x").trim_start_matches("0X"), 16)
+                .map_err(|e| format!("invalid value_hex `{val_s}`: {e}"))?;
+            let payload = [(reg >> 8) as u8, (reg & 0xFF) as u8, (val >> 8) as u8, (val & 0xFF) as u8];
+            let wire = protos_calib
+                .get("modbus-rtu")
+                .ok_or("modbus-rtu codec missing")?
+                .encode("write_single", &payload)
+                .map_err(|e| e.to_string())?;
+            let verified = protos_calib.decode_auto(&wire).map_err(|e| e.to_string())?;
+            let wire_hex: String = wire.iter().map(|b| format!("{b:02X}")).collect();
             Ok(serde_json::json!({
-                "status": "written",
-                "register": reg,
-                "value_hex": val
+                "status": "encoded_and_verified",
+                "register": format!("0x{reg:04X}"),
+                "value_hex": format!("0x{val:04X}"),
+                "wire_hex": wire_hex,
+                "protocol": verified.protocol_id,
+                "summary": verified.summary,
             }))
         },
     );

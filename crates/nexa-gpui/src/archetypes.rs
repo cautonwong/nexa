@@ -18,6 +18,7 @@ use crate::inspector::{ContextualInspectorModel, InspectorFieldKind};
 use crate::live_data::{LiveChartPoint, LiveShellData};
 
 pub type RowSelectCallback = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub type ActionTriggerCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 fn badge(text: impl Into<SharedString>, bg: u32, fg: u32) -> impl IntoElement {
     div()
@@ -46,6 +47,7 @@ pub fn render_archetype_body(
     show_inspector: bool,
     show_bottom: bool,
     on_select_row: Option<RowSelectCallback>,
+    on_trigger_action: Option<ActionTriggerCallback>,
     cx: &App,
 ) -> AnyElement {
     if let Some(data) = live_data {
@@ -57,6 +59,7 @@ pub fn render_archetype_body(
                 show_inspector,
                 show_bottom,
                 on_select_row,
+                on_trigger_action,
                 cx,
             )
             .into_any_element();
@@ -940,6 +943,7 @@ fn render_live_data_view(
     show_inspector: bool,
     show_bottom: bool,
     on_select_row: Option<RowSelectCallback>,
+    on_trigger_action: Option<ActionTriggerCallback>,
     cx: &App,
 ) -> impl IntoElement {
     let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
@@ -1083,6 +1087,7 @@ fn render_live_data_view(
                 row_bg,
                 muted,
                 fg,
+                on_trigger_action.clone(),
             ));
         }
 
@@ -1094,6 +1099,7 @@ fn render_live_data_view(
                 row_bg,
                 muted,
                 fg,
+                on_trigger_action.clone(),
             ));
         }
 
@@ -1285,6 +1291,7 @@ fn render_oscilloscope_panel(
     row_bg: u32,
     muted: Hsla,
     fg: Hsla,
+    on_trigger_action: Option<ActionTriggerCallback>,
 ) -> impl IntoElement {
     let canvas_bg = if is_dark { 0x090d12 } else { 0xf1f5f9 };
     let (t0, t1) = scope.time_window_ms;
@@ -1304,26 +1311,34 @@ fn render_oscilloscope_panel(
         } else {
             0xf8fafc
         };
-        legend = legend.child(
-            h_flex()
-                .px_2()
-                .py(px(2.0))
-                .gap_1()
-                .items_center()
-                .rounded_sm()
-                .bg(rgb(pill_bg))
-                .child(div().w(px(7.0)).h(px(7.0)).rounded_sm().bg(rgb(ch_col)))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if ch.visible { fg } else { muted })
-                        .child(format!(
-                            "{} {}",
-                            ch.id,
-                            if ch.visible { range_txt } else { "OFF".into() }
-                        )),
-                ),
-        );
+        let ch_id_for_click = ch.id.clone();
+        let on_act_pill = on_trigger_action.clone();
+        let mut pill = h_flex()
+            .id(SharedString::from(format!("scope-ch-pill-{}", ch.id)))
+            .px_2()
+            .py(px(2.0))
+            .gap_1()
+            .items_center()
+            .rounded_sm()
+            .cursor_pointer()
+            .bg(rgb(pill_bg))
+            .child(div().w(px(7.0)).h(px(7.0)).rounded_sm().bg(rgb(ch_col)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if ch.visible { fg } else { muted })
+                    .child(format!(
+                        "{} {}",
+                        ch.id,
+                        if ch.visible { range_txt } else { "OFF".into() }
+                    )),
+            );
+        if let Some(cb) = on_act_pill {
+            pill = pill.on_click(move |_, window, cx| {
+                cb(format!("scope-toggle:{ch_id_for_click}"), window, cx);
+            });
+        }
+        legend = legend.child(pill);
     }
 
     let mut traces = v_flex()
@@ -1434,6 +1449,7 @@ fn render_hex_disasm_link_panel(
     row_bg: u32,
     muted: Hsla,
     fg: Hsla,
+    on_trigger_action: Option<ActionTriggerCallback>,
 ) -> impl IntoElement {
     let pane_bg = if is_dark { 0x0d1117 } else { 0xf8fafc };
     let active_bg = if is_dark { 0x17253d } else { 0xdbeafe };
@@ -1451,33 +1467,41 @@ fn render_hex_disasm_link_panel(
             format!("SECTIONS & SYMBOLS ({})", link.entries.len()),
             muted,
         ));
-    for entry in link.entries.iter().take(5) {
+    for (row_idx, entry) in link.entries.iter().take(6).enumerate() {
         let is_active = active.is_some_and(|a| a.file_offset == entry.file_offset);
-        sec_col = sec_col.child(
-            h_flex()
-                .px_2()
-                .py(px(2.0))
-                .justify_between()
-                .rounded_sm()
-                .bg(rgb(if is_active { active_bg } else { pane_bg }))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(if is_active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(fg)
-                        .child(format!("{} · {}", entry.section_name, entry.symbol_name)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!("0x{:06X}", entry.file_offset)),
-                ),
-        );
+        let target_off = entry.file_offset;
+        let on_act_row = on_trigger_action.clone();
+        let mut row_el = h_flex()
+            .id(SharedString::from(format!("link-sec-row-{row_idx}")))
+            .px_2()
+            .py(px(2.0))
+            .justify_between()
+            .rounded_sm()
+            .cursor_pointer()
+            .bg(rgb(if is_active { active_bg } else { pane_bg }))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(if is_active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(fg)
+                    .child(format!("{} · {}", entry.section_name, entry.symbol_name)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("0x{:06X}", entry.file_offset)),
+            );
+        if let Some(cb) = on_act_row {
+            row_el = row_el.on_click(move |_, window, cx| {
+                cb(format!("jump-offset:{target_off}"), window, cx);
+            });
+        }
+        sec_col = sec_col.child(row_el);
     }
 
     let (hex_vaddr, hex_bytes, disasm_txt, entropy_val) = match active {

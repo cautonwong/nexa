@@ -1006,6 +1006,15 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     });
                 });
 
+            let weak_for_act = cx.entity().downgrade();
+            let on_trigger_action: archetypes::ActionTriggerCallback =
+                Rc::new(move |act_id: String, _window: &mut Window, cx: &mut App| {
+                    let _ = weak_for_act.update(cx, |this, cx| {
+                        let _ = this.vm.trigger_live_action(&act_id);
+                        cx.notify();
+                    });
+                });
+
             let body = archetypes::render_archetype_body(
                 self.vm.archetype,
                 live_snapshot.as_ref(),
@@ -1014,6 +1023,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 self.vm.show_inspector,
                 self.vm.show_bottom_drawer,
                 Some(on_select_row),
+                Some(on_trigger_action),
                 cx,
             );
 

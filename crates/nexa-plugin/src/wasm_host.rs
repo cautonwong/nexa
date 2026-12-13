@@ -132,11 +132,45 @@ impl PureRustWasmExecutor {
             .exports
             .get(export_name)
             .ok_or_else(|| WasmHostError::ExportNotFound(export_name.to_string()))?;
-        let body = module
+        let (extra_locals, body) = module
             .bodies
             .get(func_idx)
             .ok_or_else(|| WasmHostError::ExecutionFailed("missing function body".into()))?;
-        execute_wasm_body(body, args, self.policy.max_fuel_per_call)
+        let mut memory = vec![0u8; 65_536];
+        execute_wasm_body(body, args, *extra_locals, &mut memory, self.policy.max_fuel_per_call)
+    }
+
+    /// Loads `input` at linear memory offset `0` and invokes `export_name(ptr=0, len=input.len())`.
+    pub fn call_bytes_export(
+        &self,
+        wasm_bytes: &[u8],
+        export_name: &str,
+        input: &[u8],
+    ) -> Result<i32, WasmHostError> {
+        let mem_size = input.len().max(65_536).min(self.policy.max_linear_memory_bytes);
+        if input.len() > mem_size {
+            return Err(WasmHostError::ExecutionFailed(
+                "input buffer exceeds WASM sandbox linear memory limit".into(),
+            ));
+        }
+        let module = parse_wasm_module(wasm_bytes)?;
+        let &func_idx = module
+            .exports
+            .get(export_name)
+            .ok_or_else(|| WasmHostError::ExportNotFound(export_name.to_string()))?;
+        let (extra_locals, body) = module
+            .bodies
+            .get(func_idx)
+            .ok_or_else(|| WasmHostError::ExecutionFailed("missing function body".into()))?;
+        let mut memory = vec![0u8; mem_size];
+        memory[..input.len()].copy_from_slice(input);
+        execute_wasm_body(
+            body,
+            &[0i32, input.len() as i32],
+            *extra_locals,
+            &mut memory,
+            self.policy.max_fuel_per_call,
+        )
     }
 }
 
@@ -166,7 +200,7 @@ impl WasmComponentExecutor for PureRustWasmExecutor {
 
 struct ParsedWasmModule {
     exports: HashMap<String, usize>,
-    bodies: Vec<Vec<u8>>,
+    bodies: Vec<(usize, Vec<u8>)>,
 }
 
 fn read_leb_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, WasmHostError> {
@@ -253,11 +287,13 @@ fn parse_wasm_module(bytes: &[u8]) -> Result<ParsedWasmModule, WasmHostError> {
                     let body_len = read_leb_u32(bytes, &mut pos)? as usize;
                     let body_end = pos + body_len;
                     let local_decl_count = read_leb_u32(bytes, &mut pos)?;
+                    let mut extra_locals = 0usize;
                     for _ in 0..local_decl_count {
-                        let _n = read_leb_u32(bytes, &mut pos)?;
+                        let n = read_leb_u32(bytes, &mut pos)? as usize;
+                        extra_locals += n;
                         pos += 1; // valtype
                     }
-                    bodies.push(bytes[pos..body_end].to_vec());
+                    bodies.push((extra_locals, bytes[pos..body_end].to_vec()));
                     pos = body_end;
                 }
             }
@@ -269,10 +305,78 @@ fn parse_wasm_module(bytes: &[u8]) -> Result<ParsedWasmModule, WasmHostError> {
     Ok(ParsedWasmModule { exports, bodies })
 }
 
-fn execute_wasm_body(code: &[u8], args: &[i32], max_fuel: u64) -> Result<i32, WasmHostError> {
+#[derive(Debug, Clone, Copy)]
+enum ControlKind {
+    Block,
+    Loop,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ControlFrame {
+    kind: ControlKind,
+    start_pc: usize,
+    end_pc: usize,
+}
+
+/// Pre-scans structured `block`/`loop`/`end` matching positions for O(1) branch jumps.
+fn find_matching_end(code: &[u8], start_pc: usize) -> Result<usize, WasmHostError> {
+    let mut pc = start_pc;
+    let mut depth = 1usize;
+    while pc < code.len() {
+        let op = code[pc];
+        pc += 1;
+        match op {
+            0x02 | 0x03 => {
+                // block / loop with blocktype byte
+                if pc >= code.len() {
+                    return Err(WasmHostError::ExecutionFailed("truncated blocktype".into()));
+                }
+                pc += 1;
+                depth += 1;
+            }
+            0x0b => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(pc);
+                }
+            }
+            0x0c | 0x0d | 0x20 | 0x21 | 0x22 => {
+                let _ = read_leb_u32(code, &mut pc)?;
+            }
+            0x2d | 0x3a => {
+                // memarg: align + offset
+                let _ = read_leb_u32(code, &mut pc)?;
+                let _ = read_leb_u32(code, &mut pc)?;
+            }
+            0x41 => {
+                let _ = read_leb_i32(code, &mut pc)?;
+            }
+            _ => {}
+        }
+    }
+    Err(WasmHostError::ExecutionFailed("unterminated block/loop".into()))
+}
+
+fn execute_wasm_body(
+    code: &[u8],
+    args: &[i32],
+    extra_locals: usize,
+    memory: &mut [u8],
+    max_fuel: u64,
+) -> Result<i32, WasmHostError> {
+    let mut locals = Vec::with_capacity(args.len() + extra_locals);
+    locals.extend_from_slice(args);
+    locals.resize(args.len() + extra_locals, 0i32);
+
     let mut stack: Vec<i32> = Vec::new();
+    let mut ctrl: Vec<ControlFrame> = Vec::new();
     let mut pc = 0usize;
     let mut fuel_used = 0u64;
+
+    let pop = |st: &mut Vec<i32>| -> Result<i32, WasmHostError> {
+        st.pop()
+            .ok_or_else(|| WasmHostError::ExecutionFailed("stack underflow".into()))
+    };
 
     while pc < code.len() {
         fuel_used += 1;
@@ -282,37 +386,179 @@ fn execute_wasm_body(code: &[u8], args: &[i32], max_fuel: u64) -> Result<i32, Wa
         let op = code[pc];
         pc += 1;
         match op {
-            0x0b => break, // end
+            0x02 => {
+                // block
+                let _bt = *code
+                    .get(pc)
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("truncated block".into()))?;
+                pc += 1;
+                let end_pc = find_matching_end(code, pc)?;
+                ctrl.push(ControlFrame {
+                    kind: ControlKind::Block,
+                    start_pc: pc,
+                    end_pc,
+                });
+            }
+            0x03 => {
+                // loop
+                let _bt = *code
+                    .get(pc)
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("truncated loop".into()))?;
+                pc += 1;
+                let end_pc = find_matching_end(code, pc)?;
+                ctrl.push(ControlFrame {
+                    kind: ControlKind::Loop,
+                    start_pc: pc,
+                    end_pc,
+                });
+            }
+            0x0b => {
+                // end
+                if ctrl.pop().is_none() {
+                    break;
+                }
+            }
+            0x0c | 0x0d => {
+                // br / br_if
+                let depth = read_leb_u32(code, &mut pc)? as usize;
+                let take_branch = if op == 0x0d { pop(&mut stack)? != 0 } else { true };
+                if take_branch {
+                    if depth >= ctrl.len() {
+                        break;
+                    }
+                    let target_idx = ctrl.len() - 1 - depth;
+                    let frame = ctrl[target_idx];
+                    match frame.kind {
+                        ControlKind::Loop => {
+                            ctrl.truncate(target_idx + 1);
+                            pc = frame.start_pc;
+                        }
+                        ControlKind::Block => {
+                            ctrl.truncate(target_idx);
+                            pc = frame.end_pc;
+                        }
+                    }
+                }
+            }
             0x20 => {
-                // local.get
                 let idx = read_leb_u32(code, &mut pc)? as usize;
-                let v = *args
+                let v = *locals
                     .get(idx)
-                    .ok_or_else(|| WasmHostError::ExecutionFailed("local index out of bounds".into()))?;
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("local.get out of bounds".into()))?;
                 stack.push(v);
             }
+            0x21 => {
+                let idx = read_leb_u32(code, &mut pc)? as usize;
+                let v = pop(&mut stack)?;
+                let slot = locals
+                    .get_mut(idx)
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("local.set out of bounds".into()))?;
+                *slot = v;
+            }
+            0x22 => {
+                let idx = read_leb_u32(code, &mut pc)? as usize;
+                let v = *stack
+                    .last()
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("local.tee empty stack".into()))?;
+                let slot = locals
+                    .get_mut(idx)
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("local.tee out of bounds".into()))?;
+                *slot = v;
+            }
+            0x2d => {
+                // i32.load8_u
+                let _align = read_leb_u32(code, &mut pc)?;
+                let offset = read_leb_u32(code, &mut pc)? as usize;
+                let base = pop(&mut stack)? as u32 as usize;
+                let addr = base
+                    .checked_add(offset)
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("memory address overflow".into()))?;
+                let byte = *memory
+                    .get(addr)
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("linear memory OOB load".into()))?;
+                stack.push(byte as i32);
+            }
+            0x3a => {
+                // i32.store8
+                let _align = read_leb_u32(code, &mut pc)?;
+                let offset = read_leb_u32(code, &mut pc)? as usize;
+                let val = pop(&mut stack)? as u8;
+                let base = pop(&mut stack)? as u32 as usize;
+                let addr = base
+                    .checked_add(offset)
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("memory address overflow".into()))?;
+                let slot = memory
+                    .get_mut(addr)
+                    .ok_or_else(|| WasmHostError::ExecutionFailed("linear memory OOB store".into()))?;
+                *slot = val;
+            }
             0x41 => {
-                // i32.const
                 let val = read_leb_i32(code, &mut pc)?;
                 stack.push(val);
             }
+            0x45 => {
+                let a = pop(&mut stack)?;
+                stack.push(i32::from(a == 0));
+            }
+            0x46 => {
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)?;
+                stack.push(i32::from(a == b));
+            }
+            0x47 => {
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)?;
+                stack.push(i32::from(a != b));
+            }
+            0x49 => {
+                let b = pop(&mut stack)? as u32;
+                let a = pop(&mut stack)? as u32;
+                stack.push(i32::from(a < b));
+            }
+            0x4d => {
+                let b = pop(&mut stack)? as u32;
+                let a = pop(&mut stack)? as u32;
+                stack.push(i32::from(a >= b));
+            }
             0x6a => {
-                // i32.add
-                let b = stack.pop().ok_or_else(|| WasmHostError::ExecutionFailed("stack underflow".into()))?;
-                let a = stack.pop().ok_or_else(|| WasmHostError::ExecutionFailed("stack underflow".into()))?;
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)?;
                 stack.push(a.wrapping_add(b));
             }
             0x6b => {
-                // i32.sub
-                let b = stack.pop().ok_or_else(|| WasmHostError::ExecutionFailed("stack underflow".into()))?;
-                let a = stack.pop().ok_or_else(|| WasmHostError::ExecutionFailed("stack underflow".into()))?;
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)?;
                 stack.push(a.wrapping_sub(b));
             }
             0x6c => {
-                // i32.mul
-                let b = stack.pop().ok_or_else(|| WasmHostError::ExecutionFailed("stack underflow".into()))?;
-                let a = stack.pop().ok_or_else(|| WasmHostError::ExecutionFailed("stack underflow".into()))?;
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)?;
                 stack.push(a.wrapping_mul(b));
+            }
+            0x71 => {
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)?;
+                stack.push(a & b);
+            }
+            0x72 => {
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)?;
+                stack.push(a | b);
+            }
+            0x73 => {
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)?;
+                stack.push(a ^ b);
+            }
+            0x74 => {
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)?;
+                stack.push(a.wrapping_shl(b as u32));
+            }
+            0x76 => {
+                let b = pop(&mut stack)?;
+                let a = pop(&mut stack)? as u32;
+                stack.push(a.wrapping_shr(b as u32) as i32);
             }
             other => {
                 return Err(WasmHostError::ExecutionFailed(format!(
