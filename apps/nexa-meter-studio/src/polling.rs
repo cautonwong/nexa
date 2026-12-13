@@ -4,6 +4,8 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
+use nexa_sdk::runtime::{SlowJobSnapshot, SlowJobTracker};
+
 use crate::session::probe_modbus_tcp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +168,53 @@ pub fn execute_tcp_poll_template(
     evaluate_poll_points(template, min_reg, &probe.registers, endpoint)
 }
 
+
+/// Formats a polled telemetry register using fixed-width `tabular-nums` alignment
+/// so 20+ live registers refresh on screen without horizontal column jitter.
+#[cfg(test)]
+pub fn format_tabular_telemetry_row(pt: &PolledPointResult) -> String {
+    format!(
+        "0x{:04X} | {:<18} | {:>10.2} {:<4} | {:<10}",
+        pt.register_addr, pt.name, pt.scaled_value, pt.unit, pt.alarm_state
+    )
+}
+
+/// High-density batch meter scanner backed by `nexa-runtime::SlowJobTracker`,
+/// streaming partial register readings with honest ETA and non-blocking cancel.
+#[cfg(test)]
+pub struct BatchMeterScanner {
+    tracker: SlowJobTracker<PolledPointResult>,
+}
+
+#[cfg(test)]
+impl BatchMeterScanner {
+    pub fn start(job_id: impl Into<String>, total_registers: u64, started_ms: u64) -> Self {
+        Self {
+            tracker: SlowJobTracker::start(job_id, total_registers, started_ms),
+        }
+    }
+
+    pub fn push_reading(&mut self, reading: PolledPointResult) {
+        self.tracker.push_partial(1, reading);
+    }
+
+    pub fn cancel(&mut self) {
+        self.tracker.cancel();
+    }
+
+    pub fn snapshot(&self, now_ms: u64) -> SlowJobSnapshot {
+        self.tracker.snapshot(now_ms)
+    }
+
+    pub fn tabular_rows(&self) -> Vec<String> {
+        self.tracker
+            .partial_results()
+            .iter()
+            .map(format_tabular_telemetry_row)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +267,32 @@ mod tests {
         assert_eq!(report.points[0].alarm_state, "HIGH_ALARM");
         assert_eq!(report.points[1].scaled_value, 50.02);
         assert_eq!(report.points[1].alarm_state, "OK");
+    }
+
+    #[test]
+    fn batch_meter_scanner_streams_tabular_rows_computes_eta_and_supports_cancel() {
+        let mut scanner = BatchMeterScanner::start("feeder-sweep-24", 24, 10_000);
+        for i in 0..6u16 {
+            scanner.push_reading(PolledPointResult {
+                id: format!("reg_{i}"),
+                name: format!("Phase {i} Voltage"),
+                register_addr: i,
+                raw_u16: 2200 + i,
+                scaled_value: 220.0 + (i as f64) * 0.1,
+                unit: "V".into(),
+                alarm_state: "OK",
+            });
+        }
+        let snap = scanner.snapshot(12_000); // 2_000ms for 6/24 -> 6_000ms ETA
+        assert_eq!(snap.completed_units, 6);
+        assert_eq!(snap.eta_ms, Some(6_000));
+        let rows = scanner.tabular_rows();
+        assert_eq!(rows.len(), 6);
+        // Verify fixed-width tabular alignment across all rows.
+        let expected_len = rows[0].len();
+        assert!(rows.iter().all(|r| r.len() == expected_len));
+
+        scanner.cancel();
+        assert!(scanner.snapshot(13_000).cancelled);
     }
 }

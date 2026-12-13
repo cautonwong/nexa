@@ -1,3 +1,5 @@
+pub mod presets;
+pub use presets::{WorkspacePreset, WorkspacePresetManager};
 pub mod window_state;
 pub use window_state::{DisplayRect, WindowPlacement, clamp_window_to_displays, load_window_placement, save_window_placement};
 
