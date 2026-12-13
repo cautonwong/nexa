@@ -6,6 +6,8 @@
 //! to the UI layer.
 
 pub mod metrics;
+pub mod optimistic;
+pub use optimistic::{OptimisticStore, PendingMutation, RollbackOutcome, SlowJobSnapshot, SlowJobTracker};
 pub mod snapshot;
 pub mod tracing;
 pub use tracing::{SpanCollector, SpanRecord, TraceContext, TraceContextError};
