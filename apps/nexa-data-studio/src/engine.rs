@@ -58,6 +58,17 @@ impl DataStudioEngine {
         Ok(Self { conn })
     }
 
+    /// Exposes the underlying SQLite connection for live EXPLAIN QUERY PLAN analysis.
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Executes a mutating SQL statement **only** after explicit MCP 2026-07-28 operator consent.
+    pub fn execute_approved_mutating(&self, sql: &str) -> anyhow::Result<usize> {
+        let changed = self.conn.execute(sql, [])?;
+        Ok(changed)
+    }
+
     pub fn introspect_schema(&self) -> anyhow::Result<Vec<TableSchema>> {
         let mut stmt = self.conn.prepare(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",

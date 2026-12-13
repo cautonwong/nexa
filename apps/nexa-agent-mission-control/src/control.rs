@@ -111,6 +111,10 @@ impl AuditChain {
         &self.entries
     }
 
+    pub fn from_entries(entries: Vec<AuditEntry>) -> Self {
+        Self { entries }
+    }
+
     pub fn save_json(&self, path: impl AsRef<std::path::Path>) -> anyhow::Result<()> {
         let json = serde_json::to_string_pretty(&self.entries)?;
         std::fs::write(path, json)?;
@@ -130,6 +134,22 @@ pub struct PendingAction {
     pub caller_id: String,
     pub tool_name: String,
     pub rationale: String,
+    #[serde(default)]
+    pub created_at_ms: u128,
+    #[serde(default)]
+    pub ttl_ms: u64,
+    #[serde(default)]
+    pub expires_at_ms: u128,
+}
+
+impl PendingAction {
+    pub fn remaining_ttl_ms(&self) -> u64 {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        self.expires_at_ms.saturating_sub(now) as u64
+    }
 }
 
 /// Coordinates MCP 2026-07-28 tasks, anti-phishing elicitation, approvals, and audit chain.
@@ -158,6 +178,10 @@ impl MissionControl {
         let seq = self.audit.len() + 1;
         let task = self.tasks.register_task(format!("task-{seq:04}"), "mission-control", caller_id, tool_name, ttl_ms)?;
         let id = task.task_id.clone();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
         self.pending.insert(
             id.clone(),
             PendingAction {
@@ -165,6 +189,9 @@ impl MissionControl {
                 caller_id: caller_id.to_string(),
                 tool_name: tool_name.to_string(),
                 rationale: rationale.to_string(),
+                created_at_ms: now_ms,
+                ttl_ms,
+                expires_at_ms: now_ms.saturating_add(ttl_ms as u128),
             },
         );
         self.audit.append(caller_id, tool_name, "QUEUED_FOR_CONSENT");

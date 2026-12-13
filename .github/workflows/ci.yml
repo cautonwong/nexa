@@ -37,7 +37,11 @@ jobs:
         run: cargo test --workspace
 
       - name: Verify real native GPUI desktop GUI compilation (--features gpui-host)
-        run: cargo check -p nexa-meter-studio --features gpui-host
+        run: |
+          cargo check -p nexa-meter-studio --features gpui-host
+          cargo check -p nexa-data-studio --features gpui-host
+          cargo check -p nexa-binary-inspector --features gpui-host
+          cargo check -p nexa-agent-mission-control --features gpui-host
 
       - name: Validate App Catalogue & UX Audit (100/100 Gate)
         run: |
@@ -48,3 +52,6 @@ jobs:
         run: |
           cargo run -p nexa-meter-studio -- --headless --json
           cargo run -p nexa-meter-studio -- --list-ports
+          cargo run -p nexa-data-studio -- --headless --json
+          cargo run -p nexa-binary-inspector -- --headless --json
+          cargo run -p nexa-agent-mission-control -- --headless --json

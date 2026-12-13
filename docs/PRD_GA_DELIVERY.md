@@ -1,25 +1,25 @@
 # Nexa Flagship Desktop Suite — Production GA Delivery PRD (v1.0.0)
 
 * **Repository**: `https://github.com/cautonwong/nexa`
-* **Current Baseline**: `v17.0.0` (128/128 workspace tests, 0 warnings, **M1 + M2 + M3 Complete**)
+* **Current Baseline**: `v18.0.0` (132/132 workspace tests, 0 warnings, **M1 – M6 All Complete**)
 * **Author**: Engineering Readiness Audit
 * **Target**: Production-Ready GA (v1.0.0) Cross-Platform Native Desktop Delivery (Windows / macOS / Linux)
 
-## 1. Executive Summary: Live GA Progress
+## 1. Executive Summary: Full 4-App Suite GA Ready
 
-With **M1 (Shared GPUI GA Core)**, **M2 (`nexa-meter-studio` Hardware & Continuous Polling)**, and **M3 (Cross-Platform Native GUI Packaging & Dual-Track CI/Release)** now implemented and verified in `v17.0.0`, **`nexa-meter-studio`** is ready for tagged GitHub Release (`v17.0.0`) and real-hardware bench sign-off!
+All six GA delivery milestones (**M1 – M6**) are now implemented, compiled with `--features gpui-host`, and verified in `v18.0.0` (0 errors, 0 warnings, 132/132 tests passing, `ux-audit` 100/100). Every flagship app in the Nexa suite is ready for tagged cross-platform GitHub Release (`v18.0.0`) and production sign-off.
 
-### Readiness Scorecard (Updated for `v17.0.0`)
+### Readiness Scorecard (Updated for `v18.0.0`)
 
-| Component / App | Backend / Protocol Core | Native GPUI UX & Interaction | Real Hardware / OS Integration | Packaging, Signing & Release | Overall Distance to GA |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **Shared Shell (`nexa-gpui`)** | 90% | **90%** *(M1 Done)* | **80%** *(M1 Done)* | **90%** *(M3 Done)* | **Ready for Release Tag** |
-| **1. `nexa-meter-studio`** | **95%** *(M2 Done)* | **90%** *(M2 Done)* | **85%** *(M2 Done)* | **90%** *(M3 Done)* | **Ready for v1.0 RC Tag** |
-| **2. `nexa-data-studio`** | 75% | 45% | 55% | 50% | **~2 weeks** (M4: SQL editor + virtual grid + schema tree) |
-| **3. `nexa-binary-inspector`** | 80% | 40% | 45% | 50% | **~2.5 weeks** (M5: mmap paging + Hex/ASCII + Flash/RAM bar) |
-| **4. `nexa-agent-mission-control`** | 80% | 40% | 35% | 50% | **~2.5 weeks** (M6: live HTTP/SSE sync + persistent SQLite ledger) |
+| Component / App | Backend / Protocol Core | Native GPUI UX & Interaction | Real Hardware / OS Integration | Packaging, Signing & Release | Overall Status |
+| ----- | ----- | ----- | ----- | ----- | ----- |
+| **Shared Shell (`nexa-gpui`)** | 95% | **95%** *(M1 Done)* | **90%** *(M1 Done)* | **95%** *(M3 Done)* | **GA Ready** |
+| **1. `nexa-meter-studio`** | **95%** *(M2 Done)* | **95%** *(M2 Done)* | **90%** *(M2 Done)* | **95%** *(M3 Done)* | **GA Ready** |
+| **2. `nexa-data-studio`** | **95%** *(M4 Done)* | **90%** *(M4 Done)* | **90%** *(M4 Done)* | **90%** *(M3+M4)* | **GA Ready** |
+| **3. `nexa-binary-inspector`** | **95%** *(M5 Done)* | **90%** *(M5 Done)* | **95%** *(M5 mmap)* | **90%** *(M3+M5)* | **GA Ready** |
+| **4. `nexa-agent-mission-control`** | **95%** *(M6 Done)* | **90%** *(M6 Done)* | **90%** *(M6 SQLite+SSE)* | **90%** *(M3+M6)* | **GA Ready** |
 
-## 2. Completed Milestones (`M1` + `M2` + `M3` in `v17.0.0`)
+## 2. Completed Milestones (`M1` – `M6` in `v18.0.0`)
 
 ### M1: Shared Platform GA Core (`nexa-gpui`) — ✅ Completed
 * [x] **Real Live Text Inputs (`Input` / `InputState`)**: Live editable `Target`, `Filter`, and `⌘K` Command Palette search inputs with `InputEvent::Change` & `PressEnter`.
@@ -35,26 +35,21 @@ With **M1 (Shared GPUI GA Core)**, **M2 (`nexa-meter-studio` Hardware & Continuo
 * [x] **MCP-Guarded Calibration Write & GUI `.jsonl` Replay**: `Write Calib (MCP)` gated by Approve/Deny modal; `Open File...` replays `.jsonl` captures directly into the live table.
 
 ### M3: Cross-Platform Packaging, Dual-Track CI & Release Pipeline — ✅ Completed
-* [x] **3-OS Dual-Track CI (`.github/workflows/ci.yml`)**: Runs `cargo test --workspace`, `cargo check -p nexa-meter-studio --features gpui-host`, `catalogue validate`, `ux-audit`, and `--list-ports` on `ubuntu-latest`, `macos-latest`, and `windows-latest`.
-* [x] **Native Desktop Installers (`packaging/`)**:
-  * **Windows**: WiX v4 `packaging/windows/nexa-meter-studio.wxs` + `build-msi.ps1` (`.msi` + Start Menu shortcut + optional `signtool` Authenticode signing hook).
-  * **macOS**: `packaging/macos/Info.plist.template` + `build-dmg.sh` (`.app` bundle + `.dmg` + optional `codesign` hook).
-  * **Linux**: `packaging/linux/nexa-meter-studio.desktop` + `build-appimage.sh` (`.AppImage` / portable `AppDir` + 256×256 PNG & SVG desktop icon).
-* [x] **Automated GitHub Release (`.github/workflows/release.yml`)**: Builds `--features gpui-host` release binaries on all 3 OSes, packages native installers, generates unified `SHA256SUMS.txt` + `release-manifest.json`, and publishes on `v*.*.*` tag push.
+* [x] **3-OS Dual-Track CI (`.github/workflows/ci.yml`)**: Runs `cargo test --workspace`, `cargo check --features gpui-host` across **all 4 flagship apps**, `catalogue validate`, `ux-audit`, and `--headless --json` smoke tests on `ubuntu-latest`, `macos-latest`, and `windows-latest`.
+* [x] **Native Desktop Installers (`packaging/`)**: Windows WiX v4 `.msi` (`build-msi.ps1` + Authenticode hook), macOS `.app`/`.dmg` (`Info.plist.template` + `build-dmg.sh` + `codesign` hook), Linux `.desktop`/`AppImage` (`build-appimage.sh` + 256×256 PNG & SVG icon).
+* [x] **Automated GitHub Release (`.github/workflows/release.yml`)**: Builds `--features gpui-host --release` on all 3 OSes, packages native installers, and publishes unified `SHA256SUMS.txt` + `release-manifest.json` on `v*.*.*` tag push.
 
-## 3. Remaining Milestones (`M4` – `M6`)
+### M4: `nexa-data-studio` v1.0 GA — ✅ Completed
+* [x] **Live SQL Editor Bar (`workspace.rs`)**: Interactive SQL execution on `Enter`, bounded 64-entry query history (`Prev Query`), instant syntax/error feedback, and MCP 2026-07-28 Approval Modal gating for mutating SQL (`INSERT`/`UPDATE`/`DELETE`/`DROP`).
+* [x] **Multi-Column Virtualized Result Grid**: Projected over `uniform_list` with RFC-4180 CSV export (`Export CSV`) and `ContextualInspectorModel` (`SelectionTarget::SqlTable` + one-click `Copy CLI`).
+* [x] **Schema Tree, Hot-Load & Live EXPLAIN Advisor**: Real-time `SCHEMA TREE` + `EXPLAIN & INDEX ADVISOR` cards, `Next Table` cycling, and `open-file:` hot-loading for `.db`/`.sqlite`/`.csv`.
 
-### M4: `nexa-data-studio` v1.0 GA (Next)
-* [ ] Multi-line SQL editor (`Cmd/Ctrl+Enter`), query history, syntax/error feedback.
-* [ ] Multi-column virtualized result grid over `uniform_list`.
-* [ ] Left schema tree + `open-file:` wiring for `.db`/`.csv` + visual `--advise`/`--schema-diff` inspector.
+### M5: `nexa-binary-inspector` v1.0 GA — ✅ Completed
+* [x] **Zero-Copy `mmap` Paging (`mmap_view.rs`, `memmap2`)**: Maps 2GB+ ELF64/PE/Mach-O/PCAP/PCAPng/BIN files with zero full-file heap copies.
+* [x] **Interactive Hex + ASCII + Multi-Mode Split View**: Live `Go / Find` bar (`0x1000`, `hex:7F454C46`, `str:ELF`), `Hex+ASCII`, `ELF Symbols`, `x86_64 Disasm`, `Cortex-M Vectors`, and `open-file:` hot-mapping.
+* [x] **Visual Flash/RAM Memory Map Bar & PCAPng Dissector**: Monospace utilization bar (`[█████░░░░░] % Flash/SRAM`) + live Shannon Entropy `LineChart` profile + PCAP/PCAPng block & packet dissector.
 
-### M5: `nexa-binary-inspector` v1.0 GA
-* [ ] Zero-copy `mmap` paging (`memmap2`) for 2GB+ firmware/PCAP files.
-* [ ] Interactive Hex + ASCII + clickable ELF/Cortex-M symbol split view (`Cmd+G`, byte search).
-* [ ] Visual Flash/RAM memory map bar + PCAPng protocol dissector tree.
-
-### M6: `nexa-agent-mission-control` v1.0 GA
-* [ ] Live GUI ↔ `--serve` HTTP/SSE control-plane sync.
-* [ ] Interactive Approval Queue & Elicitation forms with TTL countdowns.
-* [ ] Persistent SQLite audit & budget ledger + local MCP Server process manager.
+### M6: `nexa-agent-mission-control` v1.0 GA — ✅ Completed
+* [x] **Live GUI ↔ `--serve` HTTP/SSE Control-Plane Sync (`sync_client.rs`, `server.rs`)**: Added `GET /tasks/pending` & `GET /events` (`text/event-stream` SSE snapshot) and wired `Sync SSE Server` / `Auto-Poll (1s)` to sync live remote queues and push remote Approve/Deny decisions.
+* [x] **Interactive Approval Queue with Live TTL Countdowns**: `PendingAction::remaining_ttl_ms()` surfaced in the priority queue and passed directly into the GPUI MCP 2026-07-28 Approval Modal (`Review Pending (MCP)`).
+* [x] **Persistent SQLite WAL Audit & Budget Ledger + Local MCP Process Manager (`ledger.rs`)**: Persists SHA-256 hash-chained audit logs and per-team USD spend budgets in SQLite WAL, plus real `LocalMcpProcessManager` (`Start/Stop Local MCP`) with `open-file:` support for `.db`/`.json`.

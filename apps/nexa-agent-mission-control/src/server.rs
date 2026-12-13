@@ -249,6 +249,38 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
         None => TraceContext::new_root(),
     };
 
+    if method == "GET" && path == "/events" {
+        let mc = state.lock().unwrap();
+        let pending_list: Vec<Value> = mc
+            .pending
+            .values()
+            .map(|p| {
+                json!({
+                    "task_id": p.task_id,
+                    "caller_id": p.caller_id,
+                    "tool_name": p.tool_name,
+                    "rationale": p.rationale,
+                    "remaining_ttl_ms": p.remaining_ttl_ms(),
+                })
+            })
+            .collect();
+        let snapshot = json!({
+            "audit_count": mc.audit.len(),
+            "sha256_chain_intact": mc.audit.verify_integrity(),
+            "pending": pending_list,
+            "latest_audit": mc.audit.entries().last(),
+        });
+        let sse_body = format!("event: snapshot\ndata: {snapshot}\n\n");
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sse_body.len(),
+            sse_body
+        );
+        stream.write_all(resp.as_bytes())?;
+        stream.flush()?;
+        return Ok(());
+    }
+
     let (status, reason, payload) = dispatch_route(method, path, &headers, &body, state);
     let dur_us = started.elapsed().as_micros() as u64;
     server_metrics().op_finished(dur_us, status < 400);
@@ -530,6 +562,31 @@ fn dispatch_route(
                 Err(RbacError::InvalidSession) => (401, "Unauthorized", json!({ "error": "invalid session" })),
                 Err(e) => (403, "Forbidden", json!({ "error": e.to_string() })),
             }
+        }
+        ("GET", "/tasks/pending") => {
+            let mc = state.lock().unwrap();
+            let items: Vec<Value> = mc
+                .pending
+                .values()
+                .map(|p| {
+                    json!({
+                        "task_id": p.task_id,
+                        "caller_id": p.caller_id,
+                        "tool_name": p.tool_name,
+                        "rationale": p.rationale,
+                        "ttl_ms": p.ttl_ms,
+                        "remaining_ttl_ms": p.remaining_ttl_ms(),
+                    })
+                })
+                .collect();
+            (
+                200,
+                "OK",
+                json!({
+                    "pending": items,
+                    "count": items.len(),
+                }),
+            )
         }
         ("GET", "/audit") => {
             let mc = state.lock().unwrap();
