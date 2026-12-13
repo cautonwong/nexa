@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nexa Meter Studio
+Comment=Native GPUI Smart Meter & Industrial Fieldbus Workbench (DL/T645, Modbus, DLMS/COSEM)
+Exec=nexa-meter-studio
+Icon=nexa-meter-studio
+Categories=Development;Engineering;Utility;
+Terminal=false
+StartupWMClass=nexa-meter-studio
