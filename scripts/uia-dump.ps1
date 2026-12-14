@@ -48,6 +48,11 @@ try {
     Write-Output "window=$($window.Current.Name) elements=$($all.Count)"
 } finally {
     if (-not $process.HasExited) {
-        Stop-Process -Id $process.Id -Force
+        if ($process.CloseMainWindow()) {
+            $null = $process.WaitForExit(3000)
+        }
+        if (-not $process.HasExited) {
+            Stop-Process -Id $process.Id -Force
+        }
     }
 }

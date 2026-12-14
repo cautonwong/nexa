@@ -2,11 +2,15 @@
 //! from secondary launches to the already-running primary desktop instance).
 
 use std::fs;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+#[cfg(unix)]
+use std::thread;
+use std::thread::JoinHandle;
+#[cfg(unix)]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};

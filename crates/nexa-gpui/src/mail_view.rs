@@ -148,21 +148,11 @@ pub fn render_mail_suite_view(
         0x1e40af
     };
 
-    let tab_bar = h_flex()
-        .w_full()
-        .px_2()
-        .py(px(5.0))
-        .gap_2()
-        .items_center()
-        .justify_between()
-        .bg(rgb(tabbar_bg))
-        .border_b_1()
-        .border_color(border_col)
-        .child(tab_strip)
+    let tab_bar = h_flex().w_full().flex_wrap().px_2().py(px(5.0)).gap_2().items_center()
+        .justify_between().bg(rgb(tabbar_bg)).border_b_1().border_color(border_col)
+        .child(tab_strip.flex_1().min_w_0().flex_wrap())
         .child(
-            h_flex()
-                .gap_1()
-                .items_center()
+            h_flex().flex_shrink_0().gap_1().items_center()
                 .child(click_btn(
                     "flectar-top-compose",
                     "+ Compose",

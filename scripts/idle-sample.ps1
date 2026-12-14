@@ -39,6 +39,11 @@ try {
     exit 0
 } finally {
     if (-not $process.HasExited) {
-        Stop-Process -Id $process.Id -Force
+        if ($process.CloseMainWindow()) {
+            $null = $process.WaitForExit(3000)
+        }
+        if (-not $process.HasExited) {
+            Stop-Process -Id $process.Id -Force
+        }
     }
 }

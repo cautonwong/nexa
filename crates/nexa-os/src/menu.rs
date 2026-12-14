@@ -137,9 +137,12 @@ impl OsKeyringBridge {
         }
         #[cfg(target_os = "windows")]
         {
-            return KeyringBackendKind::WindowsCredentialManager;
+            KeyringBackendKind::WindowsCredentialManager
         }
-        KeyringBackendKind::EncryptedFileFallback
+        #[cfg(not(target_os = "windows"))]
+        {
+            KeyringBackendKind::EncryptedFileFallback
+        }
     }
 }
 

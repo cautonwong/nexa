@@ -850,7 +850,7 @@ fn main() -> anyhow::Result<()> {
     let store_arc = Arc::new(Mutex::new(store));
     let handler = Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
         let store = store_arc.lock().map_err(|_| "mail store lock poisoned".to_string())?;
-        if action_id == "mail:tray-trim" {
+        if action_id == "mail:tray-trim" || action_id == "tray-trim" {
             let rep = store.trim_to_tray().map_err(|e| e.to_string())?;
             let tray_st = tray_arc
                 .lock()
@@ -870,6 +870,14 @@ fn main() -> anyhow::Result<()> {
             let os_note = tray_st
                 .map(|s| format!(" · {} (trimmed={})", s.platform, s.os_working_set_trimmed))
                 .unwrap_or_default();
+            data.status_badge = format!(
+                "TRAY LOW-RAM · CACHE {} KiB · {} ACCOUNTS",
+                rep.cache_cap_kib, rep.accounts_synced
+            );
+            data.bottom_log_lines.push(format!(
+                "[tray-trim] PRAGMA shrink_memory + OS working-set/heap trim done ({} msgs){os_note}",
+                rep.total_messages
+            ));
             return Ok(format!(
                 "Trimmed SQLite cache to {} KiB ({} accounts){os_note}",
                 rep.cache_cap_kib, rep.accounts_synced
