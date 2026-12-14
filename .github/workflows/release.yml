@@ -189,6 +189,29 @@ jobs:
           find dist -mindepth 1 -type d -empty -delete
           ls -lh dist
 
+      - name: Generate <30% binary delta patches against previous release (when available)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          PREV_TAG=$(gh release list --limit 5 --json tagName --jq "[.[] | select(.tagName != "$TAG")][0].tagName // empty" || true)
+          if [ -n "$PREV_TAG" ]; then
+            echo "Generating .nexadelta patches from $PREV_TAG -> $TAG"
+            mkdir -p prev-dist
+            gh release download "$PREV_TAG" --dir prev-dist --pattern "*.tar.gz" --pattern "*.zip" || true
+            for cur in dist/nexa-"$TAG"-*.tar.gz dist/nexa-"$TAG"-*.zip; do
+              [ -f "$cur" ] || continue
+              base=$(basename "$cur")
+              prev="prev-dist/${base//$TAG/$PREV_TAG}"
+              if [ -f "$prev" ]; then
+                cargo run --release -p nexa-cli -- delta-gen "$prev" "$cur" "dist/${base}.nexadelta" || true
+              fi
+            done
+          else
+            echo "No previous release found; skipping delta patch generation."
+          fi
+
       - name: Generate unified SHA256SUMS.txt & release-manifest.json
         shell: bash
         run: |
@@ -208,6 +231,6 @@ jobs:
           else
             gh release create "${{ github.ref_name }}" \
               "${ASSETS[@]}" \
-              --title "Nexa ${{ github.ref_name }} (4-App Native Desktop Suite)" \
+              --title "Nexa ${{ github.ref_name }} (5-App Native Desktop Suite)" \
               --generate-notes
           fi

@@ -1753,7 +1753,9 @@ fn render_settings_surface(
                         .child(div().text_xs().text_color(fg).child("• Native Rust HTML block renderer (zero WebView / zero JS)"))
                         .child(div().text_xs().text_color(fg).child("• Remote images & tracking pixels blocked by default"))
                         .child(div().text_xs().text_color(muted).child(format!("• Trusted senders allowlist: {}", mail.trusted_senders.len())))
-                        .child(div().text_xs().text_color(fg).child(format!("• OpenPGP/MIME engine: {}", if mail.gpg_status.is_empty() { "Probing GnuPG..." } else { &mail.gpg_status }))),
+                        .child(div().text_xs().text_color(fg).child(format!("• OpenPGP/MIME engine: {}", if mail.gpg_status.is_empty() { "Probing GnuPG..." } else { &mail.gpg_status })))
+                        .child(div().text_xs().text_color(muted).child(format!("• OAuth2 PKCE / XOAUTH2: {}", if mail.oauth2_status.is_empty() { "Ready (Gmail / Outlook)" } else { &mail.oauth2_status })))
+                        .child(h_flex().gap_2().child(click_btn("set-oauth-gmail", "Connect Gmail OAuth2", "mail:oauth2:gmail".into(), accent, 0xffffff, border_col, on_trigger.clone())).child(click_btn("set-oauth-outlook", "Connect Outlook OAuth2", "mail:oauth2:outlook".into(), card_bg, fg_u32, border_col, on_trigger.clone()))),
                 )
                 .child(
                     v_flex()

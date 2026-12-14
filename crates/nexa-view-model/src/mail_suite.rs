@@ -182,6 +182,8 @@ pub struct MailSuiteViewModel {
     pub gpg_status: String,
     #[serde(default)]
     pub db_backup_info: Option<String>,
+    #[serde(default)]
+    pub oauth2_status: String,
 }
 
 impl MailSuiteViewModel {
@@ -489,6 +491,14 @@ Subject: {}
             "mail:backup-db" => {
                 self.db_backup_info = Some("Verified SQLite snapshot saved".into());
                 "Saved verified offline SQLite backup snapshot".into()
+            }
+            "mail:oauth2:gmail" => {
+                self.oauth2_status = "Gmail PKCE S256 loopback listener armed".into();
+                "Armed Gmail OAuth2 PKCE loopback flow".into()
+            }
+            "mail:oauth2:outlook" => {
+                self.oauth2_status = "Outlook PKCE S256 loopback listener armed".into();
+                "Armed Outlook OAuth2 PKCE loopback flow".into()
             }
             "mail:compose:toggle-pgp" => {
                 if let Some(ref mut draft) = self.composer {

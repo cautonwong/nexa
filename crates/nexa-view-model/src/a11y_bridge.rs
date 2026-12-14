@@ -183,6 +183,14 @@ impl A11yTreeBridge {
             nodes: changed,
         }
     }
+
+    /// Routes an incoming OS accessibility `ActionRequest::Click(node_id)` back to the
+    /// underlying Nexa semantic command string (e.g., `"mail:surface:calendar"`).
+    pub fn resolve_action(&self, node_id: A11yNodeId) -> Option<&str> {
+        self.last_nodes
+            .get(&node_id)
+            .and_then(|n| n.action_command.as_deref())
+    }
 }
 
 /// Builds a semantic [`UiTreeNode`] for ANY Nexa flagship app backed by [`LiveShellData`].

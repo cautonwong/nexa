@@ -469,6 +469,76 @@ pub fn jmap_incremental_sync_tls(
     Ok(parsed)
 }
 
+fn parse_https_host_path(url: &str) -> Result<(String, u16, String)> {
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| anyhow::anyhow!("OAuth2 token endpoint must use https://"))?;
+    let (host_port, path_part) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(443)),
+        None => (host_port.to_string(), 443),
+    };
+    Ok((host, port, format!("/{path_part}")))
+}
+
+/// Exchanges a PKCE authorization code for an [`crate::oauth_jmap::OAuth2TokenBundle`] over real `rustls` TLS.
+pub fn exchange_oauth2_code_tls(
+    preset: &crate::oauth_jmap::OAuth2ProviderPreset,
+    client_id: &str,
+    code: &str,
+    redirect_port: u16,
+    code_verifier: &str,
+) -> Result<crate::oauth_jmap::OAuth2TokenBundle> {
+    let (host, port, path) = parse_https_host_path(&preset.token_endpoint)?;
+    let form = crate::oauth_jmap::build_token_exchange_form(client_id, code, redirect_port, code_verifier);
+    let (status, resp_body) = https_post_tls(
+        &host,
+        port,
+        &path,
+        "application/x-www-form-urlencoded",
+        None,
+        &form,
+    )?;
+    if !(200..300).contains(&status) {
+        bail!("OAuth2 token exchange HTTP {status}: {}", resp_body.chars().take(240).collect::<String>());
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    crate::oauth_jmap::parse_token_response_json(&preset.provider_id, &resp_body, now)
+}
+
+/// Refreshes an expired OAuth2 access token using a stored `refresh_token` over real `rustls` TLS.
+pub fn refresh_oauth2_token_tls(
+    preset: &crate::oauth_jmap::OAuth2ProviderPreset,
+    client_id: &str,
+    refresh_token: &str,
+) -> Result<crate::oauth_jmap::OAuth2TokenBundle> {
+    let (host, port, path) = parse_https_host_path(&preset.token_endpoint)?;
+    let form = crate::oauth_jmap::build_token_refresh_form(client_id, refresh_token);
+    let (status, resp_body) = https_post_tls(
+        &host,
+        port,
+        &path,
+        "application/x-www-form-urlencoded",
+        None,
+        &form,
+    )?;
+    if !(200..300).contains(&status) {
+        bail!("OAuth2 token refresh HTTP {status}: {}", resp_body.chars().take(240).collect::<String>());
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut bundle = crate::oauth_jmap::parse_token_response_json(&preset.provider_id, &resp_body, now)?;
+    if bundle.refresh_token.is_none() {
+        bundle.refresh_token = Some(refresh_token.to_string());
+    }
+    Ok(bundle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

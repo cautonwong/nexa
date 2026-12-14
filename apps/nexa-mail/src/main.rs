@@ -422,6 +422,7 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
                 .unwrap_or_else(|| "OpenPGP (lazy probe on Settings)".into())
         },
         db_backup_info: None,
+        oauth2_status: String::new(),
     };
     vm.recompute_counts();
     Ok(vm)
@@ -963,6 +964,28 @@ fn main() -> anyhow::Result<()> {
                 "Trimmed SQLite cache to {} KiB ({} accounts){os_note}",
                 rep.cache_cap_kib, rep.accounts_synced
             ));
+        }
+        if action_id == "mail:oauth2:gmail" || action_id == "mail:oauth2:outlook" {
+            let preset = if action_id.ends_with("gmail") {
+                oauth_jmap::OAuth2ProviderPreset::gmail()
+            } else {
+                oauth_jmap::OAuth2ProviderPreset::outlook()
+            };
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+            let pkce = oauth_jmap::PkceChallenge::generate();
+            let client_id = env::var("NEXA_OAUTH2_CLIENT_ID").unwrap_or_else(|_| "nexa-mail-desktop".into());
+            let auth_url = oauth_jmap::build_authorize_url(&preset, &client_id, port, &pkce);
+            let expected_state = pkce.state.clone();
+            std::thread::spawn(move || {
+                let _ = oauth_jmap::await_loopback_oauth2_code(&listener, &expected_state, 180_000);
+            });
+            if let Some(ref mut suite) = data.mail_suite {
+                suite.oauth2_status = format!("{} PKCE listening on 127.0.0.1:{port}", preset.provider_id);
+                suite.last_toast = Some(format!("OAuth2 PKCE ready on 127.0.0.1:{port}"));
+            }
+            data.bottom_log_lines.push(format!("[oauth2:{}] authorize_url={auth_url}", preset.provider_id));
+            return Ok(format!("OAuth2 PKCE loopback armed on 127.0.0.1:{port} ({})", preset.provider_id));
         }
         if action_id == "mail:backup-db" {
             let bak = db_path_arc.with_extension("db.bak");

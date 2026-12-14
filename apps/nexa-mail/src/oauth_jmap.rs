@@ -295,6 +295,104 @@ pub fn await_loopback_oauth2_code(
     result.map_err(|e| anyhow::anyhow!(e))
 }
 
+/// Persisted OAuth2 token bundle with expiry tracking for automatic refresh.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2TokenBundle {
+    pub provider: String,
+    pub access_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    pub expires_at_epoch_secs: u64,
+    #[serde(default)]
+    pub scope: String,
+}
+
+impl OAuth2TokenBundle {
+    /// Returns `true` if the access token is expired or within a 60-second safety margin.
+    pub fn needs_refresh(&self, now_epoch_secs: u64) -> bool {
+        now_epoch_secs.saturating_add(60) >= self.expires_at_epoch_secs
+    }
+}
+
+/// Builds an `application/x-www-form-urlencoded` body for RFC 7636 PKCE authorization-code exchange.
+pub fn build_token_exchange_form(
+    client_id: &str,
+    code: &str,
+    redirect_port: u16,
+    code_verifier: &str,
+) -> String {
+    let redirect_uri = format!("http://127.0.0.1:{redirect_port}/callback");
+    format!(
+        "grant_type=authorization_code&client_id={}&code={}&redirect_uri={}&code_verifier={}",
+        percent_encode(client_id),
+        percent_encode(code),
+        percent_encode(&redirect_uri),
+        percent_encode(code_verifier),
+    )
+}
+
+/// Builds an `application/x-www-form-urlencoded` body for OAuth2 refresh-token renewal.
+pub fn build_token_refresh_form(client_id: &str, refresh_token: &str) -> String {
+    format!(
+        "grant_type=refresh_token&client_id={}&refresh_token={}",
+        percent_encode(client_id),
+        percent_encode(refresh_token),
+    )
+}
+
+/// Parses an OAuth2 JSON token response into an [`OAuth2TokenBundle`].
+pub fn parse_token_response_json(
+    provider: &str,
+    json_body: &str,
+    now_epoch_secs: u64,
+) -> anyhow::Result<OAuth2TokenBundle> {
+    let v: serde_json::Value = serde_json::from_str(json_body)?;
+    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+        anyhow::bail!("OAuth2 token endpoint error: {err}");
+    }
+    let access_token = v
+        .get("access_token")
+        .and_then(|t| t.as_str())
+        .ok_or_else(|| anyhow::anyhow!("missing access_token in OAuth2 response"))?
+        .to_string();
+    let refresh_token = v
+        .get("refresh_token")
+        .and_then(|t| t.as_str())
+        .map(ToString::to_string);
+    let expires_in = v.get("expires_in").and_then(|e| e.as_u64()).unwrap_or(3600);
+    let scope = v
+        .get("scope")
+        .and_then(|s| s.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Ok(OAuth2TokenBundle {
+        provider: provider.to_string(),
+        access_token,
+        refresh_token,
+        expires_at_epoch_secs: now_epoch_secs.saturating_add(expires_in),
+        scope,
+    })
+}
+
+/// Persists an [`OAuth2TokenBundle`] into the OS/encrypted [`nexa_sdk::os::SecretStore`].
+pub fn save_token_bundle(
+    store: &dyn nexa_sdk::os::SecretStore,
+    account_id: &str,
+    bundle: &OAuth2TokenBundle,
+) -> anyhow::Result<()> {
+    let serialized = serde_json::to_string(bundle)?;
+    store.set_secret("nexa-mail-oauth2", account_id, &serialized)
+}
+
+/// Loads a previously persisted [`OAuth2TokenBundle`] from [`nexa_sdk::os::SecretStore`].
+pub fn load_token_bundle(
+    store: &dyn nexa_sdk::os::SecretStore,
+    account_id: &str,
+) -> anyhow::Result<OAuth2TokenBundle> {
+    let raw = store.get_secret("nexa-mail-oauth2", account_id)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +460,25 @@ mod tests {
         let html = client.join().unwrap();
         assert_eq!(code, "live_auth_999");
         assert!(html.contains("200 OK"));
+    }
+
+    #[test]
+    fn token_bundle_exchange_refresh_expiry_and_secret_store_roundtrip() {
+        let form = build_token_exchange_form("cid-1", "code/42", 18421, "verifier-xyz");
+        assert!(form.contains("grant_type=authorization_code"));
+        assert!(form.contains("code_verifier=verifier-xyz"));
+
+        let refresh_form = build_token_refresh_form("cid-1", "ref-99");
+        assert!(refresh_form.contains("grant_type=refresh_token"));
+
+        let raw_json = r#"{"access_token":"ya29.test","refresh_token":"1//ref","expires_in":3600,"scope":"email"}"#;
+        let bundle = parse_token_response_json("gmail", raw_json, 1_700_000_000).unwrap();
+        assert!(!bundle.needs_refresh(1_700_000_100));
+        assert!(bundle.needs_refresh(1_700_003_550));
+
+        let store = nexa_sdk::os::MemorySecretStore::default();
+        save_token_bundle(&store, "work", &bundle).unwrap();
+        let loaded = load_token_bundle(&store, "work").unwrap();
+        assert_eq!(loaded, bundle);
     }
 }
