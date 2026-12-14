@@ -13,8 +13,8 @@ use nexa_sdk::gpui_host::{
 use serde::{Deserialize, Serialize};
 
 use crate::ai_client::{
-    AiProviderConfig, QueryCacheDb, enrich_report_with_ai, load_api_key_from_keyring,
-    save_api_key_to_keyring,
+    AiProviderConfig, QueryCacheDb, curated_fallback_models, enrich_report_with_ai,
+    fetch_available_models, load_api_key_from_keyring, save_api_key_to_keyring,
 };
 use crate::arch_graph::{ArchGraphReport, EdgeKind, analyze_cpp_architecture, render_arch_graph_svg};
 use crate::repo_engine::{HowWhyReport, QueryMode, analyze_local_repo, parse_query_mode, read_git_head};
@@ -111,6 +111,73 @@ impl HowWhyWorkspaceState {
         self.ai_config.enabled = true;
         self.status_note = format!("🤖 API key saved to {backend} · AI enabled");
         Ok(self.status_note.clone())
+    }
+
+    /// Updates AI Base URL, auto-detects Anthropic Claude vs OpenAI, and fetches live `/models` list.
+    pub fn set_ai_url_and_fetch_models(&mut self, url: &str) -> String {
+        self.ai_config.set_base_url(url.trim().to_string());
+        self.ai_config.enabled = true;
+        self.refresh_model_list()
+    }
+
+    /// Fetches `/models` from the configured endpoint and updates the selectable dropdown list.
+    pub fn refresh_model_list(&mut self) -> String {
+        match fetch_available_models(&self.ai_config, self.api_key.as_deref()) {
+            Ok(models) => {
+                let count = models.len();
+                if !models.contains(&self.ai_config.model) {
+                    if let Some(first) = models.first() {
+                        self.ai_config.model = first.clone();
+                    }
+                }
+                self.ai_config.available_models = models;
+                self.status_note = format!(
+                    "🔄 Fetched {count} models from {} [{}] · Active: {}",
+                    self.ai_config.base_url,
+                    self.ai_config.provider.display_name(),
+                    self.ai_config.model
+                );
+            }
+            Err(err) => {
+                self.ai_config.available_models = curated_fallback_models(self.ai_config.provider);
+                if !self.ai_config.available_models.contains(&self.ai_config.model) {
+                    if let Some(first) = self.ai_config.available_models.first() {
+                        self.ai_config.model = first.clone();
+                    }
+                }
+                self.status_note = format!(
+                    "⚠️ Live /models unavailable ({err}); loaded {} preset {} models",
+                    self.ai_config.available_models.len(),
+                    self.ai_config.provider.display_name()
+                );
+            }
+        }
+        self.status_note.clone()
+    }
+
+    /// Cycles to the next model in the dropdown list (or selects a specific model ID).
+    pub fn cycle_model(&mut self) -> String {
+        if self.ai_config.available_models.is_empty() {
+            self.ai_config.available_models = curated_fallback_models(self.ai_config.provider);
+        }
+        let pos = self
+            .ai_config
+            .available_models
+            .iter()
+            .position(|m| m == &self.ai_config.model)
+            .map(|i| (i + 1) % self.ai_config.available_models.len())
+            .unwrap_or(0);
+        if let Some(next) = self.ai_config.available_models.get(pos) {
+            self.ai_config.model = next.clone();
+        }
+        self.status_note = format!(
+            "🔽 Model selected: {} [{}] ({}/{})",
+            self.ai_config.model,
+            self.ai_config.provider.display_name(),
+            pos + 1,
+            self.ai_config.available_models.len()
+        );
+        self.status_note.clone()
     }
 
     /// Executes a `/how` or `/why` query:
@@ -479,21 +546,36 @@ impl HowWhyWorkspaceState {
                 title: "🤖 AI CONNECTION & REPO".into(),
                 badge: self.active_mode.as_slash().to_string(),
                 priority: 150,
-                rows: vec![
-                    ("📂 Repository".into(), repo_name.clone()),
-                    ("🌿 Git HEAD".into(), rep.repo_head_sha.clone()),
-                    ("🔗 AI Endpoint".into(), self.ai_config.base_url.clone()),
-                    ("🧠 Model".into(), self.ai_config.model.clone()),
-                    (
-                        "🔐 Keyring".into(),
-                        format!(
-                            "{} ({})",
-                            self.keyring_backend,
-                            if self.api_key.is_some() { "KEY SET" } else { "NO KEY" }
+                rows: {
+                    let dropdown_preview: String = self
+                        .ai_config
+                        .available_models
+                        .iter()
+                        .take(6)
+                        .map(|m| if m == &self.ai_config.model { format!("● {m}") } else { format!("○ {m}") })
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    vec![
+                        ("📂 Repository".into(), repo_name.clone()),
+                        ("🌿 Git HEAD".into(), rep.repo_head_sha.clone()),
+                        ("⚡ Provider".into(), self.ai_config.provider.display_name().into()),
+                        ("🔗 AI Endpoint".into(), self.ai_config.base_url.clone()),
+                        ("🔽 Active Model".into(), self.ai_config.model.clone()),
+                        (
+                            format!("📋 Model List ({})", self.ai_config.available_models.len()),
+                            dropdown_preview,
                         ),
-                    ),
-                    ("💾 SQLite Cache".into(), format!("{} entries", self.cache.entry_count())),
-                ],
+                        (
+                            "🔐 Keyring".into(),
+                            format!(
+                                "{} ({})",
+                                self.keyring_backend,
+                                if self.api_key.is_some() { "KEY SET" } else { "NO KEY" }
+                            ),
+                        ),
+                        ("💾 SQLite Cache".into(), format!("{} entries", self.cache.entry_count())),
+                    ]
+                },
             },
         ];
 
@@ -904,6 +986,274 @@ impl HowWhyWorkspaceState {
     }
 }
 
+
+/// Multi-workspace container supporting `+` new workspace tabs, independent repos/modes/history,
+/// and shared AI provider + model dropdown selection across all open workspaces.
+pub struct MultiWorkspaceHub {
+    pub workspaces: Vec<HowWhyWorkspaceState>,
+    pub active_idx: usize,
+    pub cache_path: PathBuf,
+    pub vault_path: PathBuf,
+    pub budget: TokenBudgetConfig,
+}
+
+impl MultiWorkspaceHub {
+    pub fn open_initial(
+        repos: Vec<PathBuf>,
+        cache_path: PathBuf,
+        vault_path: PathBuf,
+        ai_config: AiProviderConfig,
+        budget: TokenBudgetConfig,
+    ) -> Result<Self> {
+        let initial_repos = if repos.is_empty() {
+            vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))]
+        } else {
+            repos
+        };
+        let mut workspaces = Vec::with_capacity(initial_repos.len());
+        for repo in initial_repos {
+            let ws = HowWhyWorkspaceState::initialize(
+                repo,
+                &cache_path,
+                vault_path.clone(),
+                ai_config.clone(),
+                budget.clone(),
+            )?;
+            workspaces.push(ws);
+        }
+        Ok(Self {
+            workspaces,
+            active_idx: 0,
+            cache_path,
+            vault_path,
+            budget,
+        })
+    }
+
+    pub fn active(&self) -> &HowWhyWorkspaceState {
+        &self.workspaces[self.active_idx.min(self.workspaces.len().saturating_sub(1))]
+    }
+
+    pub fn active_mut(&mut self) -> &mut HowWhyWorkspaceState {
+        let idx = self.active_idx.min(self.workspaces.len().saturating_sub(1));
+        &mut self.workspaces[idx]
+    }
+
+    /// Creates a new independent workspace tab (`+` button) inheriting current AI config.
+    pub fn add_workspace(&mut self, repo_root: PathBuf) -> Result<String> {
+        let ai_cfg = self.active().ai_config.clone();
+        let api_key = self.active().api_key.clone();
+        let mut ws = HowWhyWorkspaceState::initialize(
+            repo_root.clone(),
+            &self.cache_path,
+            self.vault_path.clone(),
+            ai_cfg,
+            self.budget.clone(),
+        )?;
+        if api_key.is_some() {
+            ws.api_key = api_key;
+        }
+        self.workspaces.push(ws);
+        self.active_idx = self.workspaces.len() - 1;
+        Ok(format!(
+            "➕ Opened Workspace #{} ({})",
+            self.active_idx + 1,
+            repo_root.display()
+        ))
+    }
+
+    pub fn next_workspace(&mut self) -> String {
+        if self.workspaces.len() <= 1 {
+            return "Only 1 workspace open — click ➕ 新建Workspace to open another".into();
+        }
+        self.active_idx = (self.active_idx + 1) % self.workspaces.len();
+        let name = self
+            .active()
+            .repo_root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.active().repo_root.display().to_string());
+        format!(
+            "🔀 Switched to Workspace #{}/{} ({name})",
+            self.active_idx + 1,
+            self.workspaces.len()
+        )
+    }
+
+    pub fn close_active_workspace(&mut self) -> String {
+        if self.workspaces.len() <= 1 {
+            return "Cannot close the last remaining workspace".into();
+        }
+        self.workspaces.remove(self.active_idx);
+        if self.active_idx >= self.workspaces.len() {
+            self.active_idx = self.workspaces.len() - 1;
+        }
+        format!(
+            "✖️ Closed workspace · Active: #{}/{}",
+            self.active_idx + 1,
+            self.workspaces.len()
+        )
+    }
+
+    /// Updates AI URL across all workspaces, auto-detects Claude/OpenAI, and refreshes model list.
+    pub fn set_ai_url_and_fetch_models(&mut self, url: &str) -> String {
+        let msg = self.active_mut().set_ai_url_and_fetch_models(url);
+        let synced_cfg = self.active().ai_config.clone();
+        for ws in &mut self.workspaces {
+            ws.ai_config = synced_cfg.clone();
+        }
+        msg
+    }
+
+    pub fn refresh_model_list(&mut self) -> String {
+        let msg = self.active_mut().refresh_model_list();
+        let synced_cfg = self.active().ai_config.clone();
+        for ws in &mut self.workspaces {
+            ws.ai_config = synced_cfg.clone();
+        }
+        msg
+    }
+
+    pub fn cycle_model(&mut self) -> String {
+        let msg = self.active_mut().cycle_model();
+        let synced_cfg = self.active().ai_config.clone();
+        for ws in &mut self.workspaces {
+            ws.ai_config = synced_cfg.clone();
+        }
+        msg
+    }
+
+    pub fn set_ai_key_all(&mut self, key: &str) -> Result<String> {
+        let msg = self.active_mut().set_ai_key(key)?;
+        let synced_cfg = self.active().ai_config.clone();
+        for ws in &mut self.workspaces {
+            ws.api_key = Some(key.to_string());
+            ws.ai_config = synced_cfg.clone();
+        }
+        Ok(msg)
+    }
+
+    /// Builds `LiveShellData` enriched with multi-workspace tabs (`+`), model dropdown actions,
+    /// and a live `OPEN WORKSPACES` inspector card.
+    pub fn build_live_shell_data(&self) -> LiveShellData {
+        let mut live = self.active().build_live_shell_data();
+        let total_ws = self.workspaces.len();
+
+        // Populate top tabs with open workspaces + `+` tab!
+        let mut tabs: Vec<String> = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(i, ws)| {
+                let marker = if i == self.active_idx { "●" } else { "○" };
+                let name = ws
+                    .repo_root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| format!("ws-{}", i + 1));
+                format!("{marker} 📂 {name} [{}]", ws.active_mode.as_slash())
+            })
+            .collect();
+        tabs.push("➕ 新建Workspace".into());
+        live.tab_titles = tabs;
+
+        // Add `+` workspace, switch workspace, fetch models, and model dropdown actions!
+        live.actions = vec![
+            LiveActionSpec {
+                id: "ask_how".into(),
+                label: "🧭 /how".into(),
+                primary: self.active().active_mode == QueryMode::How,
+            },
+            LiveActionSpec {
+                id: "ask_why".into(),
+                label: "🕰️ /why".into(),
+                primary: self.active().active_mode == QueryMode::Why,
+            },
+            LiveActionSpec {
+                id: "ask_arch".into(),
+                label: "🕸️ /arch C/C++".into(),
+                primary: self.active().active_mode == QueryMode::Arch,
+            },
+            LiveActionSpec {
+                id: "new_workspace".into(),
+                label: "➕ 新建Workspace".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "next_workspace".into(),
+                label: format!("🔀 切换WS ({}/{total_ws})", self.active_idx + 1),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "select_repo".into(),
+                label: "📂 选代码库".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "fetch_models".into(),
+                label: "🔄 拉取模型清单".into(),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "cycle_model".into(),
+                label: format!("🔽 {}", self.active().ai_config.model),
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "toggle_ai".into(),
+                label: if self.active().ai_config.enabled {
+                    format!("🤖 {}: ON", self.active().ai_config.provider.display_name())
+                } else {
+                    "⚡ LOCAL 0-TOK".into()
+                },
+                primary: false,
+            },
+            LiveActionSpec {
+                id: "export_svg".into(),
+                label: "✨ 导出SVG".into(),
+                primary: false,
+            },
+        ];
+
+        // Add OPEN WORKSPACES card summarizing all tabs & total tokens across workspaces.
+        let global_tokens: usize = self
+            .workspaces
+            .iter()
+            .map(|w| w.ledger.snapshot.session_total_tokens())
+            .sum();
+        let ws_rows: Vec<(String, String)> = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let prefix = if i == self.active_idx { "▶ ACTIVE" } else { "  OPEN" };
+                let name = w
+                    .repo_root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| w.repo_root.display().to_string());
+                (
+                    format!("{prefix} #{} {name}", i + 1),
+                    format!(
+                        "{} · HEAD {} · {} tok",
+                        w.active_mode.as_slash(),
+                        w.last_report.repo_head_sha,
+                        w.ledger.snapshot.session_total_tokens()
+                    ),
+                )
+            })
+            .collect();
+        live.inspector_cards.push(InspectorCardData {
+            id: "open-workspaces".into(),
+            title: format!("🗂️ WORKSPACES ({total_ws} OPEN · + MULTI)"),
+            badge: format!("{global_tokens} TOTAL TOK"),
+            priority: 145,
+            rows: ws_rows,
+        });
+        live
+    }
+}
+
 fn strip_svg_wrapper(markup: &str) -> &str {
     let inner = markup
         .find('>')
@@ -971,5 +1321,57 @@ mod tests {
         assert!(svg_text.contains("run_sandbox_guard"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_workspace_hub_supports_plus_tabs_claude_url_and_model_dropdown() {
+        let dir1 = std::env::temp_dir().join(format!("nexa_hub_ws1_{}", std::process::id()));
+        let dir2 = std::env::temp_dir().join(format!("nexa_hub_ws2_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir1);
+        let _ = fs::remove_dir_all(&dir2);
+        fs::create_dir_all(&dir1).unwrap();
+        fs::create_dir_all(&dir2).unwrap();
+        fs::write(dir1.join("a.rs"), "pub fn ws1_fn() {}
+").unwrap();
+        fs::write(dir2.join("b.c"), "int ws2_fn(void) { return 0; }
+").unwrap();
+
+        let mut hub = MultiWorkspaceHub::open_initial(
+            vec![dir1.clone()],
+            dir1.join("cache.sqlite"),
+            dir1.join("vault.enc"),
+            AiProviderConfig::default(),
+            TokenBudgetConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(hub.workspaces.len(), 1);
+
+        // `+` open second workspace
+        hub.add_workspace(dir2.clone()).unwrap();
+        assert_eq!(hub.workspaces.len(), 2);
+        assert_eq!(hub.active_idx, 1);
+
+        // Switch URL to Anthropic Claude -> auto-detects Claude & populates selectable Claude models
+        hub.set_ai_url_and_fetch_models("https://api.anthropic.com/v1");
+        assert_eq!(
+            hub.active().ai_config.provider,
+            crate::ai_client::AiProviderKind::AnthropicClaude
+        );
+        assert!(hub.active().ai_config.model.contains("claude"));
+        let first_model = hub.active().ai_config.model.clone();
+        hub.cycle_model();
+        assert_ne!(hub.active().ai_config.model, first_model);
+
+        let shell = hub.build_live_shell_data();
+        assert!(shell.tab_titles.iter().any(|t| t.contains("➕")));
+        assert!(shell.inspector_cards.iter().any(|c| c.id == "open-workspaces"));
+
+        hub.next_workspace();
+        assert_eq!(hub.active_idx, 0);
+        hub.close_active_workspace();
+        assert_eq!(hub.workspaces.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir1);
+        let _ = fs::remove_dir_all(&dir2);
     }
 }

@@ -1,9 +1,11 @@
-//! Nexa How & Why — Dedicated `/how` & `/why` Codebase Explorer (Nexa Flagship App #6).
+//! Nexa How & Why — Dedicated `/how`, `/why` & C/C++ `/arch` Multi-Workspace Codebase Explorer (Nexa Flagship App #6).
 //!
-//! Inspired by Lauren Tan's `pstack` `/how` and `/why` skills:
-//! - Left side: local Git repository selector, AI connection config box, and focused `/how` / `/why` dialog
-//! - Right side: instant (< 50 ms) visual architecture & Git archaeology canvas with embedded icons
-//! - Token-saving by design: local AST/symbol pruner + SQLite HEAD-keyed 0-token cache + real-time token meter.
+//! Features:
+//! - Multi-workspace tabs (`+` to open multiple independent local repositories side by side)
+//! - Dual-protocol AI client: Anthropic Claude (`/v1/messages`) + OpenAI-compatible (`/v1/chat/completions`)
+//! - Live `/models` discovery when selecting an AI URL + direct dropdown model switching
+//! - Instant (< 50 ms) local `/how`, `/why`, and C/C++ DDD/Clean Architecture `/arch` dependency graph + SVG export
+//! - Token-saving by design: local symbol pruner + pre-scan SQLite 0-token cache + real-time token meter.
 
 #![forbid(unsafe_code)]
 
@@ -25,22 +27,21 @@ use nexa_sdk::gpui_host::LiveShellData;
 use nexa_sdk::os::{DesktopBridge, FileDialogSpec, SystemDesktopBridge};
 use serde_json::json;
 
-use crate::ai_client::AiProviderConfig;
+use crate::ai_client::{AiProviderConfig, AiProviderKind};
 use crate::repo_engine::QueryMode;
 use crate::tokens::TokenBudgetConfig;
-use crate::workspace::HowWhyWorkspaceState;
+use crate::workspace::MultiWorkspaceHub;
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
 
-    // Platform CLI handled after workspace initialization below.
-
-    let mut repo_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut repos: Vec<PathBuf> = Vec::new();
     let mut query_override: Option<(Option<QueryMode>, String)> = None;
     let mut ai_config = AiProviderConfig::default();
     let mut ai_key_arg: Option<String> = None;
     let mut budget = TokenBudgetConfig::default();
     let mut export_svg_path: Option<PathBuf> = None;
+    let mut list_models = false;
     let mut headless = false;
     let mut json_mode = false;
     let mut mcp_stdio = false;
@@ -49,7 +50,7 @@ fn main() -> Result<()> {
     while i < args.len() {
         match args[i].as_str() {
             "--repo" if i + 1 < args.len() => {
-                repo_root = PathBuf::from(&args[i + 1]);
+                repos.push(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--how" if i + 1 < args.len() => {
@@ -68,8 +69,20 @@ fn main() -> Result<()> {
                 i += 1;
             }
             "--ai-url" if i + 1 < args.len() => {
-                ai_config.base_url = args[i + 1].clone();
+                ai_config.set_base_url(args[i + 1].clone());
                 ai_config.enabled = true;
+                i += 2;
+            }
+            "--provider" if i + 1 < args.len() => {
+                let p = args[i + 1].to_ascii_lowercase();
+                if p.contains("claude") || p.contains("anthropic") {
+                    ai_config.provider = AiProviderKind::AnthropicClaude;
+                    if ai_config.base_url == "https://api.openai.com/v1" {
+                        ai_config.set_base_url("https://api.anthropic.com/v1".into());
+                    }
+                } else {
+                    ai_config.provider = AiProviderKind::OpenAiCompat;
+                }
                 i += 2;
             }
             "--ai-model" if i + 1 < args.len() => {
@@ -81,6 +94,11 @@ fn main() -> Result<()> {
                 ai_key_arg = Some(args[i + 1].clone());
                 ai_config.enabled = true;
                 i += 2;
+            }
+            "--list-models" => {
+                list_models = true;
+                headless = true;
+                i += 1;
             }
             "--max-context-tokens" if i + 1 < args.len() => {
                 if let Ok(n) = args[i + 1].parse::<usize>() {
@@ -114,38 +132,62 @@ fn main() -> Result<()> {
     let cache_path = state_dir.join("how_why_cache.sqlite");
     let vault_path = state_dir.join("ai_keyring.vault");
 
-    let mut ws = HowWhyWorkspaceState::initialize(
-        repo_root,
-        &cache_path,
-        vault_path,
-        ai_config,
-        budget,
-    )?;
+    let mut hub = MultiWorkspaceHub::open_initial(repos, cache_path, vault_path, ai_config, budget)?;
 
     if let Some(ref key) = ai_key_arg {
-        ws.set_ai_key(key)?;
+        hub.set_ai_key_all(key)?;
     }
 
-    if nexa_sdk::try_handle_platform_cli("nexa-how-why", &args, || Ok(ws.build_live_shell_data()))? {
+    if nexa_sdk::try_handle_platform_cli("nexa-how-why", &args, || Ok(hub.build_live_shell_data()))? {
         return Ok(());
     }
 
     if mcp_stdio {
-        return run_mcp_stdio_loop(&mut ws);
+        return run_mcp_stdio_loop(&mut hub);
+    }
+
+    if list_models {
+        let status = hub.refresh_model_list();
+        let ws = hub.active();
+        if json_mode {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "provider": ws.ai_config.provider,
+                    "base_url": ws.ai_config.base_url,
+                    "active_model": ws.ai_config.model,
+                    "available_models": ws.ai_config.available_models,
+                    "status": status,
+                }))?
+            );
+        } else {
+            println!("{status}");
+            for m in &ws.ai_config.available_models {
+                let mark = if m == &ws.ai_config.model { "●" } else { "○" };
+                println!("  {mark} {m}");
+            }
+        }
+        return Ok(());
     }
 
     if let Some((forced, q)) = query_override {
-        ws.ask(&q, forced)?;
+        hub.active_mut().ask(&q, forced)?;
     }
 
     if let Some(ref svg_path) = export_svg_path {
-        ws.export_visual_svg(svg_path)?;
+        hub.active_mut().export_visual_svg(svg_path)?;
     }
 
     if headless {
+        let ws = hub.active();
         if json_mode {
             let out = json!({
                 "app": "nexa-how-why",
+                "workspaces_open": hub.workspaces.len(),
+                "active_workspace_idx": hub.active_idx,
+                "provider": ws.ai_config.provider,
+                "active_model": ws.ai_config.model,
+                "available_models": ws.ai_config.available_models,
                 "mode": ws.active_mode,
                 "report": ws.last_report,
                 "arch_report": ws.last_arch_report,
@@ -157,38 +199,50 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&out)?);
         } else {
             println!(
-                "🧭 Nexa How & Why [{}] — {}",
+                "🧭 Nexa How & Why [{}] (WS {}/{}) — {}",
                 ws.active_mode.as_slash(),
+                hub.active_idx + 1,
+                hub.workspaces.len(),
                 ws.last_report.query
             );
             println!("🪙 {}", ws.ledger.snapshot.badge_text());
-            println!("📂 Repo: {} (HEAD {})", ws.last_report.repo_path, ws.last_report.repo_head_sha);
+            println!(
+                "🤖 {} · {} ({} models in dropdown)",
+                ws.ai_config.provider.display_name(),
+                ws.ai_config.model,
+                ws.ai_config.available_models.len()
+            );
+            println!(
+                "📂 Repo: {} (HEAD {})",
+                ws.last_report.repo_path, ws.last_report.repo_head_sha
+            );
             println!("⚡ Elapsed: {:.1} ms", ws.last_report.elapsed_ms);
             println!("Overview: {}", ws.last_report.overview);
         }
         return Ok(());
     }
 
-    let initial_live = ws.build_live_shell_data();
-    let shared = Arc::new(Mutex::new(ws));
+    let initial_live = hub.build_live_shell_data();
+    let shared = Arc::new(Mutex::new(hub));
     let shared_for_handler = Arc::clone(&shared);
 
     let handler: nexa_sdk::gpui_host::LiveActionHandler = Arc::new(
         move |action_id: &str, live: &mut LiveShellData| -> std::result::Result<String, String> {
             let mut guard = shared_for_handler
                 .lock()
-                .map_err(|_| "workspace state lock poisoned".to_string())?;
+                .map_err(|_| "workspace hub lock poisoned".to_string())?;
 
-            // Sync editable target input box (local repo path or AI endpoint) & query filter box.
+            // Sync editable target box: if an HTTP(S) URL is entered, auto-detect Claude/OpenAI and fetch /models!
             let target = live.connection_target.trim().to_string();
-            if !target.is_empty() && target != guard.repo_root.display().to_string() {
+            if !target.is_empty() && target != guard.active().repo_root.display().to_string() {
                 if target.starts_with("http://") || target.starts_with("https://") {
-                    guard.ai_config.base_url = target;
-                    guard.ai_config.enabled = true;
+                    if target != guard.active().ai_config.base_url {
+                        let _ = guard.set_ai_url_and_fetch_models(&target);
+                    }
                 } else {
                     let p = PathBuf::from(&target);
                     if p.exists() {
-                        guard.repo_root = p;
+                        guard.active_mut().repo_root = p;
                     }
                 }
             }
@@ -196,19 +250,40 @@ fn main() -> Result<()> {
 
             let msg = match action_id {
                 "ask_how" => guard
+                    .active_mut()
                     .ask(&current_query, Some(QueryMode::How))
                     .map_err(|e| e.to_string())?,
                 "ask_why" => guard
+                    .active_mut()
                     .ask(&current_query, Some(QueryMode::Why))
                     .map_err(|e| e.to_string())?,
                 "ask_arch" => guard
+                    .active_mut()
                     .ask("/arch", Some(QueryMode::Arch))
                     .map_err(|e| e.to_string())?,
+                "new_workspace" => {
+                    let bridge = SystemDesktopBridge;
+                    let spec = FileDialogSpec {
+                        title: "Open new Workspace: select any file inside target repository".into(),
+                        extensions: vec!["toml".into(), "json".into(), "rs".into(), "c".into(), "h".into(), "cpp".into()],
+                        multiple: false,
+                    };
+                    let repo_dir = match bridge.open_file_dialog(&spec) {
+                        Ok(paths) if !paths.is_empty() => paths[0]
+                            .parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(|| paths[0].clone()),
+                        _ => guard.active().repo_root.clone(),
+                    };
+                    guard.add_workspace(repo_dir).map_err(|e| e.to_string())?
+                }
+                "next_workspace" => guard.next_workspace(),
+                "close_workspace" => guard.close_active_workspace(),
                 "select_repo" => {
                     let bridge = SystemDesktopBridge;
                     let spec = FileDialogSpec {
                         title: "Select any file inside target local Git repository".into(),
-                        extensions: vec!["toml".into(), "json".into(), "rs".into(), "md".into()],
+                        extensions: vec!["toml".into(), "json".into(), "rs".into(), "c".into(), "h".into(), "cpp".into(), "md".into()],
                         multiple: false,
                     };
                     match bridge.open_file_dialog(&spec) {
@@ -218,35 +293,51 @@ fn main() -> Result<()> {
                                 .parent()
                                 .map(Path::to_path_buf)
                                 .unwrap_or(chosen);
-                            guard.set_repo_root(repo_dir).map_err(|e| e.to_string())?
+                            guard
+                                .active_mut()
+                                .set_repo_root(repo_dir)
+                                .map_err(|e| e.to_string())?
                         }
                         Ok(_) => "Repository selection cancelled".into(),
-                        Err(e) => format!("Native dialog unavailable ({e}); type repo path in header box"),
+                        Err(e) => {
+                            format!("Native dialog unavailable ({e}); type repo path in header box")
+                        }
                     }
                 }
+                "fetch_models" => guard.refresh_model_list(),
+                "cycle_model" => guard.cycle_model(),
                 "toggle_ai" => {
-                    guard.ai_config.enabled = !guard.ai_config.enabled;
-                    if guard.ai_config.enabled {
+                    let enabled = !guard.active().ai_config.enabled;
+                    for ws in &mut guard.workspaces {
+                        ws.ai_config.enabled = enabled;
+                    }
+                    if enabled {
                         format!(
-                            "🤖 AI enrichment ENABLED ({} · max {} in / {} out tok)",
-                            guard.ai_config.model,
-                            guard.ledger.budget.max_context_tokens,
-                            guard.ai_config.max_output_tokens
+                            "🤖 {} ENABLED ({} · max {} in / {} out tok)",
+                            guard.active().ai_config.provider.display_name(),
+                            guard.active().ai_config.model,
+                            guard.active().ledger.budget.max_context_tokens,
+                            guard.active().ai_config.max_output_tokens
                         )
                     } else {
                         "⚡ Switched to Local Instant 0-Token Mode".into()
                     }
                 }
                 "export_svg" => {
-                    let out = env::temp_dir()
-                        .join("nexa-how-why")
-                        .join(format!("nexa-{}.svg", guard.active_mode.as_slash().trim_start_matches('/')));
-                    guard.export_visual_svg(&out).map_err(|e| e.to_string())?;
+                    let out = env::temp_dir().join("nexa-how-why").join(format!(
+                        "nexa-ws{}-{}.svg",
+                        guard.active_idx + 1,
+                        guard.active().active_mode.as_slash().trim_start_matches('/')
+                    ));
+                    guard
+                        .active_mut()
+                        .export_visual_svg(&out)
+                        .map_err(|e| e.to_string())?;
                     format!("✨ Visual SVG exported to {}", out.display())
                 }
                 "reset_tokens" => {
-                    guard.ledger.reset();
-                    "🪙 Session token meter reset to 0".into()
+                    guard.active_mut().ledger.reset();
+                    "🪙 Active workspace token meter reset to 0".into()
                 }
                 _ => format!("Unknown action: {action_id}"),
             };
@@ -258,7 +349,7 @@ fn main() -> Result<()> {
 
     NexaAppBuilder::new(
         "com.nexa.how-why",
-        "Nexa How & Why — Codebase Explorer",
+        "Nexa How & Why — Multi-Workspace Codebase Explorer",
         AppArchetype::AiWorkspace,
     )
     .with_live_data(initial_live)
@@ -268,8 +359,8 @@ fn main() -> Result<()> {
     .run()
 }
 
-/// Stateless MCP `2026-07-28` JSON-RPC stdio server exposing `how/explain` and `why/investigate`.
-fn run_mcp_stdio_loop(ws: &mut HowWhyWorkspaceState) -> Result<()> {
+/// Stateless MCP `2026-07-28` JSON-RPC stdio server exposing `how/explain`, `why/investigate`, and `arch/check_deps`.
+fn run_mcp_stdio_loop(hub: &mut MultiWorkspaceHub) -> Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines() {
@@ -312,16 +403,19 @@ fn run_mcp_stdio_loop(ws: &mut HowWhyWorkspaceState) -> Result<()> {
                 } else {
                     QueryMode::How
                 };
-                match ws.ask(query, Some(mode)) {
-                    Ok(_) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "report": ws.last_report,
-                "arch_report": ws.last_arch_report,
-                            "token_usage": ws.ledger.snapshot
-                        }
-                    }),
+                match hub.active_mut().ask(query, Some(mode)) {
+                    Ok(_) => {
+                        let ws = hub.active();
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "report": ws.last_report,
+                                "arch_report": ws.last_arch_report,
+                                "token_usage": ws.ledger.snapshot
+                            }
+                        })
+                    }
                     Err(e) => json!({
                         "jsonrpc": "2.0",
                         "id": id,

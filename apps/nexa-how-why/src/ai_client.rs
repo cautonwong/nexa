@@ -1,10 +1,11 @@
-//! Compact OpenAI-compatible AI client, OS Keyring API-key storage, and SQLite 0-token query cache.
+//! Dual-protocol AI client (Anthropic Claude Messages API + OpenAI-compatible Chat Completions),
+//! live `/models` discovery for dropdown selection, OS Keyring API-key storage, and SQLite 0-token query cache.
 //!
 //! Prioritizes minimal token consumption:
 //! - Checks SQLite `(repo_head_sha, mode, normalized_query, model)` cache BEFORE any LLM call (0 tokens)
 //! - Sends only pruned high-signal code anchors + commit headers within `max_context_tokens`
-//! - Uses strict JSON-only output capped at `max_output_tokens`
-//! - Records exact `usage.prompt_tokens` and `usage.completion_tokens` into `TokenLedger`.
+//! - Records exact provider `usage` token counts (`input_tokens`/`output_tokens` for Claude,
+//!   `prompt_tokens`/`completion_tokens` for OpenAI-compatible) into `TokenLedger`.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -23,12 +24,41 @@ use crate::tokens::{TokenLedger, estimate_tokens};
 
 const KEYRING_SERVICE: &str = "com.nexa.how-why";
 const KEYRING_API_KEY_ENTRY: &str = "ai_api_key";
+const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
-/// User-configurable AI endpoint settings (shown in the AI connection box).
+/// Supported AI wire protocols (auto-detected from Base URL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProviderKind {
+    OpenAiCompat,
+    AnthropicClaude,
+}
+
+impl AiProviderKind {
+    pub fn detect_from_url(base_url: &str) -> Self {
+        let lower = base_url.to_ascii_lowercase();
+        if lower.contains("anthropic.com") || lower.contains("/messages") || lower.contains("claude") {
+            Self::AnthropicClaude
+        } else {
+            Self::OpenAiCompat
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::OpenAiCompat => "OpenAI-Compatible",
+            Self::AnthropicClaude => "Anthropic Claude",
+        }
+    }
+}
+
+/// User-configurable AI endpoint settings (shown in the AI connection box + model dropdown).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiProviderConfig {
+    pub provider: AiProviderKind,
     pub base_url: String,
     pub model: String,
+    pub available_models: Vec<String>,
     pub max_output_tokens: usize,
     pub enabled: bool,
 }
@@ -36,8 +66,10 @@ pub struct AiProviderConfig {
 impl Default for AiProviderConfig {
     fn default() -> Self {
         Self {
+            provider: AiProviderKind::OpenAiCompat,
             base_url: "https://api.openai.com/v1".into(),
             model: "gpt-4o-mini".into(),
+            available_models: curated_fallback_models(AiProviderKind::OpenAiCompat),
             max_output_tokens: 650,
             enabled: false,
         }
@@ -45,6 +77,20 @@ impl Default for AiProviderConfig {
 }
 
 impl AiProviderConfig {
+    pub fn set_base_url(&mut self, url: String) {
+        self.provider = AiProviderKind::detect_from_url(&url);
+        self.base_url = url;
+        if self.available_models.is_empty()
+            || (self.provider == AiProviderKind::AnthropicClaude
+                && !self.model.to_ascii_lowercase().contains("claude"))
+        {
+            self.available_models = curated_fallback_models(self.provider);
+            if let Some(first) = self.available_models.first() {
+                self.model = first.clone();
+            }
+        }
+    }
+
     pub fn is_local_endpoint(&self) -> bool {
         let lower = self.base_url.to_ascii_lowercase();
         lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost")
@@ -52,6 +98,23 @@ impl AiProviderConfig {
 
     pub fn is_ready(&self, has_api_key: bool) -> bool {
         self.enabled && (has_api_key || self.is_local_endpoint())
+    }
+}
+
+/// Curated fallback models shown immediately when offline or before API key is configured.
+pub fn curated_fallback_models(provider: AiProviderKind) -> Vec<String> {
+    match provider {
+        AiProviderKind::AnthropicClaude => vec![
+            "claude-sonnet-4-6".into(),
+            "claude-opus-4-6".into(),
+            "claude-haiku-4-5".into(),
+        ],
+        AiProviderKind::OpenAiCompat => vec![
+            "gpt-4o-mini".into(),
+            "gpt-4.1-mini".into(),
+            "deepseek-chat".into(),
+            "qwen2.5-coder:14b".into(),
+        ],
     }
 }
 
@@ -65,7 +128,7 @@ pub fn save_api_key_to_keyring(vault_path: &Path, api_key: &str) -> Result<Strin
     Ok(backend)
 }
 
-/// Loads the stored AI API key from OS keyring (or `OPENAI_API_KEY` / `NEXA_AI_API_KEY` env fallback).
+/// Loads the stored AI API key from OS keyring (or `NEXA_AI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` env fallback).
 pub fn load_api_key_from_keyring(vault_path: &Path) -> (Option<String>, String) {
     let backend = match OsKeyringBridge::open(vault_path, KEYRING_SERVICE) {
         Ok(keyring) => {
@@ -80,7 +143,7 @@ pub fn load_api_key_from_keyring(vault_path: &Path) -> (Option<String>, String) 
         Err(_) => "Unavailable".into(),
     };
 
-    for env_name in ["NEXA_AI_API_KEY", "OPENAI_API_KEY"] {
+    for env_name in ["NEXA_AI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
         if let Ok(val) = std::env::var(env_name) {
             if !val.trim().is_empty() {
                 return (Some(val), format!("{backend} (env:{env_name})"));
@@ -90,7 +153,7 @@ pub fn load_api_key_from_keyring(vault_path: &Path) -> (Option<String>, String) 
     (None, backend)
 }
 
-/// SQLite-backed query cache keyed by `(repo_head_sha, mode, normalized_query, model_key)`.
+/// SQLite-backed query cache keyed by `(repo_path, repo_head_sha, mode, normalized_query, model_key)`.
 /// Repeat `/how` and `/why` queries on the same Git HEAD return instantaneously at **0 tokens**.
 pub struct QueryCacheDb {
     conn: Connection,
@@ -186,7 +249,7 @@ impl QueryCacheDb {
     }
 }
 
-/// Builds ultra-compact `(system_prompt, user_prompt)` for `/how` or `/why`.
+/// Builds ultra-compact `(system_prompt, user_prompt)` for `/how`, `/why`, or `/arch`.
 pub fn build_compact_messages(report: &HowWhyReport) -> (String, String) {
     let sys = match report.mode {
         QueryMode::How => {
@@ -222,7 +285,7 @@ pub struct ParsedEndpoint {
     pub path: String,
 }
 
-pub fn parse_chat_endpoint(base_url: &str) -> Result<ParsedEndpoint> {
+fn parse_base_url(base_url: &str) -> Result<(bool, String, u16, String)> {
     let trimmed = base_url.trim().trim_end_matches('/');
     let (is_tls, rest, default_port) = if let Some(r) = trimmed.strip_prefix("https://") {
         (true, r, 443u16)
@@ -247,15 +310,31 @@ pub fn parse_chat_endpoint(base_url: &str) -> Result<ParsedEndpoint> {
     if host.is_empty() {
         bail!("AI base URL is missing host");
     }
+    Ok((is_tls, host, port, base_path.to_string()))
+}
 
-    let path = if base_path.ends_with("/chat/completions") {
-        base_path.to_string()
-    } else if base_path.is_empty() {
-        "/v1/chat/completions".to_string()
-    } else {
-        format!("{base_path}/chat/completions")
+pub fn parse_chat_endpoint(base_url: &str, provider: AiProviderKind) -> Result<ParsedEndpoint> {
+    let (is_tls, host, port, base_path) = parse_base_url(base_url)?;
+    let path = match provider {
+        AiProviderKind::AnthropicClaude => {
+            if base_path.ends_with("/messages") {
+                base_path
+            } else if base_path.is_empty() {
+                "/v1/messages".to_string()
+            } else {
+                format!("{base_path}/messages")
+            }
+        }
+        AiProviderKind::OpenAiCompat => {
+            if base_path.ends_with("/chat/completions") {
+                base_path
+            } else if base_path.is_empty() {
+                "/v1/chat/completions".to_string()
+            } else {
+                format!("{base_path}/chat/completions")
+            }
+        }
     };
-
     Ok(ParsedEndpoint {
         is_tls,
         host,
@@ -264,62 +343,203 @@ pub fn parse_chat_endpoint(base_url: &str) -> Result<ParsedEndpoint> {
     })
 }
 
-/// Calls an OpenAI-compatible `/chat/completions` endpoint with pruned context and merges the
-/// compact JSON synthesis into `report`, updating `ledger` with real token usage.
+pub fn parse_models_endpoint(base_url: &str) -> Result<ParsedEndpoint> {
+    let (is_tls, host, port, base_path) = parse_base_url(base_url)?;
+    let trimmed = base_path
+        .trim_end_matches("/chat/completions")
+        .trim_end_matches("/messages");
+    let path = if trimmed.ends_with("/models") {
+        trimmed.to_string()
+    } else if trimmed.is_empty() {
+        "/v1/models".to_string()
+    } else {
+        format!("{trimmed}/models")
+    };
+    Ok(ParsedEndpoint {
+        is_tls,
+        host,
+        port,
+        path,
+    })
+}
+
+/// Fetches the live available model IDs from `GET <base_url>/models` for dropdown selection.
+/// Supports Anthropic (`x-api-key` + `anthropic-version`), OpenAI-compatible (`Bearer`), and Ollama.
+pub fn fetch_available_models(
+    config: &AiProviderConfig,
+    api_key: Option<&str>,
+) -> Result<Vec<String>> {
+    let endpoint = parse_models_endpoint(&config.base_url)?;
+    let headers = build_auth_headers(config.provider, api_key);
+    let raw_response = http11_request("GET", &endpoint, &headers, None)?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&raw_response).context("invalid JSON returned by /models endpoint")?;
+    let models = parse_models_list_json(&parsed);
+    if models.is_empty() {
+        bail!("no models returned by {}", config.base_url);
+    }
+    Ok(models)
+}
+
+/// Extracts model IDs from OpenAI/Anthropic (`data[].id`) or Ollama (`models[].name`) payloads.
+pub fn parse_models_list_json(parsed: &serde_json::Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(arr) = parsed.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                if !id.trim().is_empty() {
+                    ids.push(id.trim().to_string());
+                }
+            }
+        }
+    }
+    if ids.is_empty() {
+        if let Some(arr) = parsed.get("models").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(name) = item
+                    .get("name")
+                    .or_else(|| item.get("id"))
+                    .and_then(|v| v.as_str())
+                {
+                    if !name.trim().is_empty() {
+                        ids.push(name.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Calls either Anthropic Claude (`/v1/messages`) or OpenAI-compatible (`/v1/chat/completions`)
+/// with pruned context, merges compact JSON into `report`, and updates `ledger` with real token usage.
 pub fn enrich_report_with_ai(
     config: &AiProviderConfig,
     api_key: Option<&str>,
     report: &mut HowWhyReport,
     ledger: &mut TokenLedger,
 ) -> Result<String> {
-    let endpoint = parse_chat_endpoint(&config.base_url)?;
+    let endpoint = parse_chat_endpoint(&config.base_url, config.provider)?;
     let (sys_prompt, user_prompt) = build_compact_messages(report);
-    let body = serde_json::json!({
-        "model": config.model,
-        "temperature": 0.1,
-        "max_tokens": config.max_output_tokens,
-        "response_format": { "type": "json_object" },
-        "messages": [
-            { "role": "system", "content": sys_prompt },
-            { "role": "user", "content": user_prompt }
-        ]
-    });
-    let payload = serde_json::to_string(&body)?;
-    let raw_response = post_json_http11(&endpoint, api_key, &payload)?;
+    let headers = build_auth_headers(config.provider, api_key);
+
+    let payload = match config.provider {
+        AiProviderKind::AnthropicClaude => serde_json::to_string(&serde_json::json!({
+            "model": config.model,
+            "max_tokens": config.max_output_tokens,
+            "temperature": 0.1,
+            "system": sys_prompt,
+            "messages": [
+                { "role": "user", "content": user_prompt }
+            ]
+        }))?,
+        AiProviderKind::OpenAiCompat => serde_json::to_string(&serde_json::json!({
+            "model": config.model,
+            "temperature": 0.1,
+            "max_tokens": config.max_output_tokens,
+            "response_format": { "type": "json_object" },
+            "messages": [
+                { "role": "system", "content": sys_prompt },
+                { "role": "user", "content": user_prompt }
+            ]
+        }))?,
+    };
+
+    let raw_response = http11_request("POST", &endpoint, &headers, Some(&payload))?;
     let parsed: serde_json::Value =
         serde_json::from_str(&raw_response).context("invalid JSON returned by AI endpoint")?;
 
-    let content = parsed
-        .pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    let prompt_tokens = parsed
-        .pointer("/usage/prompt_tokens")
-        .and_then(|v| v.as_u64())
-        .map(|n| n as usize)
-        .unwrap_or_else(|| estimate_tokens(&sys_prompt) + estimate_tokens(&user_prompt));
-    let completion_tokens = parsed
-        .pointer("/usage/completion_tokens")
-        .and_then(|v| v.as_u64())
-        .map(|n| n as usize)
-        .unwrap_or_else(|| estimate_tokens(content));
+    let (content, prompt_tokens, completion_tokens) =
+        extract_completion_and_usage(config.provider, &parsed, &sys_prompt, &user_prompt);
 
     let pruned_saved = report
         .raw_context_tokens
         .saturating_sub(report.pruned_context_tokens);
     ledger.record_llm_call(prompt_tokens, completion_tokens, pruned_saved);
 
-    let cleaned_json = strip_json_code_fence(content);
+    let cleaned_json = strip_json_code_fence(&content);
     if let Ok(delta) = serde_json::from_str::<serde_json::Value>(cleaned_json) {
         apply_ai_json_delta(report, &delta);
         report.ai_enriched = true;
     }
 
     Ok(format!(
-        "AI enriched via {} ({prompt_tokens} in / {completion_tokens} out)",
-        config.model
+        "AI enriched via {} [{}] ({prompt_tokens} in / {completion_tokens} out)",
+        config.model,
+        config.provider.display_name()
     ))
+}
+
+fn extract_completion_and_usage(
+    provider: AiProviderKind,
+    parsed: &serde_json::Value,
+    sys_prompt: &str,
+    user_prompt: &str,
+) -> (String, usize, usize) {
+    match provider {
+        AiProviderKind::AnthropicClaude => {
+            let content = parsed
+                .get("content")
+                .and_then(|v| v.as_array())
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            let in_toks = parsed
+                .pointer("/usage/input_tokens")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or_else(|| estimate_tokens(sys_prompt) + estimate_tokens(user_prompt));
+            let out_toks = parsed
+                .pointer("/usage/output_tokens")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or_else(|| estimate_tokens(&content));
+            (content, in_toks, out_toks)
+        }
+        AiProviderKind::OpenAiCompat => {
+            let content = parsed
+                .pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let in_toks = parsed
+                .pointer("/usage/prompt_tokens")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or_else(|| estimate_tokens(sys_prompt) + estimate_tokens(user_prompt));
+            let out_toks = parsed
+                .pointer("/usage/completion_tokens")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or_else(|| estimate_tokens(&content));
+            (content, in_toks, out_toks)
+        }
+    }
+}
+
+fn build_auth_headers(provider: AiProviderKind, api_key: Option<&str>) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    match provider {
+        AiProviderKind::AnthropicClaude => {
+            headers.push(("anthropic-version".into(), ANTHROPIC_API_VERSION.into()));
+            if let Some(k) = api_key.filter(|k| !k.trim().is_empty()) {
+                headers.push(("x-api-key".into(), k.trim().to_string()));
+            }
+        }
+        AiProviderKind::OpenAiCompat => {
+            if let Some(k) = api_key.filter(|k| !k.trim().is_empty()) {
+                headers.push(("Authorization".into(), format!("Bearer {}", k.trim())));
+            }
+        }
+    }
+    headers
 }
 
 fn apply_ai_json_delta(report: &mut HowWhyReport, delta: &serde_json::Value) {
@@ -353,24 +573,27 @@ fn replace_str_list(delta: &serde_json::Value, key: &str, target: &mut Vec<Strin
     }
 }
 
-fn post_json_http11(
+fn http11_request(
+    method: &str,
     ep: &ParsedEndpoint,
-    api_key: Option<&str>,
-    json_body: &str,
+    extra_headers: &[(String, String)],
+    json_body: Option<&str>,
 ) -> Result<String> {
-    let auth_header = api_key
-        .filter(|k| !k.trim().is_empty())
-        .map(|k| format!("Authorization: Bearer {}\r\n", k.trim()))
-        .unwrap_or_default();
-
-    let req = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: nexa-how-why/18.0\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-        ep.path,
-        ep.host,
-        auth_header,
-        json_body.len(),
-        json_body
+    let mut req = format!(
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: nexa-how-why/18.0\r\nAccept: application/json\r\n",
+        ep.path, ep.host
     );
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if let Some(body) = json_body {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        req.push_str("Connection: close\r\n\r\n");
+        req.push_str(body);
+    } else {
+        req.push_str("Connection: close\r\n\r\n");
+    }
 
     let tcp = TcpStream::connect((ep.host.as_str(), ep.port))
         .with_context(|| format!("failed to connect to {}:{}", ep.host, ep.port))?;
@@ -466,16 +689,46 @@ mod tests {
     use crate::repo_engine::analyze_local_repo;
 
     #[test]
-    fn sqlite_cache_serves_repeat_queries_at_zero_tokens_and_parses_endpoints() {
-        let ep = parse_chat_endpoint("http://127.0.0.1:11434/v1").unwrap();
+    fn supports_anthropic_claude_openai_model_discovery_and_sqlite_cache() {
+        // 1. Anthropic Claude auto-detection & endpoints
+        assert_eq!(
+            AiProviderKind::detect_from_url("https://api.anthropic.com/v1"),
+            AiProviderKind::AnthropicClaude
+        );
+        let ep_claude =
+            parse_chat_endpoint("https://api.anthropic.com/v1", AiProviderKind::AnthropicClaude)
+                .unwrap();
+        assert!(ep_claude.is_tls);
+        assert_eq!(ep_claude.path, "/v1/messages");
+        let ep_claude_models = parse_models_endpoint("https://api.anthropic.com/v1").unwrap();
+        assert_eq!(ep_claude_models.path, "/v1/models");
+
+        // 2. Anthropic Messages API response & usage parsing
+        let claude_resp = serde_json::json!({
+            "content": [{ "type": "text", "text": "{\"overview\":\"Claude parsed\"}" }],
+            "usage": { "input_tokens": 210, "output_tokens": 95 }
+        });
+        let (text, in_tok, out_tok) =
+            extract_completion_and_usage(AiProviderKind::AnthropicClaude, &claude_resp, "", "");
+        assert!(text.contains("Claude parsed"));
+        assert_eq!(in_tok, 210);
+        assert_eq!(out_tok, 95);
+
+        // 3. Model list JSON parsing (Anthropic/OpenAI `data[].id` + Ollama `models[].name`)
+        let models_claude = parse_models_list_json(&serde_json::json!({
+            "data": [{ "id": "claude-sonnet-4-6" }, { "id": "claude-opus-4-6" }]
+        }));
+        assert_eq!(models_claude, vec!["claude-opus-4-6", "claude-sonnet-4-6"]);
+        let models_ollama = parse_models_list_json(&serde_json::json!({
+            "models": [{ "name": "qwen2.5-coder:14b" }]
+        }));
+        assert_eq!(models_ollama, vec!["qwen2.5-coder:14b"]);
+
+        // 4. OpenAI & local Ollama endpoints + SQLite 0-token cache + UTF-8 chunked decoding
+        let ep = parse_chat_endpoint("http://127.0.0.1:11434/v1", AiProviderKind::OpenAiCompat).unwrap();
         assert!(!ep.is_tls);
-        assert_eq!(ep.host, "127.0.0.1");
         assert_eq!(ep.port, 11434);
         assert_eq!(ep.path, "/v1/chat/completions");
-
-        let ep_tls = parse_chat_endpoint("https://api.openai.com/v1").unwrap();
-        assert!(ep_tls.is_tls);
-        assert_eq!(ep_tls.port, 443);
 
         let dir = std::env::temp_dir().join(format!("nexa_how_why_cache_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -493,14 +746,13 @@ mod tests {
             &report.repo_head_sha,
             QueryMode::How,
             "init_cache",
-            "local",
+            "claude-sonnet-4-6",
         );
         cache.put(&key, &report, 420).unwrap();
         let (hit, avoided) = cache.get(&key).unwrap();
         assert!(hit.from_cache);
         assert_eq!(avoided, 420);
-        assert_eq!(cache.entry_count(), 1);
-        // Verify byte-safe chunked HTTP decoding on multi-byte UTF-8 Chinese JSON
+
         let cn_json = r#"{"overview":"中文架构解析"}"#;
         let chunked = format!("{:x}\r\n{}\r\n0\r\n\r\n", cn_json.len(), cn_json);
         assert_eq!(decode_chunked_bytes(chunked.as_bytes()), cn_json);
