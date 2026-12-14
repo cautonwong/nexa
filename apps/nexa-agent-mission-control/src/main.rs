@@ -264,6 +264,22 @@ impl MissionGuiState {
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if nexa_sdk::try_handle_platform_cli("Nexa Agent Mission Control", &args, || {
+        let mc = MissionControl::new(McpTaskPolicy::default());
+        let mut st = MissionGuiState {
+            mc,
+            ledger: None,
+            audit_json_path: None,
+            mcp_procs: LocalMcpProcessManager::with_defaults(),
+            control_plane_url: "http://127.0.0.1:8787".into(),
+            last_remote_sync: None,
+            active_review_task_id: None,
+            active_review_is_remote: false,
+        };
+        Ok(st.build_live_shell_data())
+    })? {
+        return Ok(());
+    }
     let mut audit_path: Option<PathBuf> = None;
     let mut ledger_path: PathBuf = env::temp_dir().join("nexa-mission-control-ledger.db");
     let mut verify_only = false;

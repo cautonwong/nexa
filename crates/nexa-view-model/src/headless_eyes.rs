@@ -24,6 +24,34 @@ pub struct UiTreeNode {
     pub children: Vec<UiTreeNode>,
 }
 
+impl UiTreeNode {
+    pub fn new(id: impl Into<String>, role: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            id: id.into(),
+            label: label.into(),
+            action: None,
+            state: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn with_action(mut self, action: impl Into<String>) -> Self {
+        self.action = Some(action.into());
+        self
+    }
+
+    pub fn with_state(mut self, state: impl Into<String>) -> Self {
+        self.state = Some(state.into());
+        self
+    }
+
+    pub fn with_child(mut self, child: UiTreeNode) -> Self {
+        self.children.push(child);
+        self
+    }
+}
+
 /// Microsecond-resolution startup milestone recorder (`--launch-marks`).
 #[derive(Debug, Clone)]
 pub struct LaunchMarks {

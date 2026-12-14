@@ -4,7 +4,7 @@
 //! multi-account color tagging, local-first SQLite WAL+FTS5 (1 MiB cache cap),
 //! tray memory trimming (`PRAGMA shrink_memory`), and MCP 2026-07-28 stdio server.
 
-use nexa_mail::{html_render, importer, mime, pgp, protocols, store, tls_net, tray};
+use nexa_mail::{html_render, importer, mime, oauth_jmap, pgp, protocols, store, tls_net, tray};
 
 use anyhow::Context;
 use nexa_sdk::NexaAppBuilder;
@@ -719,6 +719,72 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&tree)?);
                 return Ok(());
             }
+            "--a11y-tree" => {
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                let vm = build_mail_suite_vm(&store, MailSurface::Mail)?;
+                let tree = nexa_sdk::view_model::dump_mail_tree(&vm);
+                let a11y = nexa_sdk::view_model::project_ui_tree(&tree);
+                println!("{}", serde_json::to_string_pretty(&a11y)?);
+                return Ok(());
+            }
+            "--oauth2-url" => {
+                let provider = args.get(i + 1).context("--oauth2-url requires <gmail|outlook> <client_id> [port]")?;
+                let client_id = args.get(i + 2).context("--oauth2-url requires <client_id>")?;
+                let port: u16 = args.get(i + 3).and_then(|v| v.parse().ok()).unwrap_or(18421);
+                let preset = match provider.as_str() {
+                    "gmail" => oauth_jmap::OAuth2ProviderPreset::gmail(),
+                    "outlook" => oauth_jmap::OAuth2ProviderPreset::outlook(),
+                    other => anyhow::bail!("unsupported OAuth2 provider `{other}` (use `gmail` or `outlook`)"),
+                };
+                let pkce = oauth_jmap::PkceChallenge::generate();
+                let authorize_url = oauth_jmap::build_authorize_url(&preset, client_id, port, &pkce);
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "provider": preset.provider_id,
+                    "imap_host": preset.imap_host,
+                    "smtp_host": preset.smtp_host,
+                    "redirect_uri": format!("http://127.0.0.1:{port}/callback"),
+                    "pkce_method": pkce.method,
+                    "code_challenge": pkce.code_challenge,
+                    "state": pkce.state,
+                    "authorize_url": authorize_url,
+                }))?);
+                return Ok(());
+            }
+            "--jmap-plan" => {
+                let account_id = args.get(i + 1).context("--jmap-plan requires <account_id> <since_state>")?;
+                let since_state = args.get(i + 2).context("--jmap-plan requires <since_state>")?;
+                let req = oauth_jmap::build_jmap_incremental_sync_request(account_id, since_state, since_state, 100);
+                println!("{}", serde_json::to_string_pretty(&req)?);
+                return Ok(());
+            }
+            "--imap-sync-oauth2" => {
+                let host_port = args.get(i + 1).context("--imap-sync-oauth2 requires <host:port> <email> <access_token>")?;
+                let user = args.get(i + 2).context("--imap-sync-oauth2 requires <email>")?;
+                let token = args.get(i + 3).context("--imap-sync-oauth2 requires <access_token>")?;
+                let (host, port_str) = host_port.rsplit_once(':').unwrap_or((host_port, "993"));
+                let port: u16 = port_str.parse().unwrap_or(993);
+                let (rep, raws) = tls_net::imaps_fetch_recent_xoauth2(host, port, user, token, "INBOX", 25)?;
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                for raw in &raws {
+                    let _ = store.ingest_raw_eml("work", "INBOX", raw);
+                }
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                return Ok(());
+            }
+            "--jmap-sync" => {
+                let host_port = args.get(i + 1).context("--jmap-sync requires <host:port> <path> <bearer_token> <account_id> <since_state>")?;
+                let path = args.get(i + 2).context("--jmap-sync requires <path>")?;
+                let token = args.get(i + 3).context("--jmap-sync requires <bearer_token>")?;
+                let account_id = args.get(i + 4).context("--jmap-sync requires <account_id>")?;
+                let since_state = args.get(i + 5).context("--jmap-sync requires <since_state>")?;
+                let (host, port_str) = host_port.rsplit_once(':').unwrap_or((host_port, "443"));
+                let port: u16 = port_str.parse().unwrap_or(443);
+                let resp = tls_net::jmap_incremental_sync_tls(host, port, path, token, account_id, since_state, 100)?;
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                return Ok(());
+            }
             "--snap" => {
                 let out_path = args.get(i + 1).context("--snap requires <output.svg>")?;
                 let store = MailStore::open(&db_path)?;
@@ -823,7 +889,7 @@ fn main() -> anyhow::Result<()> {
                      \tnexa-mail [--db <path.db>] [--headless] [--json]\n\
                      \tnexa-mail --parse-eml <file.eml> | --parse-ics <file.ics> | --parse-vcf <file.vcf>\n\
                      \tnexa-mail --search <query> | --probe-imap <host:port> | --probe-smtp <host:port>\n\
-                     \tnexa-mail --tree | --snap <out.svg> | --script <actions.txt> | --launch-marks | --mem-reclaim | --virtual-window | --plugin-hot [dir]\n\tnexa-mail --mcp-stdio"
+                     \tnexa-mail --tree | --a11y-tree | --snap <out.svg> | --script <actions.txt> | --launch-marks | --mem-reclaim | --virtual-window | --plugin-hot [dir]\n\tnexa-mail --oauth2-url <gmail|outlook> <client_id> [port] | --jmap-plan <account_id> <since_state> | --mcp-stdio"
                 );
                 return Ok(());
             }

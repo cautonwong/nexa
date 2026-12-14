@@ -17,6 +17,12 @@ pub struct TrayStatus {
     pub heap_compacted: bool,
     pub private_bytes_before: u64,
     pub private_bytes_after: u64,
+    pub handle_count: u32,
+    pub thread_count: u32,
+    pub lifecycle_policy: memory_reclaim::WindowLifecyclePolicy,
+    pub leak_within_budget: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leak_violations: Vec<String>,
     pub tooltip: String,
 }
 
@@ -60,6 +66,7 @@ mod imp {
         hwnd: HWND,
         registered: bool,
         tooltip: String,
+        leak_guard: memory_reclaim::ProcessLeakGuard,
     }
 
     // SAFETY: The message-only HWND handle is owned exclusively by NativeTrayHandle and
@@ -120,6 +127,7 @@ mod imp {
                 hwnd,
                 registered,
                 tooltip: initial_tooltip.to_string(),
+                leak_guard: memory_reclaim::ProcessLeakGuard::for_tray_lifecycle(),
             }
         }
 
@@ -146,6 +154,7 @@ mod imp {
                 SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) != 0
             };
             let after = memory_reclaim::sample_process_memory();
+            let leak = self.leak_guard.evaluate(after);
             TrayStatus {
                 platform: "windows-win32-shell_notifyiconw+segment-heap".into(),
                 native_tray_registered: self.registered,
@@ -154,6 +163,11 @@ mod imp {
                 heap_compacted: reclaim.heap_compacted,
                 private_bytes_before: reclaim.before.private_bytes,
                 private_bytes_after: after.private_bytes,
+                handle_count: after.handle_count,
+                thread_count: after.thread_count,
+                lifecycle_policy: memory_reclaim::WindowLifecyclePolicy::SingleAppHideWindow,
+                leak_within_budget: leak.within_budget,
+                leak_violations: leak.violations,
                 tooltip: self.tooltip.clone(),
             }
         }
@@ -168,6 +182,11 @@ mod imp {
                 heap_compacted: false,
                 private_bytes_before: snap.private_bytes,
                 private_bytes_after: snap.private_bytes,
+                handle_count: snap.handle_count,
+                thread_count: snap.thread_count,
+                lifecycle_policy: memory_reclaim::WindowLifecyclePolicy::SingleAppHideWindow,
+                leak_within_budget: true,
+                leak_violations: Vec::new(),
                 tooltip: self.tooltip.clone(),
             }
         }
@@ -197,12 +216,14 @@ mod imp {
 
     pub struct NativeTrayHandle {
         tooltip: String,
+        leak_guard: memory_reclaim::ProcessLeakGuard,
     }
 
     impl NativeTrayHandle {
         pub fn new(initial_tooltip: &str) -> Self {
             Self {
                 tooltip: initial_tooltip.to_string(),
+                leak_guard: memory_reclaim::ProcessLeakGuard::for_tray_lifecycle(),
             }
         }
 
@@ -213,6 +234,7 @@ mod imp {
         pub fn trim_process_working_set(&mut self, tooltip: &str) -> TrayStatus {
             self.update_tooltip(tooltip);
             let reclaim = memory_reclaim::reclaim_on_rest();
+            let leak = self.leak_guard.evaluate(reclaim.after);
             TrayStatus {
                 platform: format!("{}-tray+{}", std::env::consts::OS, reclaim.platform),
                 native_tray_registered: false,
@@ -221,6 +243,11 @@ mod imp {
                 heap_compacted: reclaim.heap_compacted,
                 private_bytes_before: reclaim.before.private_bytes,
                 private_bytes_after: reclaim.after.private_bytes,
+                handle_count: reclaim.after.handle_count,
+                thread_count: reclaim.after.thread_count,
+                lifecycle_policy: memory_reclaim::WindowLifecyclePolicy::SingleAppHideWindow,
+                leak_within_budget: leak.within_budget,
+                leak_violations: leak.violations,
                 tooltip: self.tooltip.clone(),
             }
         }
@@ -235,6 +262,11 @@ mod imp {
                 heap_compacted: false,
                 private_bytes_before: snap.private_bytes,
                 private_bytes_after: snap.private_bytes,
+                handle_count: snap.handle_count,
+                thread_count: snap.thread_count,
+                lifecycle_policy: memory_reclaim::WindowLifecyclePolicy::SingleAppHideWindow,
+                leak_within_budget: true,
+                leak_violations: Vec::new(),
                 tooltip: self.tooltip.clone(),
             }
         }

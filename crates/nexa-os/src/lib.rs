@@ -6,9 +6,17 @@
 //! - Credential store trait (Keyring / Credential Manager / Secret Service)
 //! - Auto-updater manifest & semver comparison
 
+pub mod delta_update;
 pub mod memory_reclaim;
 pub mod sidecar;
-pub use memory_reclaim::{ProcessMemorySnapshot, ReclaimReport, reclaim_background_throttled, reclaim_on_rest, sample_process_memory};
+pub use delta_update::{
+    DELTA_MAX_RATIO, DeltaOp, NexaDeltaPatch, ReleaseArtifactPlan,
+    apply_delta_verified, generate_delta_patch, plan_release_artifact,
+};
+pub use memory_reclaim::{
+    LeakCheckReport, ProcessLeakGuard, ProcessMemorySnapshot, ReclaimReport,
+    WindowLifecyclePolicy, reclaim_background_throttled, reclaim_on_rest, sample_process_memory,
+};
 pub use sidecar::{SidecarError, SidecarManager, SidecarSpec, SidecarStatus};
 
 pub mod ipc;
@@ -40,6 +48,8 @@ pub enum OsError {
     InvalidDeepLink(String),
     #[error("secret `{0}` not found")]
     SecretNotFound(String),
+    #[error("{0}")]
+    Other(String),
 }
 
 /// Platform-appropriate directories for an application.

@@ -32,6 +32,17 @@ fn main() -> anyhow::Result<()> {
         print_usage();
         return Ok(());
     }
+    if nexa_sdk::try_handle_platform_cli("Nexa Data Studio", &args, || {
+        let mut eng = DataStudioEngine::open_in_memory()?;
+        eng.import_csv(
+            "telemetry_samples",
+            "meter_id,voltage_v,current_a,status\nM-001,220.4,1.520,SYNCED\nM-002,220.6,1.495,SYNCED\n",
+        )?;
+        let ws = SqlWorkspaceState::new(eng, "In-Memory SQLite".into(), None, None)?;
+        Ok(ws.build_live_shell_data())
+    })? {
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--mcp-stdio") {
         let allow_destructive = args.iter().any(|a| a == "--allow-destructive");
         return run_data_mcp_stdio(allow_destructive);

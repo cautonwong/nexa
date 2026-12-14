@@ -303,6 +303,172 @@ pub fn build_jmap_inbox_request(account_id: &str, limit: usize) -> serde_json::V
     })
 }
 
+/// Connects to a real IMAPS (:993) server over pure-Rust TLS using RFC 7628 `AUTHENTICATE XOAUTH2`,
+/// selects `folder`, and fetches up to `max_msgs` raw RFC 5322 messages.
+pub fn imaps_fetch_recent_xoauth2(
+    host: &str,
+    port: u16,
+    user_email: &str,
+    access_token: &str,
+    folder: &str,
+    max_msgs: usize,
+) -> Result<(TlsSyncReport, Vec<String>)> {
+    let stream = connect_tls(host, port, 8_000)?;
+    let mut reader = BufReader::new(stream);
+    let mut banner = String::new();
+    reader.read_line(&mut banner)?;
+    let banner = banner.trim().to_string();
+
+    let auth_cmd = crate::oauth_jmap::imap_authenticate_xoauth2_cmd("A001", user_email, access_token);
+    reader.get_mut().write_all(auth_cmd.as_bytes())?;
+    reader.get_mut().flush()?;
+    let login_resp = read_until_tag(&mut reader, "A001")?;
+    if !login_resp.contains("A001 OK") {
+        bail!("IMAPS AUTHENTICATE XOAUTH2 rejected: {}", login_resp.trim());
+    }
+
+    write!(reader.get_mut(), "A002 SELECT \"{}\"\r\n", folder)?;
+    reader.get_mut().flush()?;
+    let sel_resp = read_until_tag(&mut reader, "A002")?;
+    let summary = crate::protocols::parse_imap_select_response(&sel_resp);
+
+    let mut raw_messages = Vec::new();
+    if summary.exists > 0 && max_msgs > 0 {
+        let start = summary.exists.saturating_sub(max_msgs as u32).saturating_add(1);
+        let end = summary.exists;
+        write!(reader.get_mut(), "A003 FETCH {start}:{end} (BODY.PEEK[])\r\n")?;
+        reader.get_mut().flush()?;
+        let fetch_raw = read_until_tag(&mut reader, "A003")?;
+        raw_messages = extract_imap_fetch_literals(&fetch_raw);
+    }
+
+    let _ = write!(reader.get_mut(), "A004 LOGOUT\r\n");
+    let _ = reader.get_mut().flush();
+
+    Ok((
+        TlsSyncReport {
+            host: host.to_string(),
+            port,
+            folder: folder.to_string(),
+            fetched_messages: raw_messages.len(),
+            banner,
+        },
+        raw_messages,
+    ))
+}
+
+/// Connects to a real SMTPS (:465) server over pure-Rust TLS using RFC 7628 `AUTH XOAUTH2`.
+#[allow(clippy::too_many_arguments)]
+pub fn smtps_send_message_xoauth2(
+    host: &str,
+    port: u16,
+    user_email: &str,
+    access_token: &str,
+    from: &str,
+    to: &str,
+    subject: &str,
+    body: &str,
+) -> Result<SmtpSendReport> {
+    let stream = connect_tls(host, port, 8_000)?;
+    let mut reader = BufReader::new(stream);
+    let _banner = read_smtp_reply(&mut reader)?;
+
+    smtp_cmd(&mut reader, "EHLO nexa-mail.local")?;
+    let auth_line = crate::oauth_jmap::smtp_auth_xoauth2_cmd(user_email, access_token);
+    let auth_rep = smtp_cmd(&mut reader, auth_line.trim_end_matches("\r\n"))?;
+    if !auth_rep.starts_with("235") {
+        bail!("SMTPS AUTH XOAUTH2 rejected: {}", auth_rep.trim());
+    }
+    smtp_cmd(&mut reader, &format!("MAIL FROM:<{from}>"))?;
+    smtp_cmd(&mut reader, &format!("RCPT TO:<{to}>"))?;
+    let data_rep = smtp_cmd(&mut reader, "DATA")?;
+    if !data_rep.starts_with("354") {
+        bail!("SMTPS DATA rejected: {}", data_rep.trim());
+    }
+    let envelope = crate::protocols::build_smtp_envelope(from, to, subject, body);
+    let payload = envelope
+        .split_once("DATA\r\n")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&envelope);
+    reader.get_mut().write_all(payload.as_bytes())?;
+    reader.get_mut().flush()?;
+    let final_reply = read_smtp_reply(&mut reader)?;
+    let _ = smtp_cmd(&mut reader, "QUIT");
+
+    Ok(SmtpSendReport {
+        host: host.to_string(),
+        port,
+        from: from.to_string(),
+        to: to.to_string(),
+        server_reply: final_reply.trim().to_string(),
+    })
+}
+
+/// Executes an HTTP/1.1 POST over pure-Rust `rustls` TLS and returns `(status_code, body)`.
+pub fn https_post_tls(
+    host: &str,
+    port: u16,
+    path: &str,
+    content_type: &str,
+    authorization: Option<&str>,
+    body: &str,
+) -> Result<(u16, String)> {
+    use std::io::Read;
+    let mut stream = connect_tls(host, port, 10_000)?;
+    let auth_hdr = authorization
+        .map(|a| format!("Authorization: {a}\r\n"))
+        .unwrap_or_default();
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: nexa-mail/0.3\r\nContent-Type: {content_type}\r\n{auth_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+    let mut raw = String::new();
+    let _ = stream.read_to_string(&mut raw);
+    let (headers, resp_body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    Ok((status, resp_body.to_string()))
+}
+
+/// Executes a real RFC 8621 JMAP incremental sync POST over pure-Rust TLS.
+pub fn jmap_incremental_sync_tls(
+    host: &str,
+    port: u16,
+    path: &str,
+    bearer_token: &str,
+    account_id: &str,
+    since_state: &str,
+    max_changes: u32,
+) -> Result<serde_json::Value> {
+    let payload = crate::oauth_jmap::build_jmap_incremental_sync_request(
+        account_id,
+        since_state,
+        since_state,
+        max_changes,
+    );
+    let body = serde_json::to_string(&payload)?;
+    let (status, resp_body) = https_post_tls(
+        host,
+        port,
+        path,
+        "application/json",
+        Some(&format!("Bearer {bearer_token}")),
+        &body,
+    )?;
+    if !(200..300).contains(&status) {
+        bail!("JMAP sync HTTP {status}: {}", resp_body.chars().take(240).collect::<String>());
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(&resp_body).context("invalid JSON response from JMAP server")?;
+    Ok(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

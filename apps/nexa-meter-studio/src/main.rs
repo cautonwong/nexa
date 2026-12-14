@@ -52,6 +52,7 @@ fn parse_hex_bytes(hex: &str) -> anyhow::Result<Vec<u8>> {
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if nexa_sdk::try_handle_platform_cli("Nexa Meter Studio", &args, || { let p = ProtocolRegistry::new(); p.register(Arc::new(Dlt645Codec))?; Ok(build_live_studio_session(Arc::new(p), &[], &env::temp_dir().join("nexa-meter-studio-v3.db"))?.0) })? { return Ok(()); }
     let mut decode_hex: Option<String> = None;
     let mut probe_tcp: Option<String> = None;
     let mut replay_path: Option<PathBuf> = None;
@@ -439,7 +440,6 @@ fn synthesize_waveform(
     };
     (pts, summary, badge)
 }
-
 
 fn build_default_oscilloscope(phase_shift: f64, inject_spike: bool) -> MultiChannelOscilloscope {
     let mut scope = MultiChannelOscilloscope::new("2-CH FEEDER OSCILLOSCOPE (Ua + Ia)", (0.0, 40.0));

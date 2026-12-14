@@ -1,5 +1,8 @@
 //! Unified SDK crate for building PC desktop applications on Nexa.
 
+pub mod platform_cli;
+pub use platform_cli::{is_platform_cli_flag, try_handle_platform_cli};
+
 pub use nexa_command as command;
 pub use nexa_core as core;
 pub use nexa_view_model as view_model;

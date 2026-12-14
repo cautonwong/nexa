@@ -37,6 +37,13 @@ fn main() -> anyhow::Result<()> {
         print_usage();
         return Ok(());
     }
+    if nexa_sdk::try_handle_platform_cli("Nexa Binary Inspector", &args, || {
+        let target = env::current_exe().context("failed to locate current executable")?;
+        let ws = BinaryWorkspaceState::open(&target, 0, 64)?;
+        Ok(ws.build_live_and_json()?.0)
+    })? {
+        return Ok(());
+    }
 
     if let Some(first) = args.first().map(|s| s.as_str()) {
         match first {

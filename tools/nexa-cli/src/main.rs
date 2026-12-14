@@ -603,6 +603,53 @@ fn main() -> anyhow::Result<()> {
                 other => bail!("unknown catalogue subcommand `{other}`"),
             }
         }
+        "delta-gen" => {
+            let old_path = PathBuf::from(args.get(1).context("usage: nexa-cli delta-gen <old_bin> <new_bin> <out.nexadelta>")?);
+            let new_path = PathBuf::from(args.get(2).context("usage: nexa-cli delta-gen <old_bin> <new_bin> <out.nexadelta>")?);
+            let out_path = PathBuf::from(args.get(3).context("usage: nexa-cli delta-gen <old_bin> <new_bin> <out.nexadelta>")?);
+            let old_bytes = fs::read(&old_path)?;
+            let new_bytes = fs::read(&new_path)?;
+            match nexa_os::plan_release_artifact(&old_bytes, &new_bytes) {
+                nexa_os::ReleaseArtifactPlan::Delta { patch, wire_bytes, ratio } => {
+                    let json = serde_json::to_vec(&patch)?;
+                    fs::write(&out_path, &json)?;
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                        "mode": "Delta",
+                        "ratio": ratio,
+                        "wire_bytes": wire_bytes,
+                        "patch_json_bytes": json.len(),
+                        "target_bytes": new_bytes.len(),
+                        "out_path": out_path.display().to_string(),
+                        "target_sha256": patch.target_sha256,
+                    }))?);
+                }
+                nexa_os::ReleaseArtifactPlan::FullFallback { target_bytes, target_sha256, rejected_delta_ratio } => {
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                        "mode": "FullFallback",
+                        "rejected_delta_ratio": rejected_delta_ratio,
+                        "target_bytes": target_bytes,
+                        "target_sha256": target_sha256,
+                    }))?);
+                }
+            }
+            Ok(())
+        }
+        "delta-apply" => {
+            let old_path = PathBuf::from(args.get(1).context("usage: nexa-cli delta-apply <old_bin> <patch.nexadelta> <out_bin>")?);
+            let patch_path = PathBuf::from(args.get(2).context("usage: nexa-cli delta-apply <old_bin> <patch.nexadelta> <out_bin>")?);
+            let out_path = PathBuf::from(args.get(3).context("usage: nexa-cli delta-apply <old_bin> <patch.nexadelta> <out_bin>")?);
+            let old_bytes = fs::read(&old_path)?;
+            let patch: nexa_os::NexaDeltaPatch = serde_json::from_slice(&fs::read(&patch_path)?)?;
+            let rebuilt = nexa_os::apply_delta_verified(&old_bytes, &patch)?;
+            fs::write(&out_path, &rebuilt)?;
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                "applied": true,
+                "out_path": out_path.display().to_string(),
+                "bytes": rebuilt.len(),
+                "verified_sha256": patch.target_sha256,
+            }))?);
+            Ok(())
+        }
         other => bail!("unknown subcommand `{other}`. Run `nexa-cli --help`."),
     }
 }
