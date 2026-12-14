@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -444,11 +444,15 @@ pub fn dispatch_webhooks(store: &DeskStore, event_type: &str, payload: &Value) -
         hasher.update(format!("{}:{}:{}:{}", hook.id, event_type, now_unix(), body).as_bytes());
         let delivery_id = format!("dlv_{:x}", hasher.finalize())[..20].to_string();
 
-        let headers = vec![
+        let mut headers = vec![
             ("Content-Type", "application/json".to_string()),
             ("X-NexaDesk-Event", event_type.to_string()),
             ("X-NexaDesk-Delivery-Id", delivery_id.clone()),
         ];
+        if !hook.secret.trim().is_empty() {
+            let sig = hmac_sha256_hex(hook.secret.as_bytes(), body.as_bytes());
+            headers.push(("X-NexaDesk-Signature", format!("sha256={sig}")));
+        }
 
         let mut last_status = 0i64;
         let mut last_outcome = "unreachable".to_string();
@@ -529,17 +533,21 @@ pub fn http_request(
 
     let mut raw_resp = Vec::new();
     if is_https {
-        let mut root_store = RootCertStore::empty();
-        let cert_res = rustls_native_certs::load_native_certs();
-        for cert in cert_res.certs {
-            let _ = root_store.add(cert);
-        }
-        let tls_cfg = ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
+        static TLS_CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+        let tls_cfg = TLS_CFG.get_or_init(|| {
+            let mut root_store = RootCertStore::empty();
+            for cert in rustls_native_certs::load_native_certs().certs {
+                let _ = root_store.add(cert);
+            }
+            Arc::new(
+                ClientConfig::builder()
+                    .with_root_certificates(root_store)
+                    .with_no_client_auth(),
+            )
+        });
         let server_name = ServerName::try_from(host)
             .map_err(|_| anyhow!("invalid TLS server name"))?;
-        let conn = ClientConnection::new(Arc::new(tls_cfg), server_name)?;
+        let conn = ClientConnection::new(Arc::clone(tls_cfg), server_name)?;
         let mut tls = StreamOwned::new(conn, tcp);
         tls.write_all(req.as_bytes())?;
         tls.flush()?;
@@ -551,47 +559,122 @@ pub fn http_request(
         let _ = tcp.read_to_end(&mut raw_resp);
     }
 
-    let text = String::from_utf8_lossy(&raw_resp);
-    let (head, raw_body) = text
-        .split_once("\r\n\r\n")
+    let sep = raw_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .context("malformed HTTP response")?;
+    let head = String::from_utf8_lossy(&raw_resp[..sep]);
+    let raw_body = &raw_resp[sep + 4..];
     let status_code = head
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or(500);
-    let is_chunked = head
-        .lines()
-        .any(|l| l.to_ascii_lowercase().contains("transfer-encoding") && l.to_ascii_lowercase().contains("chunked"));
+    let is_chunked = head.lines().any(|l| {
+        let low = l.to_ascii_lowercase();
+        low.contains("transfer-encoding") && low.contains("chunked")
+    });
     let resp_body = if is_chunked {
-        decode_chunked_body(raw_body)
+        decode_chunked_bytes(raw_body)
     } else {
-        raw_body.to_string()
+        String::from_utf8_lossy(raw_body).to_string()
     };
     Ok((status_code, resp_body))
 }
 
-fn decode_chunked_body(input: &str) -> String {
-    let mut out = String::new();
-    let mut rest = input;
-    loop {
-        let Some((size_line, after)) = rest.split_once("\r\n") else {
+fn decode_chunked_bytes(input: &[u8]) -> String {
+    let mut out = Vec::with_capacity(input.len());
+    let mut pos = 0usize;
+    while pos < input.len() {
+        let Some(rel_crlf) = input[pos..].windows(2).position(|w| w == b"\r\n") else {
             break;
         };
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let size_str = String::from_utf8_lossy(&input[pos..pos + rel_crlf]);
+        let size_hex = size_str.split(';').next().unwrap_or("").trim();
         let Ok(len) = usize::from_str_radix(size_hex, 16) else {
-            return input.to_string();
+            return String::from_utf8_lossy(input).to_string();
         };
+        pos += rel_crlf + 2;
         if len == 0 {
             break;
         }
-        if after.len() < len {
-            out.push_str(after);
-            break;
+        let end = (pos + len).min(input.len());
+        out.extend_from_slice(&input[pos..end]);
+        pos = end;
+        if input.get(pos..pos + 2) == Some(b"\r\n") {
+            pos += 2;
         }
-        out.push_str(&after[..len]);
-        rest = after[len..].strip_prefix("\r\n").unwrap_or(&after[len..]);
     }
-    out
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        let digest = Sha256::digest(key);
+        k[..32].copy_from_slice(&digest);
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK];
+    let mut opad = [0x5cu8; BLOCK];
+    for i in 0..BLOCK {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(msg);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn chunked_decoder_handles_split_utf8_chinese_bytes() {
+        let raw = "你好，Nexa客服台".as_bytes();
+        // Deliberately split inside a 3-byte UTF-8 Chinese character (byte 1)
+        let mut wire = Vec::new();
+        wire.extend_from_slice(format!("{:x}\r\n", 1).as_bytes());
+        wire.extend_from_slice(&raw[..1]);
+        wire.extend_from_slice(b"\r\n");
+        wire.extend_from_slice(format!("{:x}\r\n", raw.len() - 1).as_bytes());
+        wire.extend_from_slice(&raw[1..]);
+        wire.extend_from_slice(b"\r\n0\r\n\r\n");
+        assert_eq!(decode_chunked_bytes(&wire), "你好，Nexa客服台");
+    }
+
+    #[test]
+    fn webhook_dispatch_signs_payload_and_records_delivery() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock webhook");
+        let addr = listener.local_addr().expect("addr");
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            req
+        });
+
+        let store = DeskStore::open_in_memory().expect("store");
+        store.enable_test_webhook(&format!("http://{addr}/hook"), "top-secret-key").expect("enable hook");
+        let count = dispatch_webhooks(&store, "conversation.created", &json!({"id": 99}));
+        assert_eq!(count, 1);
+        let received = handle.join().expect("join");
+        assert!(received.contains("X-NexaDesk-Delivery-Id: dlv_"));
+        assert!(received.contains("X-NexaDesk-Signature: sha256="));
+        let deliveries = store.list_webhook_deliveries(5).expect("deliveries");
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].outcome, "delivered");
+    }
 }

@@ -53,16 +53,34 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     out
 }
 
+const SNAPSHOT_PBKDF2_ITERS: u32 = 100_000;
+
+fn pbkdf2_hmac_sha256(passphrase: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+    let mut salt_block = Vec::with_capacity(salt.len() + 4);
+    salt_block.extend_from_slice(salt);
+    salt_block.extend_from_slice(&1u32.to_be_bytes());
+    let mut u = hmac_sha256(passphrase, &salt_block);
+    let mut out = u;
+    for _ in 1..iterations.max(1) {
+        u = hmac_sha256(passphrase, &u);
+        for (dst, src) in out.iter_mut().zip(u.iter()) {
+            *dst ^= *src;
+        }
+    }
+    out
+}
+
 fn derive_enc_and_mac_keys(passphrase: &[u8], nonce: &[u8]) -> ([u8; 32], [u8; 32]) {
+    let master = pbkdf2_hmac_sha256(passphrase, nonce, SNAPSHOT_PBKDF2_ITERS);
     let mut enc_info = Vec::with_capacity(nonce.len() + 12);
-    enc_info.extend_from_slice(b"nexa-enc-v1:");
+    enc_info.extend_from_slice(b"nexa-enc-v2:");
     enc_info.extend_from_slice(nonce);
-    let enc_key = hmac_sha256(passphrase, &enc_info);
+    let enc_key = hmac_sha256(&master, &enc_info);
 
     let mut mac_info = Vec::with_capacity(nonce.len() + 12);
-    mac_info.extend_from_slice(b"nexa-mac-v1:");
+    mac_info.extend_from_slice(b"nexa-mac-v2:");
     mac_info.extend_from_slice(nonce);
-    let mac_key = hmac_sha256(passphrase, &mac_info);
+    let mac_key = hmac_sha256(&master, &mac_info);
 
     (enc_key, mac_key)
 }

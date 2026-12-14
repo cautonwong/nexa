@@ -546,6 +546,21 @@ impl DeskStore {
     /// Capacity-aware auto-assignment: picks the lowest-load ONLINE agent under `max_capacity`,
     /// strictly skipping Offline and Away agents (LibreDesk #755 / #705).
     pub fn auto_assign_conversation(&self, conv_id: i64, preferred_team_id: Option<i64>) -> Result<Option<Agent>> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = self.auto_assign_inner(conv_id, preferred_team_id);
+        match res {
+            Ok(v) => {
+                self.conn.execute_batch("COMMIT")?;
+                Ok(v)
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    fn auto_assign_inner(&self, conv_id: i64, preferred_team_id: Option<i64>) -> Result<Option<Agent>> {
         let agents = self.list_agents()?;
         let mut eligible: Vec<Agent> = agents
             .into_iter()
@@ -895,8 +910,76 @@ impl DeskStore {
     }
 
     pub fn get_conversation(&self, conv_id: i64) -> Result<Option<Conversation>> {
-        let all = self.list_conversations(InboxFilter::All, "")?;
-        Ok(all.into_iter().find(|c| c.id == conv_id))
+        let now = now_unix();
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.subject, c.channel, c.status, c.priority,
+                    c.contact_id, ct.name, ct.email, ct.phone,
+                    c.team_id, t.name, c.assignee_id, a.name,
+                    c.tags, c.custom_attributes, c.snoozed_until,
+                    c.created_at, c.updated_at, c.first_response_at, c.resolved_at,
+                    c.sla_clock_start, c.csat_score, c.csat_comment,
+                    COALESCE((SELECT m.body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), '')
+             FROM conversations c
+             JOIN contacts ct ON ct.id = c.contact_id
+             LEFT JOIN teams t ON t.id = c.team_id
+             LEFT JOIN agents a ON a.id = c.assignee_id
+             WHERE c.id = ?1
+             LIMIT 1",
+        )?;
+        stmt.query_row(params![conv_id], |r| {
+            let channel_s: String = r.get(2)?;
+            let status_s: String = r.get(3)?;
+            let priority_s: String = r.get(4)?;
+            let tags_s: String = r.get(13)?;
+            let attrs_s: String = r.get(14)?;
+            let first_response_at: Option<i64> = r.get(18)?;
+            let resolved_at: Option<i64> = r.get(19)?;
+            let sla_clock_start: i64 = r.get(20)?;
+            let status = ConversationStatus::from_str_lossy(&status_s);
+            let priority = Priority::from_str_lossy(&priority_s);
+            let (sla_state, sla_remaining_mins) = evaluate_sla(
+                priority, status, sla_clock_start, first_response_at, resolved_at, now,
+            );
+            Ok(Conversation {
+                id: r.get(0)?,
+                subject: r.get(1)?,
+                channel: ChannelKind::from_str_lossy(&channel_s),
+                status,
+                priority,
+                contact_id: r.get(5)?,
+                contact_name: r.get(6)?,
+                contact_email: r.get(7)?,
+                contact_phone: r.get(8)?,
+                team_id: r.get(9)?,
+                team_name: r.get(10)?,
+                assignee_id: r.get(11)?,
+                assignee_name: r.get(12)?,
+                tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+                custom_attributes: serde_json::from_str::<BTreeMap<String, String>>(&attrs_s).unwrap_or_default(),
+                snoozed_until: r.get(15)?,
+                created_at: r.get(16)?,
+                updated_at: r.get(17)?,
+                first_response_at,
+                resolved_at,
+                sla_clock_start,
+                sla_state,
+                sla_remaining_mins,
+                csat_score: r.get(21)?,
+                csat_comment: r.get(22)?,
+                last_message_preview: r.get(23)?,
+            })
+        })
+        .optional()
+        .map_err(Into::into)
+    }
+
+    #[cfg(test)]
+    pub fn enable_test_webhook(&self, url: &str, secret: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE webhooks SET url = ?1, secret = ?2, enabled = 1 WHERE id = 1",
+            params![url, secret],
+        )?;
+        Ok(())
     }
 
     pub fn list_conversations(&self, filter: InboxFilter, query: &str) -> Result<Vec<Conversation>> {

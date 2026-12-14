@@ -2,11 +2,13 @@
 //! and OS desktop integration bridge (URL/path opening, notifications, file dialogs).
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
+use ring::rand::{SecureRandom, SystemRandom};
 use sha2::{Digest, Sha256};
 
 use crate::{OsError, SecretStore};
@@ -25,12 +27,47 @@ pub struct EncryptedFileSecretStore {
 }
 
 impl EncryptedFileSecretStore {
+    fn write_restricted_file(target: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(target)?;
+        file.write_all(bytes)?;
+        file.sync_all().ok();
+        Ok(())
+    }
+
+    fn load_or_create_key_material(vault_path: &Path, app_id: &str) -> anyhow::Result<[u8; 32]> {
+        let key_path = vault_path.with_extension("vault.key");
+        let raw_seed = if key_path.exists() {
+            fs::read(&key_path)?
+        } else {
+            let rng = SystemRandom::new();
+            let mut seed = [0u8; 32];
+            rng.fill(&mut seed)
+                .map_err(|_| anyhow::anyhow!("OS CSPRNG failed to generate vault master key"))?;
+            let tmp = key_path.with_extension("key.tmp");
+            Self::write_restricted_file(&tmp, &seed)?;
+            fs::rename(&tmp, &key_path)?;
+            seed.to_vec()
+        };
+        let mut hasher = Sha256::new();
+        hasher.update(b"nexa-vault-v2:");
+        hasher.update(app_id.as_bytes());
+        hasher.update(&raw_seed);
+        Ok(hasher.finalize().into())
+    }
+
     pub fn open(path: impl Into<PathBuf>, app_id: &str) -> anyhow::Result<Self> {
         let path = path.into();
-        let mut hasher = Sha256::new();
-        hasher.update(b"nexa-vault-v1:");
-        hasher.update(app_id.as_bytes());
-        let master_key: [u8; 32] = hasher.finalize().into();
+        let master_key = Self::load_or_create_key_material(&path, app_id)?;
 
         let vault = if path.exists() {
             let raw = fs::read_to_string(&path)?;
@@ -85,17 +122,9 @@ impl EncryptedFileSecretStore {
     }
 
     fn persist(&self, vault: &VaultFile) -> anyhow::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let tmp = self.path.with_extension("vault.tmp");
         let json = serde_json::to_string_pretty(vault)?;
-        fs::write(&tmp, json)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        }
+        Self::write_restricted_file(&tmp, json.as_bytes())?;
         fs::rename(&tmp, &self.path)?;
         Ok(())
     }

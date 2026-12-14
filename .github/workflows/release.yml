@@ -31,7 +31,7 @@ jobs:
           cargo run --release -p nexa-cli -- mcp-manifest > /dev/null
 
   build-release:
-    name: Build & Package All 5 Flagship Apps (${{ matrix.target }})
+    name: Build & Package All 7 Flagship Apps (${{ matrix.target }})
     needs: verify-catalogue
     runs-on: ${{ matrix.os }}
     strategy:
@@ -67,7 +67,7 @@ jobs:
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libwayland-dev libasound2-dev libvulkan-dev pkg-config
 
-      - name: Build All 5 Flagship Native GPUI Desktop Apps (--features gpui-host)
+      - name: Build All 7 Flagship Native GPUI Desktop Apps (--features gpui-host)
         shell: bash
         run: |
           cargo build --release --target ${{ matrix.target }} \
@@ -76,6 +76,8 @@ jobs:
             -p nexa-binary-inspector \
             -p nexa-agent-mission-control \
             -p nexa-mail \
+            -p nexa-how-why \
+            -p nexa-desk \
             --features gpui-host
 
       - name: Build nexa-cli (Release)

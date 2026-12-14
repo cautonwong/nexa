@@ -13,17 +13,40 @@ pub enum SqlRiskClass {
 
 /// Classifies an SQL statement to enforce MCP 2026-07-28 consent before writes/DDL.
 pub fn classify_sql(sql: &str) -> SqlRiskClass {
-    let upper = sql.trim_start().to_ascii_uppercase();
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return SqlRiskClass::MutatingRequiresConsent;
+    }
+    // Reject multi-statement payloads (any semicolon followed by non-whitespace)
+    let without_trailing_semi = trimmed.trim_end_matches(';');
+    if without_trailing_semi.contains(';') {
+        return SqlRiskClass::MutatingRequiresConsent;
+    }
+    let upper = without_trailing_semi.to_ascii_uppercase();
     let first_word = upper.split_whitespace().next().unwrap_or("");
     let dangerous_keywords = [
         "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "REPLACE", "TRUNCATE", "ATTACH",
-        "DETACH", "VACUUM",
+        "DETACH", "VACUUM", "REINDEX",
     ];
-    if matches!(first_word, "SELECT" | "EXPLAIN" | "PRAGMA" | "WITH")
-        && !dangerous_keywords
-            .iter()
-            .any(|kw| upper.split_whitespace().any(|w| w == *kw))
-    {
+    let tokens_clean = !upper
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|tok| dangerous_keywords.contains(&tok));
+
+    if first_word == "PRAGMA" {
+        // Only allow pure read-only PRAGMA inspections (no `=` assignment or mutating pragmas)
+        let mutating_pragma = upper.contains('=')
+            || upper.contains("WAL_CHECKPOINT")
+            || upper.contains("WRITABLE_SCHEMA")
+            || upper.contains("OPTIMIZE")
+            || upper.contains("SHRINK_MEMORY");
+        return if !mutating_pragma && tokens_clean {
+            SqlRiskClass::ReadOnly
+        } else {
+            SqlRiskClass::MutatingRequiresConsent
+        };
+    }
+
+    if matches!(first_word, "SELECT" | "EXPLAIN" | "WITH") && tokens_clean {
         SqlRiskClass::ReadOnly
     } else {
         SqlRiskClass::MutatingRequiresConsent
@@ -101,6 +124,9 @@ impl DataStudioEngine {
             bail!("SQL statement requires explicit MCP 2026-07-28 user approval before execution");
         }
         let mut stmt = self.conn.prepare(sql)?;
+        if !stmt.readonly() {
+            bail!("SQLite rejected non-read-only statement without explicit approval");
+        }
         let columns: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
         let col_count = columns.len();
 
@@ -359,5 +385,16 @@ mod tests {
         assert_eq!(nd.lines().count(), 2);
         assert!(nd.contains("Substation, North"));
 
+    }
+
+    #[test]
+    fn blocks_mutating_pragma_and_multi_statement_sql() {
+        let engine = DataStudioEngine::open_in_memory().expect("in-memory db");
+        assert_eq!(classify_sql("PRAGMA user_version = 999"), SqlRiskClass::MutatingRequiresConsent);
+        assert_eq!(classify_sql("PRAGMA writable_schema=ON"), SqlRiskClass::MutatingRequiresConsent);
+        assert_eq!(classify_sql("SELECT 1; DROP TABLE meters;"), SqlRiskClass::MutatingRequiresConsent);
+        assert!(engine.query_read_only("PRAGMA user_version = 999").is_err());
+        assert!(engine.query_read_only("SELECT 1; DROP TABLE meters").is_err());
+        assert!(engine.query_read_only("PRAGMA table_list").is_ok());
     }
 }

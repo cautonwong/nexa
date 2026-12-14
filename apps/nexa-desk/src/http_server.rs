@@ -10,12 +10,15 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::copilot::dispatch_webhooks;
 use crate::models::{ChannelKind, InboxFilter, MessageKind, Priority};
@@ -23,8 +26,22 @@ use crate::store::DeskStore;
 
 pub struct EmbeddedDeskServer {
     pub addr: SocketAddr,
+    admin_token: String,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+}
+
+fn generate_admin_token() -> String {
+    let mut h = Sha256::new();
+    h.update(b"nexa-desk-admin-v1:");
+    h.update(std::process::id().to_le_bytes());
+    for i in 0..4u64 {
+        let rs = RandomState::new();
+        let mut hasher = rs.build_hasher();
+        hasher.write_u64(i);
+        h.update(hasher.finish().to_le_bytes());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl EmbeddedDeskServer {
@@ -32,14 +49,27 @@ impl EmbeddedDeskServer {
         let listener = TcpListener::bind(bind_addr)?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
+        let admin_token = generate_admin_token();
+        let token_arc = Arc::new(admin_token.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
+        let active_workers = Arc::new(AtomicUsize::new(0));
 
         let handle = thread::spawn(move || {
             while !stop_flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let _ = handle_connection(stream, &db_path);
+                        if active_workers.load(Ordering::Relaxed) >= 64 {
+                            continue;
+                        }
+                        let db = db_path.clone();
+                        let tok = Arc::clone(&token_arc);
+                        let workers = Arc::clone(&active_workers);
+                        workers.fetch_add(1, Ordering::Relaxed);
+                        thread::spawn(move || {
+                            let _ = handle_connection(stream, &db, &tok);
+                            workers.fetch_sub(1, Ordering::Relaxed);
+                        });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(25));
@@ -51,9 +81,14 @@ impl EmbeddedDeskServer {
 
         Ok(Self {
             addr,
+            admin_token,
             stop,
             handle: Some(handle),
         })
+    }
+
+    pub fn admin_token(&self) -> &str {
+        &self.admin_token
     }
 
     pub fn base_url(&self) -> String {
@@ -124,7 +159,28 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String)> {
     Some((head, body))
 }
 
-fn handle_connection(mut stream: TcpStream, db_path: &PathBuf) -> Result<()> {
+fn spawn_webhook_async(db_path: PathBuf, event_type: &'static str, payload: Value) {
+    thread::spawn(move || {
+        if let Ok(store) = DeskStore::open(&db_path) {
+            let _ = dispatch_webhooks(&store, event_type, &payload);
+        }
+    });
+}
+
+fn is_admin_authorized(head: &str, expected_token: &str) -> bool {
+    head.lines().any(|line| {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("authorization") {
+                if let Some(tok) = v.trim().strip_prefix("Bearer ").or_else(|| v.trim().strip_prefix("bearer ")) {
+                    return tok.trim() == expected_token;
+                }
+            }
+        }
+        false
+    })
+}
+
+fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str) -> Result<()> {
     let Some((head, body)) = read_http_request(&mut stream) else {
         return Ok(());
     };
@@ -132,6 +188,22 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf) -> Result<()> {
     let method = parts.next().unwrap_or("GET");
     let target = parts.next().unwrap_or("/");
     let (path, query_str) = target.split_once('?').unwrap_or((target, ""));
+
+    let is_admin_route = matches!(
+        path,
+        "/api/v1/conversations" | "/api/v1/analytics" | "/api/v1/teams" | "/api/v1/webhooks/deliveries"
+    ) || (path.starts_with("/api/v1/conversations/") && path.ends_with("/handoff"));
+
+    if is_admin_route && method != "OPTIONS" && !is_admin_authorized(&head, admin_token) {
+        let err_body = json!({"error": "unauthorized: valid Bearer admin token required"}).to_string();
+        let resp = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
+            err_body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+        return Ok(());
+    }
 
     let store = DeskStore::open(db_path)?;
 
@@ -199,7 +271,7 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf) -> Result<()> {
                 )
             } else if let Some(cid) = parsed.get("conversation_id").and_then(Value::as_i64) {
                 let m = store.add_message(cid, MessageKind::Customer, name, msg)?;
-                dispatch_webhooks(&store, "message.created", &json!({"conversation_id": cid, "message": m}));
+                spawn_webhook_async(db_path.clone(), "message.created", json!({"conversation_id": cid, "message": m}));
                 (
                     "200 OK",
                     "application/json",
@@ -225,7 +297,7 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf) -> Result<()> {
                     msg,
                     &["live-chat".into()],
                 )?;
-                dispatch_webhooks(&store, "conversation.created", &json!(conv));
+                spawn_webhook_async(db_path.clone(), "conversation.created", json!(conv));
                 // Optional instant KB auto-hint when a strong Help Center article matches
                 let kb = store.search_kb(msg, 1)?;
                 let auto_hint = if let Some((art, score)) = kb.first() {
@@ -274,11 +346,7 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf) -> Result<()> {
             let score = parsed.get("score").and_then(Value::as_i64).unwrap_or(5);
             let comment = parsed.get("comment").and_then(Value::as_str).unwrap_or("");
             store.record_csat(cid, score, comment)?;
-            dispatch_webhooks(
-                &store,
-                "csat.submitted",
-                &json!({"conversation_id": cid, "score": score, "comment": comment}),
-            );
+            spawn_webhook_async(db_path.clone(), "csat.submitted", json!({"conversation_id": cid, "score": score, "comment": comment}));
             (
                 "200 OK",
                 "application/json",
@@ -292,8 +360,13 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf) -> Result<()> {
         ),
     };
 
+    let cors_headers = if is_admin_route {
+        ""
+    } else {
+        "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+    };
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{cors_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
         resp_body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -496,6 +569,21 @@ mod tests {
         )
         .expect("POST csat");
         assert_eq!(code, 200);
+
+        // 4. Admin PII route must reject unauthenticated callers -> 401, accept Bearer admin token -> 200
+        let (code, _) = http_request("GET", &format!("{base}/api/v1/conversations"), &[], None, Duration::from_secs(3))
+            .expect("unauth GET conversations");
+        assert_eq!(code, 401);
+        let (code, body) = http_request(
+            "GET",
+            &format!("{base}/api/v1/conversations"),
+            &[("Authorization", format!("Bearer {}", srv.admin_token()))],
+            None,
+            Duration::from_secs(3),
+        )
+        .expect("auth GET conversations");
+        assert_eq!(code, 200);
+        assert!(body.contains("Widget Tester"));
 
         srv.shutdown();
         let _ = std::fs::remove_file(&tmp_db);

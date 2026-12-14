@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicUsize, Ordering}};
+use std::time::Duration;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use nexa_sdk::core::{AuditLog, RbacError, RbacManager, authorize_and_audit};
@@ -10,7 +11,7 @@ use nexa_sdk::mcp::{
     A2aTaskRecord, A2aTaskState, A2aTaskStore, AgentCard,
     AccessGroup, CapabilityFlag, CrossServerToolset, DeterministicPolicyEngine, ElicitationRequest,
     EnterpriseDecision, EnterpriseMcpGovernor, McpRoutingHeaders, PolicyDecision, RiskTier,
-    ScopeGuard, TeamPolicy, TokenBucketLimiter, ToolCallPolicy, ToolRiskProfile,
+    TeamPolicy, TokenBucketLimiter, ToolCallPolicy, ToolRiskProfile,
 };
 use std::collections::BTreeMap;
 use nexa_sdk::runtime::{RuntimeMetrics, SpanCollector, SpanRecord, TraceContext};
@@ -183,24 +184,27 @@ pub fn serve_http(addr: &str, state: Arc<Mutex<MissionControl>>) -> anyhow::Resu
     let listener = TcpListener::bind(addr)
         .with_context(|| format!("failed to bind mission-control HTTP listener on {addr}"))?;
     eprintln!("nexa-agent-mission-control listening on http://{addr}");
+    let active = Arc::new(AtomicUsize::new(0));
     for incoming in listener.incoming() {
-        let stream = match incoming {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("accept error: {e}");
-                continue;
-            }
-        };
-        let st = Arc::clone(&state);
-        if let Err(e) = handle_connection(stream, &st) {
-            eprintln!("request error: {e}");
+        let Ok(stream) = incoming else { continue };
+        if active.load(Ordering::Relaxed) >= 64 {
+            continue;
         }
+        let st = Arc::clone(&state);
+        let act = Arc::clone(&active);
+        act.fetch_add(1, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let _ = handle_connection(stream, &st);
+            act.fetch_sub(1, Ordering::Relaxed);
+        });
     }
     Ok(())
 }
 
 /// Handles a single HTTP/1.1 request over `TcpStream`.
 pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl>>) -> anyhow::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
@@ -708,59 +712,31 @@ fn dispatch_route(
             )
         }
         ("POST", "/mcp/gateway") => {
+            let Some(token) = extract_bearer_token(headers) else {
+                return (401, "Unauthorized", json!({ "authorized": false, "error": "missing Bearer token" }));
+            };
             let hdr_refs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let routing = match McpRoutingHeaders::from_headers(hdr_refs) {
                 Ok(r) => r,
                 Err(e) => return (400, "Bad Request", json!({ "authorized": false, "error": e.to_string() })),
             };
-            let granted: Vec<String> = headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("x-nexa-scopes"))
-                .map(|(_, v)| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
-                .unwrap_or_default();
-            let guard = ScopeGuard::new(granted);
-            match routing.authorize_gateway(&guard) {
-                Ok(()) => {
-                    let caller = headers
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case("x-agent-id"))
-                        .map(|(_, v)| v.as_str())
-                        .unwrap_or("default-agent");
-                    let bucket_key = format!("{caller}:{}", routing.required_scope());
-                    let now = now_epoch_ms();
+            let req_scope = routing.required_scope();
+            let now = now_epoch_ms();
+            let auth_res = {
+                let mut sec = security_context().lock().unwrap();
+                let ControlPlaneSecurity { ref rbac, ref mut audit } = *sec;
+                authorize_and_audit(rbac, audit, token, &req_scope, "/mcp/gateway", now)
+            };
+            match auth_res {
+                Ok(actor) => {
+                    let bucket_key = format!("{actor}:{req_scope}");
                     match gateway_limiter().lock().unwrap().try_acquire(&bucket_key, 1.0, now) {
-                        Ok(remaining) => (
-                            200,
-                            "OK",
-                            json!({
-                                "authorized": true,
-                                "method": routing.method,
-                                "name": routing.name,
-                                "required_scope": routing.required_scope(),
-                                "remaining_tokens": remaining,
-                            }),
-                        ),
-                        Err(retry_after_ms) => (
-                            429,
-                            "Too Many Requests",
-                            json!({
-                                "authorized": false,
-                                "rate_limited": true,
-                                "retry_after_ms": retry_after_ms,
-                                "error": "MCP gateway token-bucket quota exceeded",
-                            }),
-                        ),
+                        Ok(remaining) => (200, "OK", json!({ "authorized": true, "actor": actor, "method": routing.method, "name": routing.name, "required_scope": req_scope, "remaining_tokens": remaining })),
+                        Err(retry_after_ms) => (429, "Too Many Requests", json!({ "authorized": false, "rate_limited": true, "retry_after_ms": retry_after_ms, "error": "MCP gateway token-bucket quota exceeded" })),
                     }
                 }
-                Err(e) => (
-                    403,
-                    "Forbidden",
-                    json!({
-                        "authorized": false,
-                        "required_scope": routing.required_scope(),
-                        "error": e.to_string(),
-                    }),
-                ),
+                Err(RbacError::InvalidSession) => (401, "Unauthorized", json!({ "authorized": false, "error": "invalid or expired session token" })),
+                Err(e) => (403, "Forbidden", json!({ "authorized": false, "required_scope": req_scope, "error": e.to_string() })),
             }
         }
         ("POST", "/mcp/enterprise/evaluate") => {
@@ -1084,7 +1060,7 @@ mod tests {
 
         let handle = thread::spawn(move || {
             // Serve 6 sequential requests in this integration test
-            for _ in 0..8 {
+            for _ in 0..11 {
                 let (stream, _) = listener.accept().unwrap();
                 handle_connection(stream, &st).unwrap();
             }
@@ -1184,19 +1160,19 @@ mod tests {
         assert_eq!(body["sha256_chain_intact"], true);
         assert!(body["count"].as_u64().unwrap() >= 3);
 
-        // 7. POST /mcp/gateway (authorized via Mcp-Method/Mcp-Name + X-Nexa-Scopes)
-        let (code, body) = send_http(
-            addr,
-            "POST /mcp/gateway HTTP/1.1\r\nHost: localhost\r\nMcp-Method: tools/call\r\nMcp-Name: meter_read\r\nX-Nexa-Scopes: tool:meter_read\r\nContent-Length: 0\r\n\r\n",
-        );
+        // 7. Forged X-Nexa-Scopes without Bearer token must be rejected -> 401
+        let (code, body) = send_http(addr, "POST /mcp/gateway HTTP/1.1\r\nHost: localhost\r\nMcp-Method: tools/call\r\nMcp-Name: meter_read\r\nX-Nexa-Scopes: *\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(code, 401);
+        assert_eq!(body["authorized"], false);
+        // 8-9. Authenticate as admin (allowed) and viewer (forbidden) via RBAC
+        let ab = r#"{"username":"admin","password":"Admin!2026"}"#; let (_, adm) = send_http(addr, &format!("POST /auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{ab}", ab.len()));
+        let adm_tok = adm["token"].as_str().unwrap();
+        let (code, body) = send_http(addr, &format!("POST /mcp/gateway HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {adm_tok}\r\nMcp-Method: tools/call\r\nMcp-Name: meter_read\r\nContent-Length: 0\r\n\r\n"));
         assert_eq!(code, 200);
         assert_eq!(body["authorized"], true);
-
-        // 8. POST /mcp/gateway (unauthorized tool rejected at header layer -> 403)
-        let (code, body) = send_http(
-            addr,
-            "POST /mcp/gateway HTTP/1.1\r\nHost: localhost\r\nMcp-Method: tools/call\r\nMcp-Name: meter_write\r\nX-Nexa-Scopes: tool:meter_read\r\nContent-Length: 0\r\n\r\n",
-        );
+        let vb = r#"{"username":"viewer","password":"View!2026"}"#; let (_, vw) = send_http(addr, &format!("POST /auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{vb}", vb.len()));
+        let vw_tok = vw["token"].as_str().unwrap();
+        let (code, body) = send_http(addr, &format!("POST /mcp/gateway HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {vw_tok}\r\nMcp-Method: tools/call\r\nMcp-Name: meter_write\r\nContent-Length: 0\r\n\r\n"));
         assert_eq!(code, 403);
         assert_eq!(body["authorized"], false);
 

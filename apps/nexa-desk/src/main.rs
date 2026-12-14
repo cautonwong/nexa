@@ -202,6 +202,9 @@ fn main() -> Result<()> {
         println!("   💬 Live Chat Widget : {widget_url}/widget");
         println!("   📚 Help Center KB   : {widget_url}/help");
         println!("   🔌 REST API         : {widget_url}/api/v1/conversations");
+        if let Some(ref srv) = _server {
+            println!("   🔑 Admin Bearer Tok : {}", srv.admin_token());
+        }
         loop {
             std::thread::sleep(std::time::Duration::from_secs(60));
         }

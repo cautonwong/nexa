@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, hash_map::RandomState};
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::fs;
 use std::path::Path;
 
@@ -321,14 +323,29 @@ impl RbacManager {
         u.failed_attempts = 0;
         u.locked_until_ms = 0;
 
-        let tok_seed = format!("{username}:{now_ms}:{}", u.password.hash_hex);
-        let tok_hex = to_hex(&Sha256::digest(tok_seed.as_bytes()));
+        static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut h = Sha256::new();
+        h.update(b"nexa-session-v2:");
+        h.update(username.as_bytes());
+        h.update(now_ms.to_le_bytes());
+        h.update(seq.to_le_bytes());
+        // Pull per-call OS entropy via RandomState (backed by OS CSPRNG on Unix & Windows)
+        for _ in 0..4 {
+            let rs = RandomState::new();
+            let mut hasher = rs.build_hasher();
+            hasher.write_u64(seq);
+            h.update(hasher.finish().to_le_bytes());
+        }
+        let tok_hex = to_hex(&h.finalize());
         let session = SessionToken {
             token: tok_hex.clone(),
             username: username.to_string(),
             issued_at_ms: now_ms,
             expires_at_ms: now_ms.saturating_add(ttl_ms),
         };
+        // Evict expired sessions to prevent unbounded memory growth
+        self.sessions.retain(|_, s| s.expires_at_ms > now_ms);
         self.sessions.insert(tok_hex, session.clone());
         Ok(session)
     }
@@ -469,5 +486,17 @@ mod tests {
         let loaded = RbacManager::load_json(&path).unwrap();
         assert!(loaded.users["alice"].password.verify("S3cur3!Pass"));
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn session_tokens_are_unique_at_same_timestamp_and_prune_expired() {
+        let mut rbac = RbacManager::with_builtin_roles();
+        rbac.pbkdf2_iterations = 100;
+        rbac.create_user("alice", "Alice", "s3cr3t!", b"salt-1", ["admin"]).unwrap();
+        let s1 = rbac.authenticate("alice", "s3cr3t!", 10_000, 500).unwrap();
+        let s2 = rbac.authenticate("alice", "s3cr3t!", 10_000, 500).unwrap();
+        assert_ne!(s1.token, s2.token, "tokens issued in same ms must not collide");
+        let _s3 = rbac.authenticate("alice", "s3cr3t!", 20_000, 500).unwrap();
+        assert_eq!(rbac.sessions.len(), 1, "expired sessions must be pruned");
     }
 }
