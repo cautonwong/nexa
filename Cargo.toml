@@ -22,6 +22,7 @@ members = [
     "apps/nexa-agent-mission-control",
     "apps/nexa-mail",
     "apps/nexa-how-why",
+    "apps/nexa-desk",
     "examples/workbench-demo",
     "examples/dashboard-demo",
     "examples/ai-workspace-demo",

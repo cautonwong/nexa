@@ -1,0 +1,431 @@
+//! Embedded single-binary HTTP server for Nexa Desk:
+//! - `GET /` & `GET /widget` -> Dark/light Live Chat widget with instant Help Center search & CSAT
+//! - `GET /help` -> Public searchable Help Center Knowledge Base
+//! - `POST /api/v1/widget/messages` -> Real-time customer message intake into SQLite + Auto-Assign
+//! - `GET /api/v1/conversations` & `GET /api/v1/conversations/{id}/messages`
+//! - `POST /api/v1/conversations/{id}/csat`
+//! - `GET /api/v1/kb/search?q=...` & `GET /api/v1/analytics`
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use anyhow::Result;
+use serde_json::{Value, json};
+
+use crate::copilot::dispatch_webhooks;
+use crate::models::{ChannelKind, InboxFilter, MessageKind, Priority};
+use crate::store::DeskStore;
+
+pub struct EmbeddedDeskServer {
+    pub addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl EmbeddedDeskServer {
+    pub fn start(db_path: PathBuf, bind_addr: &str) -> Result<Self> {
+        let listener = TcpListener::bind(bind_addr)?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+
+        let handle = thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = handle_connection(stream, &db_path);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            addr,
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for EmbeddedDeskServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, db_path: &PathBuf) -> Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
+    let mut buf = [0u8; 16_384];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        return Ok(());
+    }
+    let raw = String::from_utf8_lossy(&buf[..n]);
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+    let method = parts.next().unwrap_or("GET");
+    let target = parts.next().unwrap_or("/");
+    let (path, query_str) = target.split_once('?').unwrap_or((target, ""));
+
+    let store = DeskStore::open(db_path)?;
+
+    let (status, content_type, resp_body) = match (method, path) {
+        ("OPTIONS", _) => ("204 No Content", "text/plain", String::new()),
+        ("GET", "/" | "/widget") => ("200 OK", "text/html; charset=utf-8", render_widget_html()),
+        ("GET", "/help") => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            render_help_center_html(&store)?,
+        ),
+        ("GET", "/api/v1/conversations") => {
+            let q = extract_query_param(query_str, "q").unwrap_or_default();
+            let convs = store.list_conversations(InboxFilter::All, &q)?;
+            ("200 OK", "application/json", serde_json::to_string(&convs)?)
+        }
+        ("GET", "/api/v1/kb/search") => {
+            let q = extract_query_param(query_str, "q").unwrap_or_default();
+            let hits = store.search_kb(&q, 10)?;
+            let articles: Vec<_> = hits.into_iter().map(|(a, _)| a).collect();
+            (
+                "200 OK",
+                "application/json",
+                serde_json::to_string(&articles)?,
+            )
+        }
+        ("GET", "/api/v1/analytics") => {
+            let stats = store.compute_analytics()?;
+            ("200 OK", "application/json", serde_json::to_string(&stats)?)
+        }
+        ("GET", "/api/v1/teams") => {
+            let teams = store.list_teams()?;
+            ("200 OK", "application/json", serde_json::to_string(&teams)?)
+        }
+        ("GET", "/api/v1/webhooks/deliveries") => {
+            let deliveries = store.list_webhook_deliveries(25)?;
+            ("200 OK", "application/json", serde_json::to_string(&deliveries)?)
+        }
+        ("POST", p) if p.starts_with("/api/v1/conversations/") && p.ends_with("/handoff") => {
+            let cid = parse_conv_id(p);
+            let assigned = store.handoff_from_ai_to_human(cid)?;
+            (
+                "200 OK",
+                "application/json",
+                json!({"ok": true, "conversation_id": cid, "assigned": assigned.map(|a| a.name)}).to_string(),
+            )
+        }
+        ("POST", "/api/v1/widget/messages") => {
+            let parsed: Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| json!({}));
+            let name = parsed
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Website Visitor");
+            let email = parsed.get("email").and_then(Value::as_str).unwrap_or("");
+            let msg = parsed
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if msg.is_empty() {
+                (
+                    "400 Bad Request",
+                    "application/json",
+                    json!({"error": "message is required"}).to_string(),
+                )
+            } else if let Some(cid) = parsed.get("conversation_id").and_then(Value::as_i64) {
+                let m = store.add_message(cid, MessageKind::Customer, name, msg)?;
+                dispatch_webhooks(&store, "message.created", &json!({"conversation_id": cid, "message": m}));
+                (
+                    "200 OK",
+                    "application/json",
+                    json!({"conversation_id": cid, "message": m}).to_string(),
+                )
+            } else {
+                let subject = parsed
+                    .get("subject")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        let preview: String = msg.chars().take(48).collect();
+                        format!("Live Chat: {preview}")
+                    });
+                let conv = store.create_conversation(
+                    &subject,
+                    ChannelKind::LiveChat,
+                    Priority::Medium,
+                    name,
+                    email,
+                    "",
+                    msg,
+                    &["live-chat".into()],
+                )?;
+                dispatch_webhooks(&store, "conversation.created", &json!(conv));
+                // Optional instant KB auto-hint when a strong Help Center article matches
+                let kb = store.search_kb(msg, 1)?;
+                let auto_hint = if let Some((art, score)) = kb.first() {
+                    if *score >= 5 {
+                        let hint = format!(
+                            "🤖 Help Center Match — {}\n{}",
+                            art.title, art.body
+                        );
+                        let _ = store.add_message(conv.id, MessageKind::AiAssistant, "Nexa AI Assistant", &hint);
+                        Some(hint)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                (
+                    "201 Created",
+                    "application/json",
+                    json!({
+                        "conversation_id": conv.id,
+                        "assignee": conv.assignee_name,
+                        "ai_hint": auto_hint
+                    })
+                    .to_string(),
+                )
+            }
+        }
+        ("GET", p) if p.starts_with("/api/v1/conversations/") && p.ends_with("/messages") => {
+            let cid = parse_conv_id(p);
+            let msgs = store.list_messages(cid)?;
+            // Exclude internal private notes from public widget API
+            let public_msgs: Vec<_> = msgs
+                .into_iter()
+                .filter(|m| m.kind != MessageKind::PrivateNote)
+                .collect();
+            (
+                "200 OK",
+                "application/json",
+                serde_json::to_string(&public_msgs)?,
+            )
+        }
+        ("POST", p) if p.starts_with("/api/v1/conversations/") && p.ends_with("/csat") => {
+            let cid = parse_conv_id(p);
+            let parsed: Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| json!({}));
+            let score = parsed.get("score").and_then(Value::as_i64).unwrap_or(5);
+            let comment = parsed.get("comment").and_then(Value::as_str).unwrap_or("");
+            store.record_csat(cid, score, comment)?;
+            dispatch_webhooks(
+                &store,
+                "csat.submitted",
+                &json!({"conversation_id": cid, "score": score, "comment": comment}),
+            );
+            (
+                "200 OK",
+                "application/json",
+                json!({"ok": true, "conversation_id": cid, "score": score}).to_string(),
+            )
+        }
+        _ => (
+            "404 Not Found",
+            "application/json",
+            json!({"error": "not found"}).to_string(),
+        ),
+    };
+
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+        resp_body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+    Ok(())
+}
+
+fn parse_conv_id(path: &str) -> i64 {
+    path.trim_start_matches("/api/v1/conversations/")
+        .split('/')
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+fn extract_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.replace('+', " ").replace("%20", " "));
+            }
+        }
+    }
+    None
+}
+
+fn render_help_center_html(store: &DeskStore) -> Result<String> {
+    let articles = store.list_kb_articles()?;
+    let mut cards = String::new();
+    for a in articles.into_iter().filter(|a| a.published) {
+        cards.push_str(&format!(
+            "<article class='card'><span class='cat'>{}</span><h3>{}</h3><p>{}</p></article>",
+            escape_html(&a.category),
+            escape_html(&a.title),
+            escape_html(&a.body),
+        ));
+    }
+    Ok(format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Nexa Desk — Help Center</title>
+<style>
+body{{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f1117;color:#e5e7eb;padding:32px;max-width:860px;margin-inline:auto}}
+h1{{margin:0 0 8px;color:#fff}} .sub{{color:#9ca3af;margin-bottom:24px}}
+.card{{background:#181b23;border:1px solid #2b3040;border-radius:12px;padding:18px;margin-bottom:14px}}
+.cat{{font-size:12px;color:#60a5fa;text-transform:uppercase;letter-spacing:.06em}}
+h3{{margin:6px 0 8px;color:#f9fafb}} p{{margin:0;color:#cbd5e1;line-height:1.55}}
+a{{color:#60a5fa}}
+</style></head><body>
+<h1>📚 Nexa Desk Help Center</h1>
+<p class="sub">Self-hosted Knowledge Base · <a href="/widget">Open Live Chat Widget</a></p>
+{cards}
+</body></html>"#
+    ))
+}
+
+fn render_widget_html() -> String {
+    r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Nexa Desk — Live Chat Widget</title>
+<style>
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f1117;color:#e5e7eb;display:flex;justify-content:center;padding:24px}
+.shell{width:420px;background:#161a23;border:1px solid #2b3142;border-radius:16px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+.hdr{background:linear-gradient(135deg,#2563eb,#4f46e5);padding:16px 18px;color:#fff}
+.hdr h2{margin:0;font-size:17px} .hdr small{opacity:.85}
+.body{padding:14px;display:flex;flex-direction:column;gap:10px}
+input,textarea,button{font:inherit;border-radius:8px;border:1px solid #30374a;background:#0f131c;color:#f3f4f6;padding:9px 11px}
+button{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600;cursor:pointer}
+button:hover{background:#1d4ed8}
+.feed{height:240px;overflow-y:auto;background:#0d1018;border:1px solid #252b3b;border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.msg{padding:8px 10px;border-radius:8px;font-size:13px;line-height:1.45}
+.msg.customer{background:#1e3a8a;align-self:flex-end}
+.msg.agent_public,.msg.ai_assistant{background:#1f2937;align-self:flex-start}
+.csat{display:flex;gap:6px;align-items:center;font-size:12px;color:#9ca3af}
+.csat button{padding:4px 8px;background:#1f2937;border-color:#374151}
+</style></head><body>
+<div class="shell">
+  <div class="hdr"><h2>💬 Nexa Desk Live Chat</h2><small>Powered by single-binary SQLite · <a href="/help" style="color:#dbeafe">Help Center</a></small></div>
+  <div class="body">
+    <input id="name" placeholder="Your name" value="Guest Customer">
+    <input id="email" placeholder="Email (optional)" value="guest@example.com">
+    <div id="feed" class="feed"><div class="msg ai_assistant">Hi! Ask anything — messages land directly in the Nexa Desk GPUI inbox.</div></div>
+    <textarea id="msg" rows="2" placeholder="Type your question (try: OIDC login or webhook retry)..."></textarea>
+    <button onclick="sendMsg()">Send Message</button>
+    <div class="csat">Rate support:
+      <button onclick="rate(5)">⭐⭐⭐⭐⭐</button>
+      <button onclick="rate(4)">⭐⭐⭐⭐</button>
+      <button onclick="rate(3)">⭐⭐⭐</button>
+      <span id="status"></span>
+    </div>
+  </div>
+</div>
+<script>
+let convId = null;
+async function sendMsg(){
+  const message = document.getElementById('msg').value.trim();
+  if(!message) return;
+  const payload = {name: document.getElementById('name').value, email: document.getElementById('email').value, message};
+  if(convId) payload.conversation_id = convId;
+  const r = await fetch('/api/v1/widget/messages', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  const data = await r.json();
+  if(data.conversation_id) convId = data.conversation_id;
+  document.getElementById('msg').value = '';
+  document.getElementById('status').textContent = convId ? ('Ticket #' + convId) : '';
+  await refreshFeed();
+}
+async function refreshFeed(){
+  if(!convId) return;
+  const r = await fetch('/api/v1/conversations/' + convId + '/messages');
+  const msgs = await r.json();
+  const feed = document.getElementById('feed');
+  feed.innerHTML = msgs.map(m => `<div class="msg ${m.kind}"><b>${m.author_name}:</b> ${m.body}</div>`).join('');
+  feed.scrollTop = feed.scrollHeight;
+}
+async function rate(score){
+  if(!convId) return;
+  await fetch('/api/v1/conversations/' + convId + '/csat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({score, comment:'Rated from widget'})});
+  document.getElementById('status').textContent = 'Thanks! Rated ' + score + '/5';
+}
+setInterval(refreshFeed, 2500);
+</script></body></html>"#.into()
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::copilot::http_request;
+
+    #[test]
+    fn embedded_live_chat_server_intake_and_kb_search_roundtrip() {
+        let tmp_db = std::env::temp_dir().join(format!("nexa-desk-http-test-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&tmp_db);
+        let mut srv = EmbeddedDeskServer::start(tmp_db.clone(), "127.0.0.1:0").expect("start server");
+        let base = srv.base_url();
+
+        // 1. Widget HTML loads
+        let (code, html) = http_request("GET", &format!("{base}/widget"), &[], None, Duration::from_secs(3))
+            .expect("GET /widget");
+        assert_eq!(code, 200);
+        assert!(html.contains("Nexa Desk Live Chat"));
+
+        // 2. Customer sends Live Chat message -> creates ticket + triggers AI KB hint
+        let payload = json!({
+            "name": "Widget Tester",
+            "email": "tester@acme.dev",
+            "message": "Microsoft OIDC email_verified login loop"
+        })
+        .to_string();
+        let (code, resp) = http_request(
+            "POST",
+            &format!("{base}/api/v1/widget/messages"),
+            &[("Content-Type", "application/json".into())],
+            Some(&payload),
+            Duration::from_secs(3),
+        )
+        .expect("POST /api/v1/widget/messages");
+        assert_eq!(code, 201);
+        let v: Value = serde_json::from_str(&resp).expect("json");
+        let cid = v.get("conversation_id").and_then(Value::as_i64).unwrap_or(0);
+        assert!(cid > 0);
+        assert!(v.get("ai_hint").and_then(Value::as_str).is_some());
+
+        // 3. Submit CSAT rating
+        let (code, _) = http_request(
+            "POST",
+            &format!("{base}/api/v1/conversations/{cid}/csat"),
+            &[("Content-Type", "application/json".into())],
+            Some(r#"{"score":5,"comment":"great"}"#),
+            Duration::from_secs(3),
+        )
+        .expect("POST csat");
+        assert_eq!(code, 200);
+
+        srv.shutdown();
+        let _ = std::fs::remove_file(&tmp_db);
+    }
+}

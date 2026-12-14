@@ -4373,6 +4373,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-desk"
+version = "18.0.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "open",
+ "rusqlite",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "nexa-feature-mail-view"
 version = "18.0.0"
 dependencies = [
