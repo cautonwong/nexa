@@ -52,6 +52,7 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     ("nexa-meter-studio", &["nexa-sdk"]),
     ("nexa-binary-inspector", &["nexa-sdk"]),
     ("nexa-data-studio", &["nexa-sdk"]),
+    ("nexa-how-why", &["nexa-sdk"]),
     ("nexa-agent-mission-control", &["nexa-sdk"]),
     ("nexa-mail", &["nexa-sdk", "nexa-feature-mail-view"]),
 ];

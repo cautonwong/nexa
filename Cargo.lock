@@ -4399,6 +4399,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-how-why"
+version = "18.0.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "rusqlite",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "nexa-mail"
 version = "18.0.0"
 dependencies = [

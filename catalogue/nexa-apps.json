@@ -72,6 +72,20 @@
         "vcard-rfc6350"
       ],
       "requires_mcp_consent": false
+    },
+    {
+      "id": "nexa-how-why",
+      "kind": "app",
+      "title": "Nexa How & Why (Codebase Mental Model & Git Archaeology Explorer)",
+      "version": "18.0.0",
+      "archetype": "ai-workspace",
+      "protocols": [
+        "mcp-2026-07-28",
+        "openai-chat-completions",
+        "git-archaeology",
+        "sqlite-wal"
+      ],
+      "requires_mcp_consent": false
     }
   ]
 }
