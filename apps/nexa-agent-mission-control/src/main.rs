@@ -230,6 +230,7 @@ impl MissionGuiState {
             )),
             oscilloscope: None,
             hex_disasm_link: None,
+            mail_suite: None,
             chart_points,
             rows,
             selected_row: Some(0),

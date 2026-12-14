@@ -621,6 +621,7 @@ fn build_live_studio_session(
         waveform_summary: Some(waveform_summary),
         oscilloscope: Some(build_default_oscilloscope(0.0, false)),
         hex_disasm_link: None,
+        mail_suite: None,
         chart_points,
         rows: live_rows,
         inspector_cards: vec![

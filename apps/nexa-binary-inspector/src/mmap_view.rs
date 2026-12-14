@@ -795,6 +795,7 @@ impl BinaryWorkspaceState {
             )),
             oscilloscope: None,
             hex_disasm_link: Some(hex_disasm_link),
+            mail_suite: None,
             chart_points,
             rows,
             selected_row: Some(0),

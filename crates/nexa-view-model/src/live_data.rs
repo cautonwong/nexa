@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain_views::{HexDisasmLinkView, MultiChannelOscilloscope};
 use crate::inspector::ContextualInspectorModel;
+use crate::mail_suite::MailSuiteViewModel;
 use crate::notifications::StatusBarJobCapsule;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +58,8 @@ pub struct LiveShellData {
     pub oscilloscope: Option<MultiChannelOscilloscope>,
     #[serde(default)]
     pub hex_disasm_link: Option<HexDisasmLinkView>,
+    #[serde(default)]
+    pub mail_suite: Option<MailSuiteViewModel>,
     pub chart_points: Vec<LiveChartPoint>,
     pub rows: Vec<LiveDataRow>,
     pub selected_row: Option<usize>,
@@ -78,7 +81,7 @@ pub struct LiveShellData {
 
 impl LiveShellData {
     pub fn is_populated(&self) -> bool {
-        !self.rows.is_empty() || !self.inspector_cards.is_empty() || !self.chart_points.is_empty()
+        !self.rows.is_empty() || !self.inspector_cards.is_empty() || !self.chart_points.is_empty() || self.mail_suite.is_some()
     }
 
     /// Case-insensitive live row filter across `key`, `label`, `value`, and `tag`.

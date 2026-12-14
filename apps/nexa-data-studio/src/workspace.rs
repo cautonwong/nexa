@@ -474,6 +474,7 @@ impl SqlWorkspaceState {
             waveform_summary: Some(format!("Columns: {cols_header}")),
             oscilloscope: None,
             hex_disasm_link: None,
+            mail_suite: None,
             chart_points,
             rows,
             selected_row: if self.last_page.rows.is_empty() {
