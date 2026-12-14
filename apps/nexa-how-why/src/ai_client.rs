@@ -78,12 +78,10 @@ impl Default for AiProviderConfig {
 
 impl AiProviderConfig {
     pub fn set_base_url(&mut self, url: String) {
+        let prev_provider = self.provider;
         self.provider = AiProviderKind::detect_from_url(&url);
         self.base_url = url;
-        if self.available_models.is_empty()
-            || (self.provider == AiProviderKind::AnthropicClaude
-                && !self.model.to_ascii_lowercase().contains("claude"))
-        {
+        if self.available_models.is_empty() || prev_provider != self.provider {
             self.available_models = curated_fallback_models(self.provider);
             if let Some(first) = self.available_models.first() {
                 self.model = first.clone();

@@ -39,6 +39,7 @@ fn main() -> Result<()> {
     let mut query_override: Option<(Option<QueryMode>, String)> = None;
     let mut ai_config = AiProviderConfig::default();
     let mut ai_key_arg: Option<String> = None;
+    let mut ai_model_override: Option<String> = None;
     let mut budget = TokenBudgetConfig::default();
     let mut export_svg_path: Option<PathBuf> = None;
     let mut list_models = false;
@@ -86,7 +87,7 @@ fn main() -> Result<()> {
                 i += 2;
             }
             "--ai-model" if i + 1 < args.len() => {
-                ai_config.model = args[i + 1].clone();
+                ai_model_override = Some(args[i + 1].clone());
                 ai_config.enabled = true;
                 i += 2;
             }
@@ -126,6 +127,10 @@ fn main() -> Result<()> {
             }
             _ => i += 1,
         }
+    }
+
+    if let Some(m) = ai_model_override {
+        ai_config.model = m;
     }
 
     let state_dir = env::temp_dir().join("nexa-how-why");

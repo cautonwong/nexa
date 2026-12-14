@@ -153,11 +153,20 @@ pub fn analyze_local_repo(
     let mut defensive_hits: Vec<String> = Vec::new();
     let mut doc_hits: Vec<String> = Vec::new();
 
+    let query_mentions_test = keywords.iter().any(|k| k.contains("test"));
     for rel in &files {
         let layer = infer_layer(rel);
         *layer_map.entry(layer.clone()).or_insert(0) += 1;
 
         let lower_path = rel.to_ascii_lowercase();
+        if !query_mentions_test
+            && (lower_path.contains("/tests/")
+                || lower_path.ends_with("_test.rs")
+                || lower_path.ends_with("_test.c")
+                || lower_path.ends_with("_test.cpp"))
+        {
+            continue;
+        }
         let path_score: usize = keywords
             .iter()
             .filter(|kw| lower_path.contains(kw.as_str()))
@@ -183,6 +192,9 @@ pub fn analyze_local_repo(
         let mut file_best: Option<CodeAnchor> = None;
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim();
+            if !query_mentions_test && trimmed.starts_with("#[cfg(test)]") {
+                break;
+            }
             let sym = extract_symbol_name(trimmed);
             let lower_line = trimmed.to_ascii_lowercase();
             let kw_hits: usize = keywords
@@ -194,7 +206,18 @@ pub fn analyze_local_repo(
                 defensive_hits.push(format!("{rel}:{} — {}", idx + 1, truncate_chars(trimmed, 76)));
             }
 
-            let score = path_score + kw_hits * 4 + if sym.is_some() { 2 } else { 0 };
+            let exact_sym_boost = sym
+                .as_ref()
+                .map(|s| {
+                    let ls = s.to_ascii_lowercase();
+                    if keywords.iter().any(|kw| ls == *kw || ls.contains(kw.as_str())) {
+                        12
+                    } else {
+                        2
+                    }
+                })
+                .unwrap_or(0);
+            let score = path_score + kw_hits * 4 + exact_sym_boost;
             if score == 0 || (keywords.is_empty() && sym.is_none()) {
                 continue;
             }
@@ -373,8 +396,7 @@ pub fn analyze_local_repo(
     }
 
     let competing_hypotheses = vec![
-        "Design may reflect an explicit cross-platform OS constraint (Windows/macOS/Linux parity) rather than local convenience.".into(),
-        "Some boundaries may exist to satisfy automated architecture/CI gates (e.g., unsafe isolation or zero cross-feature deps).".into(),
+        "AI 未启用：当前仅展示本地 Git 提交与代码锚点原始证据；开启 Claude / OpenAI 后将基于剪枝上下文生成针对此代码的因果推理与竞争假说。".into(),
     ];
 
     let what_we_dont_know = vec![

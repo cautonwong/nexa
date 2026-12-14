@@ -1214,6 +1214,13 @@ impl MultiWorkspaceHub {
                 primary: false,
             },
         ];
+        if total_ws > 1 {
+            live.actions.push(LiveActionSpec {
+                id: "close_workspace".into(),
+                label: "✖️ 关闭当前WS".into(),
+                primary: false,
+            });
+        }
 
         // Add OPEN WORKSPACES card summarizing all tabs & total tokens across workspaces.
         let global_tokens: usize = self
