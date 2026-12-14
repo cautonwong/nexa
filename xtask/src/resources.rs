@@ -8,6 +8,7 @@ const PURE_INNER_CRATES: &[&str] = &[
     "nexa-theme",
     "nexa-workspace",
     "nexa-settings",
+    "nexa-view-model",
 ];
 
 const FORBIDDEN_PATTERNS: &[&str] = &[

@@ -11,6 +11,7 @@ members = [
     "crates/nexa-runtime",
     "crates/nexa-storage",
     "crates/nexa-mcp",
+    "crates/nexa-view-model",
     "crates/nexa-gpui",
     "crates/nexa-sdk",
     "tools/nexa-cli",
@@ -42,6 +43,7 @@ nexa-os = { path = "crates/nexa-os", version = "18.0.0" }
 nexa-runtime = { path = "crates/nexa-runtime", version = "18.0.0" }
 nexa-storage = { path = "crates/nexa-storage", version = "18.0.0" }
 nexa-mcp = { path = "crates/nexa-mcp", version = "18.0.0" }
+nexa-view-model = { path = "crates/nexa-view-model", version = "18.0.0" }
 nexa-gpui = { path = "crates/nexa-gpui", version = "18.0.0" }
 nexa-sdk = { path = "crates/nexa-sdk", version = "18.0.0" }
 

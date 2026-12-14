@@ -1,3 +1,5 @@
+pub mod persistence;
+pub use persistence::{MemorySettingsFs, ResilientSettingsStore, SettingsFsPort, SettingsLoadStatus, SettingsPersistenceError, VersionedSettingsEnvelope};
 pub mod schema;
 pub use schema::{SchemaValidationIssue, SettingConstraint, SettingsMigrator, SettingsSchemaValidator};
 

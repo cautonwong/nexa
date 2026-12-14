@@ -11,6 +11,7 @@ pub mod menu;
 pub mod gpu_guard;
 pub mod serial;
 pub mod vault;
+pub mod settings_fs;
 pub mod updater_client;
 pub use updater_client::{RELEASE_MANIFEST_SCHEMA_V1, ReleaseAssetEntry, ReleaseManifestClient, ReleaseManifestV1, UpdatePlan, UpdaterClientError};
 pub use serial::{DiscoveredSerialPort, Dlt645StreamFramer, LoopbackSerialTransport, SerialError, SerialPortKind, SerialTransport, discover_serial_ports, discover_serial_ports_in};

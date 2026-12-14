@@ -2,6 +2,7 @@
 
 pub use nexa_command as command;
 pub use nexa_core as core;
+pub use nexa_view_model as view_model;
 pub use nexa_gpui as gpui_host;
 pub use nexa_mcp as mcp;
 pub use nexa_os as os;

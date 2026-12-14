@@ -11,10 +11,11 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     ("nexa-runtime", &[]),
     ("nexa-storage", &[]),
     ("nexa-workspace", &["nexa-core"]),
+    ("nexa-view-model", &["nexa-core"]),
     ("nexa-plugin", &["nexa-workspace"]),
     (
         "nexa-gpui",
-        &["nexa-command", "nexa-core", "nexa-theme", "nexa-workspace"],
+        &["nexa-command", "nexa-core", "nexa-theme", "nexa-view-model", "nexa-workspace"],
     ),
     (
         "nexa-sdk",
@@ -29,6 +30,7 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
             "nexa-settings",
             "nexa-storage",
             "nexa-theme",
+            "nexa-view-model",
             "nexa-workspace",
         ],
     ),

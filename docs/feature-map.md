@@ -2,7 +2,7 @@
 
 | Capability | Status | Implementation & Reproducible Evidence |
 | :--- | :--- | :--- |
-| Native GPUI Shell & 120FPS Oscilloscope | implemented | `crates/nexa-gpui/src/archetypes.rs`, `crates/nexa-gpui/src/domain_views.rs`, `crates/nexa-gpui/src/waveform.rs` — `cargo check -p nexa-meter-studio --features gpui-host`, `cargo test -p nexa-gpui` |
+| Native GPUI Shell & 120FPS Oscilloscope | implemented | `crates/nexa-gpui/src/archetypes.rs`, `crates/nexa-view-model/src/domain_views.rs`, `crates/nexa-view-model/src/waveform.rs` — `cargo check -p nexa-meter-studio --features gpui-host`, `cargo test -p nexa-gpui` |
 | DL/T645-2007, DLMS/COSEM & Modbus Fieldbus | implemented | `apps/nexa-meter-studio/src/codecs.rs`, `apps/nexa-meter-studio/src/dlms.rs`, `apps/nexa-meter-studio/src/dlt645_dict.rs`, `apps/nexa-meter-studio/src/polling.rs` — `cargo test -p nexa-meter-studio` |
 | Zero-Copy Binary Inspector (ELF64 PT_LOAD / Cortex-M / PCAPng) | implemented | `apps/nexa-binary-inspector/src/symbols.rs`, `apps/nexa-binary-inspector/src/mmap_view.rs`, `apps/nexa-binary-inspector/src/cortex_m.rs`, `apps/nexa-binary-inspector/src/mem_map.rs` — `cargo test -p nexa-binary-inspector` |
 | Local-First SQLite WAL + FTS5 & AI SQL Safety Gate | implemented | `crates/nexa-storage/src/sqlite.rs`, `apps/nexa-data-studio/src/engine.rs`, `apps/nexa-data-studio/src/workspace.rs` — `cargo test -p nexa-storage -p nexa-data-studio` |
@@ -13,3 +13,6 @@
 | SHA-256 Auto-Updater & Transactional Rollback | implemented | `crates/nexa-os/src/updater_client.rs`, `crates/nexa-os/src/vault.rs`, `tools/nexa-cli/src/main.rs` — `cargo test -p nexa-os` |
 | Deterministic Architecture & Resource Gates (`xtask`) | implemented | `xtask/src/deps.rs`, `xtask/src/resources.rs`, `xtask/src/no_unwrap.rs`, `xtask/src/feature_map.rs`, `xtask/src/manifests.rs` — `cargo xtask check-all` |
 | Release Idle CPU/RSS & Windows UIA Verification | implemented | `scripts/idle-sample.ps1`, `scripts/uia-dump.ps1`, `scripts/verify-pr.sh`, `catalogue/nexa-apps.json` — `bash scripts/verify-pr.sh` |
+| UI-Framework-Free ViewModel Layer (`nexa-view-model`) | implemented | `crates/nexa-view-model/src/lib.rs`, `crates/nexa-view-model/src/live_data.rs`, `crates/nexa-view-model/src/inspector.rs` — `cargo test -p nexa-view-model` |
+| Resilient `.bak` Settings Store & Forward-Schema Guard | implemented | `crates/nexa-settings/src/persistence.rs`, `crates/nexa-os/src/settings_fs.rs` — `cargo test -p nexa-settings -p nexa-os` |
+| Formal TLA+ Safety Specifications | implemented | `formal/MeterWriteGate.tla`, `formal/McpTrifectaGate.tla`, `docs/formal-mapping.md` — TLC model checking |

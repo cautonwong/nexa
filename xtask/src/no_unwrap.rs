@@ -11,6 +11,7 @@ const GUARDED_CRATES: &[&str] = &[
     "nexa-mcp",
     "nexa-plugin",
     "nexa-storage",
+    "nexa-view-model",
     "nexa-gpui",
     "nexa-os",
     "nexa-runtime",

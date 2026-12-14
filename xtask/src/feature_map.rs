@@ -53,6 +53,7 @@ fn is_repo_path(span: &str) -> bool {
         "apps/",
         "tools/",
         "docs/",
+        "formal/",
         "scripts/",
         "catalogue/",
         "xtask/",

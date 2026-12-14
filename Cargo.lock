@@ -4380,6 +4380,7 @@ dependencies = [
  "nexa-command",
  "nexa-core",
  "nexa-theme",
+ "nexa-view-model",
  "nexa-workspace",
  "serde",
  "serde_json",
@@ -4456,6 +4457,7 @@ dependencies = [
  "nexa-settings",
  "nexa-storage",
  "nexa-theme",
+ "nexa-view-model",
  "nexa-workspace",
  "serde_json",
 ]
@@ -4485,6 +4487,15 @@ dependencies = [
 name = "nexa-theme"
 version = "18.0.0"
 dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nexa-view-model"
+version = "18.0.0"
+dependencies = [
+ "nexa-core",
  "serde",
  "serde_json",
 ]

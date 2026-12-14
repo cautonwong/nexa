@@ -6,7 +6,7 @@
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
 pub mod a11y;
-pub mod domain_views;
+pub use nexa_view_model::domain_views;
 pub mod mcp_apps;
 pub use mcp_apps::{MCP_APP_UI_MIME, McpAppUiResource, build_binary_3pane_mcp_app, build_oscilloscope_mcp_app};
 pub use domain_views::{
@@ -14,10 +14,10 @@ pub use domain_views::{
     MultiChannelOscilloscope, OscilloscopeChannel, OscilloscopeCursor,
     export_shareable_html_report,
 };
-pub mod waveform;
+pub use nexa_view_model::waveform;
 pub use waveform::{EnvelopeBucket, SamplePoint, TriggerEdge, downsample_lttb, downsample_minmax_envelope, find_edge_trigger};
-pub mod inspector;
-pub mod notifications;
+pub use nexa_view_model::inspector;
+pub use nexa_view_model::notifications;
 pub use inspector::{ContextualInspectorModel, InspectorField, InspectorFieldKind, InspectorSection, SelectionTarget, build_contextual_inspector};
 pub use notifications::{NotificationCenter, StatusBarJobCapsule, ToastNotification, ToastSeverity};
 pub mod ux_audit;
@@ -28,7 +28,7 @@ pub use chrome::{BootstrapError, BootstrapGuard, ChromeHitRegion, DisplayServer,
 pub use sandbox::{ExtensionCapability, ExtensionGrant, ExtensionSandbox, SandboxAuditEvent};
 pub mod icons;
 pub use a11y::{A11yNode, A11yPreferences, A11yRole, A11yViolation, FocusRing, audit_a11y_tree};
-pub mod live_data;
+pub use nexa_view_model::live_data;
 pub mod webview;
 pub use icons::{IconAsset, IconRegistry};
 pub use webview::{WebViewBackendKind, WebViewHost, WebViewOverlayCoordinator, WebViewPolicy};
