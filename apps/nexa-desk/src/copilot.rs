@@ -331,12 +331,11 @@ fn call_llm(
     system: &str,
     user_msg: &str,
 ) -> Result<(String, usize, usize)> {
-    let key = api_key
-        .filter(|k| !k.trim().is_empty())
-        .ok_or_else(|| anyhow!("API key not configured"))?;
+    let key_opt = api_key.filter(|k| !k.trim().is_empty());
 
     match cfg.provider {
         AiProviderKind::AnthropicClaude => {
+            let key = key_opt.ok_or_else(|| anyhow!("Anthropic API key not configured"))?;
             let url = format!("{}/messages", cfg.base_url.trim_end_matches('/'));
             let payload = json!({
                 "model": cfg.model,
@@ -388,10 +387,10 @@ fn call_llm(
                     { "role": "user", "content": user_msg }
                 ]
             });
-            let headers = vec![
-                ("Authorization", format!("Bearer {key}")),
-                ("Content-Type", "application/json".to_string()),
-            ];
+            let mut headers = vec![("Content-Type", "application/json".to_string())];
+            if let Some(key) = key_opt {
+                headers.push(("Authorization", format!("Bearer {key}")));
+            }
             let (status, body) = http_request(
                 "POST",
                 &url,
@@ -553,7 +552,7 @@ pub fn http_request(
     }
 
     let text = String::from_utf8_lossy(&raw_resp);
-    let (head, resp_body) = text
+    let (head, raw_body) = text
         .split_once("\r\n\r\n")
         .context("malformed HTTP response")?;
     let status_code = head
@@ -562,5 +561,37 @@ pub fn http_request(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or(500);
-    Ok((status_code, resp_body.to_string()))
+    let is_chunked = head
+        .lines()
+        .any(|l| l.to_ascii_lowercase().contains("transfer-encoding") && l.to_ascii_lowercase().contains("chunked"));
+    let resp_body = if is_chunked {
+        decode_chunked_body(raw_body)
+    } else {
+        raw_body.to_string()
+    };
+    Ok((status_code, resp_body))
+}
+
+fn decode_chunked_body(input: &str) -> String {
+    let mut out = String::new();
+    let mut rest = input;
+    loop {
+        let Some((size_line, after)) = rest.split_once("\r\n") else {
+            break;
+        };
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(len) = usize::from_str_radix(size_hex, 16) else {
+            return input.to_string();
+        };
+        if len == 0 {
+            break;
+        }
+        if after.len() < len {
+            out.push_str(after);
+            break;
+        }
+        out.push_str(&after[..len]);
+        rest = after[len..].strip_prefix("\r\n").unwrap_or(&after[len..]);
+    }
+    out
 }

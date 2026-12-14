@@ -41,6 +41,7 @@ fn main() -> Result<()> {
     let mut ai_config = AiConfig::default();
     let mut ai_key_arg: Option<String> = None;
     let mut ai_model_override: Option<String> = None;
+    let mut ai_url_explicit = false;
     let mut headless = false;
     let mut json_mode = false;
     let mut serve_only = false;
@@ -69,14 +70,19 @@ fn main() -> Result<()> {
                 let p = args[i + 1].to_ascii_lowercase();
                 if p.contains("claude") || p.contains("anthropic") {
                     ai_config.provider = AiProviderKind::AnthropicClaude;
-                    ai_config.set_base_url("https://api.anthropic.com/v1".into());
+                    if !ai_url_explicit {
+                        ai_config.set_base_url("https://api.anthropic.com/v1".into());
+                    }
                 } else {
                     ai_config.provider = AiProviderKind::OpenAiCompat;
-                    ai_config.set_base_url("https://api.openai.com/v1".into());
+                    if !ai_url_explicit {
+                        ai_config.set_base_url("https://api.openai.com/v1".into());
+                    }
                 }
                 i += 2;
             }
             "--ai-url" if i + 1 < args.len() => {
+                ai_url_explicit = true;
                 ai_config.set_base_url(args[i + 1].clone());
                 ai_config.enabled = true;
                 i += 2;

@@ -755,7 +755,7 @@ impl DeskStore {
             "UPDATE conversations
              SET status = ?1,
                  updated_at = ?2,
-                 resolved_at = COALESCE(?3, resolved_at),
+                 resolved_at = ?3,
                  snoozed_until = ?4
              WHERE id = ?5",
             params![status.as_str(), now, resolved_at, snoozed_until, conv_id],

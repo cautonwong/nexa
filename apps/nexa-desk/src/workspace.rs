@@ -531,6 +531,11 @@ impl DeskWorkspace {
                     primary: false,
                 },
                 LiveActionSpec {
+                    id: "record_csat".into(),
+                    label: "⭐ 记录CSAT 5★".into(),
+                    primary: false,
+                },
+                LiveActionSpec {
                     id: "open_widget".into(),
                     label: "🌐 打开LiveChat".into(),
                     primary: false,

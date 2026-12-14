@@ -57,7 +57,12 @@ impl EmbeddedDeskServer {
     }
 
     pub fn base_url(&self) -> String {
-        format!("http://{}", self.addr)
+        let ip = if self.addr.ip().is_unspecified() {
+            "127.0.0.1".to_string()
+        } else {
+            self.addr.ip().to_string()
+        };
+        format!("http://{}:{}", ip, self.addr.port())
     }
 
     pub fn shutdown(&mut self) {
@@ -74,15 +79,55 @@ impl Drop for EmbeddedDeskServer {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, db_path: &PathBuf) -> Result<()> {
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String)> {
     stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
-    let mut buf = [0u8; 16_384];
-    let n = stream.read(&mut buf).unwrap_or(0);
-    if n == 0 {
-        return Ok(());
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut header_end = None;
+    let mut expected_len = 0usize;
+
+    loop {
+        let n = stream.read(&mut chunk).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos + 4);
+                let head_str = String::from_utf8_lossy(&raw[..pos]);
+                for line in head_str.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("Content-Length") {
+                            expected_len = v.trim().parse::<usize>().unwrap_or(0).min(1_048_576);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(hend) = header_end {
+            if raw.len() >= hend + expected_len {
+                break;
+            }
+        }
+        if raw.len() > 1_048_576 {
+            break;
+        }
     }
-    let raw = String::from_utf8_lossy(&buf[..n]);
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    if raw.is_empty() {
+        return None;
+    }
+    let hend = header_end.unwrap_or(raw.len());
+    let head = String::from_utf8_lossy(&raw[..hend]).to_string();
+    let body_end = (hend + expected_len).min(raw.len());
+    let body = String::from_utf8_lossy(&raw[hend..body_end]).to_string();
+    Some((head, body))
+}
+
+fn handle_connection(mut stream: TcpStream, db_path: &PathBuf) -> Result<()> {
+    let Some((head, body)) = read_http_request(&mut stream) else {
+        return Ok(());
+    };
     let mut parts = head.lines().next().unwrap_or("").split_whitespace();
     let method = parts.next().unwrap_or("GET");
     let target = parts.next().unwrap_or("/");
@@ -264,11 +309,37 @@ fn parse_conv_id(path: &str) -> i64 {
         .unwrap_or(0)
 }
 
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 fn extract_query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             if k == key {
-                return Some(v.replace('+', " ").replace("%20", " "));
+                return Some(percent_decode(v));
             }
         }
     }
@@ -356,7 +427,8 @@ async function refreshFeed(){
   const r = await fetch('/api/v1/conversations/' + convId + '/messages');
   const msgs = await r.json();
   const feed = document.getElementById('feed');
-  feed.innerHTML = msgs.map(m => `<div class="msg ${m.kind}"><b>${m.author_name}:</b> ${m.body}</div>`).join('');
+  const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  feed.innerHTML = msgs.map(m => `<div class="msg ${esc(m.kind)}"><b>${esc(m.author_name)}:</b> ${esc(m.body)}</div>`).join('');
   feed.scrollTop = feed.scrollHeight;
 }
 async function rate(score){
