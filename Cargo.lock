@@ -4440,6 +4440,7 @@ version = "18.0.0"
 dependencies = [
  "anyhow",
  "open",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",

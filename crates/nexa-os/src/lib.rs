@@ -7,6 +7,16 @@
 //! - Auto-updater manifest & semver comparison
 
 pub mod delta_update;
+pub mod sandbox_os;
+pub mod signing;
+pub use sandbox_os::{
+    ProcessSandboxPolicy, SandboxApplyReport, apply_current_process_sandbox,
+    probe_linux_landlock_abi,
+};
+pub use signing::{
+    Ed25519KeyMaterial, SignedArtifactEnvelope, sign_delta_patch, verify_artifact_envelope,
+    verify_delta_patch, verify_ed25519,
+};
 pub mod memory_reclaim;
 pub mod sidecar;
 pub use delta_update::{

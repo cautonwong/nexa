@@ -603,6 +603,53 @@ fn main() -> anyhow::Result<()> {
                 other => bail!("unknown catalogue subcommand `{other}`"),
             }
         }
+        "keygen-ed25519" => {
+            let out_dir = PathBuf::from(args.get(1).context("usage: nexa-cli keygen-ed25519 <out_dir>")?);
+            fs::create_dir_all(&out_dir)?;
+            let km = nexa_os::Ed25519KeyMaterial::generate()?;
+            let priv_path = out_dir.join("nexa-release.pkcs8");
+            let pub_path = out_dir.join("nexa-release.pub.hex");
+            fs::write(&priv_path, &km.pkcs8_der)?;
+            fs::write(&pub_path, km.public_key_hex())?;
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                "key_id": km.key_id,
+                "public_key_hex": km.public_key_hex(),
+                "private_key_path": priv_path.display().to_string(),
+                "public_key_path": pub_path.display().to_string(),
+            }))?);
+            Ok(())
+        }
+        "sign-file" => {
+            let priv_path = PathBuf::from(args.get(1).context("usage: nexa-cli sign-file <priv.pkcs8> <file> <out.sig.json>")?);
+            let file_path = PathBuf::from(args.get(2).context("usage: nexa-cli sign-file <priv.pkcs8> <file> <out.sig.json>")?);
+            let out_path = PathBuf::from(args.get(3).context("usage: nexa-cli sign-file <priv.pkcs8> <file> <out.sig.json>")?);
+            let km = nexa_os::Ed25519KeyMaterial::from_pkcs8(&fs::read(&priv_path)?)?;
+            let payload = fs::read(&file_path)?;
+            let env = km.sign_artifact(&payload)?;
+            fs::write(&out_path, serde_json::to_string_pretty(&env)?)?;
+            println!("{}", serde_json::to_string_pretty(&env)?);
+            Ok(())
+        }
+        "verify-sig" => {
+            let pub_arg = args.get(1).context("usage: nexa-cli verify-sig <pub_hex_or_file> <file> <sig.json>")?;
+            let file_path = PathBuf::from(args.get(2).context("usage: nexa-cli verify-sig <pub_hex_or_file> <file> <sig.json>")?);
+            let sig_path = PathBuf::from(args.get(3).context("usage: nexa-cli verify-sig <pub_hex_or_file> <file> <sig.json>")?);
+            let pub_hex = if Path::new(pub_arg).exists() {
+                fs::read_to_string(pub_arg)?.trim().to_string()
+            } else {
+                pub_arg.clone()
+            };
+            let payload = fs::read(&file_path)?;
+            let env: nexa_os::SignedArtifactEnvelope = serde_json::from_str(&fs::read_to_string(&sig_path)?)?;
+            nexa_os::verify_artifact_envelope(&pub_hex, &payload, &env)?;
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                "verified": true,
+                "algorithm": env.algorithm,
+                "key_id": env.key_id,
+                "payload_sha256": env.payload_sha256,
+            }))?);
+            Ok(())
+        }
         "delta-gen" => {
             let old_path = PathBuf::from(args.get(1).context("usage: nexa-cli delta-gen <old_bin> <new_bin> <out.nexadelta>")?);
             let new_path = PathBuf::from(args.get(2).context("usage: nexa-cli delta-gen <old_bin> <new_bin> <out.nexadelta>")?);

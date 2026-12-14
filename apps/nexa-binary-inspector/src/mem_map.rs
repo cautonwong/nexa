@@ -172,6 +172,68 @@ pub fn analyze_elf64_memory_map(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SectionBudgetDelta {
+    pub name: String,
+    pub old_bytes: u64,
+    pub new_bytes: u64,
+    pub delta_bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ElfBudgetDiff {
+    pub flash_old_bytes: u64,
+    pub flash_new_bytes: u64,
+    pub flash_delta_bytes: i64,
+    pub sram_old_bytes: u64,
+    pub sram_new_bytes: u64,
+    pub sram_delta_bytes: i64,
+    pub flash_overflow: bool,
+    pub sram_overflow: bool,
+    pub top_section_deltas: Vec<SectionBudgetDelta>,
+}
+
+/// Compares two ELF64 firmware builds section-by-section to catch Flash/SRAM regressions in CI.
+pub fn diff_elf64_memory_budgets(
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+    flash_kb: u64,
+    sram_kb: u64,
+    top_n: usize,
+) -> anyhow::Result<ElfBudgetDiff> {
+    let old_rep = analyze_elf64_memory_map(old_bytes, flash_kb, sram_kb, 256)?;
+    let new_rep = analyze_elf64_memory_map(new_bytes, flash_kb, sram_kb, 256)?;
+    let mut map: std::collections::BTreeMap<String, (u64, u64)> = std::collections::BTreeMap::new();
+    for sec in &old_rep.top_sections {
+        map.entry(sec.name.clone()).or_insert((0, 0)).0 += sec.size_bytes;
+    }
+    for sec in &new_rep.top_sections {
+        map.entry(sec.name.clone()).or_insert((0, 0)).1 += sec.size_bytes;
+    }
+    let mut deltas: Vec<SectionBudgetDelta> = map
+        .into_iter()
+        .map(|(name, (o, n))| SectionBudgetDelta {
+            name,
+            old_bytes: o,
+            new_bytes: n,
+            delta_bytes: n as i64 - o as i64,
+        })
+        .collect();
+    deltas.sort_by(|a, b| b.delta_bytes.abs().cmp(&a.delta_bytes.abs()));
+    deltas.truncate(top_n);
+    Ok(ElfBudgetDiff {
+        flash_old_bytes: old_rep.flash_used_bytes,
+        flash_new_bytes: new_rep.flash_used_bytes,
+        flash_delta_bytes: new_rep.flash_used_bytes as i64 - old_rep.flash_used_bytes as i64,
+        sram_old_bytes: old_rep.sram_used_bytes,
+        sram_new_bytes: new_rep.sram_used_bytes,
+        sram_delta_bytes: new_rep.sram_used_bytes as i64 - old_rep.sram_used_bytes as i64,
+        flash_overflow: new_rep.flash_overflow,
+        sram_overflow: new_rep.sram_overflow,
+        top_section_deltas: deltas,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

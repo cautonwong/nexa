@@ -64,6 +64,25 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&strings)?);
                 return Ok(());
             }
+            "--budget-diff" => {
+                let old_path = PathBuf::from(args.get(1).context("--budget-diff requires <old.elf> <new.elf>")?);
+                let new_path = PathBuf::from(args.get(2).context("--budget-diff requires <old.elf> <new.elf>")?);
+                let mut flash_kb = 512u64;
+                let mut sram_kb = 128u64;
+                let mut k = 3;
+                while k < args.len() {
+                    match args[k].as_str() {
+                        "--flash-kb" => { flash_kb = args.get(k + 1).context("--flash-kb requires int")?.parse()?; k += 2; }
+                        "--sram-kb" => { sram_kb = args.get(k + 1).context("--sram-kb requires int")?.parse()?; k += 2; }
+                        _ => k += 1,
+                    }
+                }
+                let old_map = mmap_view::MappedBinary::open(&old_path)?;
+                let new_map = mmap_view::MappedBinary::open(&new_path)?;
+                let diff = mem_map::diff_elf64_memory_budgets(old_map.as_slice(), new_map.as_slice(), flash_kb, sram_kb, 12)?;
+                println!("{}", serde_json::to_string_pretty(&diff)?);
+                return Ok(());
+            }
             "--mem-map" => {
                 let target = PathBuf::from(args.get(1).context("--mem-map requires <elf-file> [--flash-kb <N>] [--sram-kb <N>]")?);
                 let mut flash_kb = 512u64;

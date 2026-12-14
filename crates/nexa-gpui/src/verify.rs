@@ -311,6 +311,51 @@ pub fn audit_theme_contrast(fg_hex: u32, bg_hex: u32, min_ratio: f64) -> Result<
     }
 }
 
+/// Audit report catching cached-view paint reuse dropping window-control hitboxes
+/// (`zed-industries/gpui` cached-view hitbox bug) or zero-area titlebar buttons.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowControlHitboxAudit {
+    pub passed: bool,
+    pub missing_controls: Vec<String>,
+    pub zero_area_controls: Vec<String>,
+}
+
+/// Verifies that close/minimize/maximize window control hitboxes remain present with non-zero
+/// hit area after cached-view paint reuse.
+pub fn audit_window_control_hitboxes(
+    controls: &[(&str, UiRect)],
+) -> WindowControlHitboxAudit {
+    let required = ["window.close", "window.minimize", "window.maximize"];
+    let mut missing = Vec::new();
+    let mut zero_area = Vec::new();
+    for req in required {
+        match controls.iter().find(|(id, _)| *id == req) {
+            None => missing.push(req.to_string()),
+            Some((_, rect)) if rect.width <= 0 || rect.height <= 0 => {
+                zero_area.push(req.to_string());
+            }
+            Some(_) => {}
+        }
+    }
+    WindowControlHitboxAudit {
+        passed: missing.is_empty() && zero_area.is_empty(),
+        missing_controls: missing,
+        zero_area_controls: zero_area,
+    }
+}
+
+/// Guards against `zed-industries/gpui#241` (light-on-dark contrast variables regressing):
+/// asserts BOTH dark and light theme foreground/background pairs pass WCAG AA (>= 4.5:1).
+pub fn audit_dark_light_contrast_pair(
+    dark_fg: u32,
+    dark_bg: u32,
+    light_fg: u32,
+    light_bg: u32,
+) -> bool {
+    audit_theme_contrast(dark_fg, dark_bg, 4.5).is_ok()
+        && audit_theme_contrast(light_fg, light_bg, 4.5).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

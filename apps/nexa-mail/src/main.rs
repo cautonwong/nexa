@@ -711,6 +711,18 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&hits)?);
                 return Ok(());
             }
+            "--hybrid-search" => {
+                let q = args.get(i + 1).context("--hybrid-search requires <query>")?;
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                let idx = nexa_sdk::storage::HybridSearchIndex::open_in_memory()?;
+                for m in store.list_messages(200)? {
+                    idx.upsert(&m.id.to_string(), &m.subject, &format!("{} {}", m.sender, m.preview))?;
+                }
+                let hits = idx.search_hybrid(q, 20)?;
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+                return Ok(());
+            }
             "--mcp-stdio" => return run_mail_mcp_stdio(&db_path),
             "--tree" => {
                 let store = MailStore::open(&db_path)?;

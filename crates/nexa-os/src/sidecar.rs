@@ -40,6 +40,8 @@ pub struct SidecarSpec {
     pub expected_sha256: Option<String>,
     pub args: Vec<String>,
     pub idle_shutdown_secs: u64,
+    #[serde(default)]
+    pub sandbox_policy: Option<crate::sandbox_os::ProcessSandboxPolicy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,6 +221,7 @@ mod tests {
             expected_sha256: Some("0000000000000000".into()),
             args: vec![],
             idle_shutdown_secs: 60,
+            sandbox_policy: Some(crate::sandbox_os::ProcessSandboxPolicy::default()),
         });
 
         assert!(!mgr.is_running("browser-engine"));

@@ -250,6 +250,32 @@ impl GpuDeviceGuard {
     }
 }
 
+/// Surface recovery state machine guarding against `zed-industries/gpui#242`
+/// (`gpui_wgpu`: failed depth-attachment allocation leaving the window permanently blank).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SurfaceRecoveryState {
+    Healthy,
+    DepthAllocationFailed,
+    RecreatingSurface,
+    SoftwareFallback,
+}
+
+/// Deterministic recovery transition on GPU surface/depth-attachment failure.
+pub fn step_surface_recovery(
+    state: SurfaceRecoveryState,
+    consecutive_failures: u32,
+) -> SurfaceRecoveryState {
+    match state {
+        SurfaceRecoveryState::Healthy => SurfaceRecoveryState::DepthAllocationFailed,
+        SurfaceRecoveryState::DepthAllocationFailed => SurfaceRecoveryState::RecreatingSurface,
+        SurfaceRecoveryState::RecreatingSurface if consecutive_failures >= 2 => {
+            SurfaceRecoveryState::SoftwareFallback
+        }
+        SurfaceRecoveryState::RecreatingSurface => SurfaceRecoveryState::Healthy,
+        SurfaceRecoveryState::SoftwareFallback => SurfaceRecoveryState::SoftwareFallback,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

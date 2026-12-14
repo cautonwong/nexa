@@ -49,9 +49,9 @@ fn parse_hex_bytes(hex: &str) -> anyhow::Result<Vec<u8>> {
     }
     Ok(out)
 }
-
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--fuzz-protocol") { let proto = args.get(1).map(String::as_str).unwrap_or("dlt645"); let iters: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2000); println!("{}", serde_json::to_string_pretty(&codecs::fuzz_protocol_decoder(proto, iters, 0x2026_1214)?)?); return Ok(()); }
     if nexa_sdk::try_handle_platform_cli("Nexa Meter Studio", &args, || { let p = ProtocolRegistry::new(); p.register(Arc::new(Dlt645Codec))?; Ok(build_live_studio_session(Arc::new(p), &[], &env::temp_dir().join("nexa-meter-studio-v3.db"))?.0) })? { return Ok(()); }
     let mut decode_hex: Option<String> = None;
     let mut probe_tcp: Option<String> = None;
