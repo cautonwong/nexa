@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Lightweight, atomic local KV / JSON document store with ordered schema migrations.
 
 pub mod mcap;

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 pub mod presets;
 pub use presets::{WorkspacePreset, WorkspacePresetManager};
 pub mod window_state;

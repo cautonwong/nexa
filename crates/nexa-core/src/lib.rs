@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 pub mod state_slots;
 pub use state_slots::StateSlots;
 pub mod flight_recorder;

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 pub mod persistence;
 pub use persistence::{MemorySettingsFs, ResilientSettingsStore, SettingsFsPort, SettingsLoadStatus, SettingsPersistenceError, VersionedSettingsEnvelope};
 pub mod schema;

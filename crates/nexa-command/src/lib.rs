@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 pub mod frecency;
 pub use frecency::{CommandUsageStats, FrecencyPaletteRanker, PaletteSearchHit, fuzzy_subsequence_match};
 pub mod keymap;

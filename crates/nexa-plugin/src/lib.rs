@@ -1,5 +1,6 @@
+#![forbid(unsafe_code)]
 pub mod hot_reload;
-pub use hot_reload::{HotCommandSpec, HotPanelSpec, HotPluginManifest, HotPluginRegistry};
+pub use hot_reload::{HotCommandSpec, HotPanelSpec, HotPluginManifest, HotPluginRegistry, HotPluginSnapshot, HotPluginWatcher};
 pub mod packaging;
 pub mod trust;
 pub use trust::{PluginRevocationList, PluginSignature, PublisherKeyring, diff_capability_escalation, hmac_sha256, hmac_sha256_hex, verify_hmac_sha256_hex};

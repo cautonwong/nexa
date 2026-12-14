@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 
 //! Background task coordinator & cancellation bridge for Nexa apps.
 //!

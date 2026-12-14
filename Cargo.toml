@@ -14,6 +14,7 @@ members = [
     "crates/nexa-view-model",
     "crates/nexa-gpui",
     "crates/nexa-sdk",
+    "features/nexa-feature-mail-view",
     "tools/nexa-cli",
     "apps/nexa-meter-studio",
     "apps/nexa-binary-inspector",
@@ -47,6 +48,7 @@ nexa-mcp = { path = "crates/nexa-mcp", version = "18.0.0" }
 nexa-view-model = { path = "crates/nexa-view-model", version = "18.0.0" }
 nexa-gpui = { path = "crates/nexa-gpui", version = "18.0.0" }
 nexa-sdk = { path = "crates/nexa-sdk", version = "18.0.0" }
+nexa-feature-mail-view = { path = "features/nexa-feature-mail-view", version = "18.0.0" }
 
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
@@ -63,3 +65,18 @@ unused_must_use = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Dual-track build profiles (inspired by opencode-rune):
+# - `dev-fast`: fast daily iteration with minimal debuginfo and full incremental compilation.
+# - `release-dist`: production shipping profile with fat LTO, single codegen unit, and PGO support.
+[profile.dev-fast]
+inherits = "dev"
+opt-level = 0
+debug = "line-tables-only"
+incremental = true
+
+[profile.release-dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

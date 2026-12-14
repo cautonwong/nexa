@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Model Context Protocol (MCP) Host runtime for Nexa desktop applications.
 
 pub mod a2a;

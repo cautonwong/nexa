@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -34,6 +35,8 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
             "nexa-workspace",
         ],
     ),
+    // Tier-2 embeddable feature crates: may depend ONLY on Tier-3 `crates/*`, NEVER on sibling features or `apps/*`.
+    ("nexa-feature-mail-view", &["nexa-core", "nexa-view-model"]),
     (
         "nexa-cli",
         &[
@@ -49,7 +52,7 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     ("nexa-binary-inspector", &["nexa-sdk"]),
     ("nexa-data-studio", &["nexa-sdk"]),
     ("nexa-agent-mission-control", &["nexa-sdk"]),
-    ("nexa-mail", &["nexa-sdk"]),
+    ("nexa-mail", &["nexa-sdk", "nexa-feature-mail-view"]),
 ];
 
 fn parse_dependencies(toml_text: &str) -> Vec<String> {
@@ -76,11 +79,30 @@ fn parse_dependencies(toml_text: &str) -> Vec<String> {
     deps
 }
 
+fn dir_crate_names(dir: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join("Cargo.toml").is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    names.insert(name.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
 pub fn check(root: &Path) -> Result<(), String> {
     let mut problems = Vec::new();
+    let feature_crates = dir_crate_names(&root.join("features"));
+    let app_crates = dir_crate_names(&root.join("apps"));
+
     for (pkg, allowed) in ALLOWED_INTERNAL {
         let candidates = [
             root.join("crates").join(pkg).join("Cargo.toml"),
+            root.join("features").join(pkg).join("Cargo.toml"),
             root.join("apps").join(pkg).join("Cargo.toml"),
             root.join("tools").join(pkg).join("Cargo.toml"),
         ];
@@ -107,6 +129,28 @@ pub fn check(root: &Path) -> Result<(), String> {
             }
         }
     }
+
+    // Enforce Tier-2 `features/*` zero cross-feature dependency rule dynamically across all features/.
+    for feat in &feature_crates {
+        let manifest = root.join("features").join(feat).join("Cargo.toml");
+        let text = fs::read_to_string(&manifest)
+            .map_err(|e| format!("{}: {e}", manifest.display()))?;
+        for dep in parse_dependencies(&text) {
+            if feature_crates.contains(&dep) {
+                problems.push(format!(
+                    "{}: forbidden cross-feature dependency `{dep}` (Tier-2 `features/*` must have zero cross-feature dependencies)",
+                    manifest.display()
+                ));
+            }
+            if app_crates.contains(&dep) {
+                problems.push(format!(
+                    "{}: forbidden upward dependency on app crate `{dep}`",
+                    manifest.display()
+                ));
+            }
+        }
+    }
+
     if problems.is_empty() {
         Ok(())
     } else {

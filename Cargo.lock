@@ -4372,6 +4372,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-feature-mail-view"
+version = "18.0.0"
+dependencies = [
+ "nexa-core",
+ "nexa-view-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexa-gpui"
 version = "18.0.0"
 dependencies = [
@@ -4392,6 +4402,7 @@ name = "nexa-mail"
 version = "18.0.0"
 dependencies = [
  "anyhow",
+ "nexa-feature-mail-view",
  "nexa-sdk",
  "rusqlite",
  "rustls",

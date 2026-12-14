@@ -768,6 +768,30 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
             }
+            "--virtual-window" => {
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                let vm = build_mail_suite_vm(&store, MailSurface::Mail)?;
+                let stream = nexa_feature_mail_view::EmbeddableMailStream::default();
+                let win = stream.window_for_suite(&vm, "", 480.0);
+                println!("{}", serde_json::to_string_pretty(&win)?);
+                return Ok(());
+            }
+            "--plugin-hot" => {
+                let plugins_dir = args
+                    .get(i + 1)
+                    .filter(|a| !a.starts_with('-'))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("plugins"));
+                let mut watcher = nexa_sdk::plugin::HotPluginWatcher::start(
+                    &plugins_dir,
+                    std::time::Duration::from_millis(250),
+                );
+                let snap = watcher.snapshot();
+                println!("{}", serde_json::to_string_pretty(&snap)?);
+                watcher.stop();
+                return Ok(());
+            }
             "--headless" => {
                 headless = true;
                 i += 1;
@@ -784,7 +808,7 @@ fn main() -> anyhow::Result<()> {
                      \tnexa-mail [--db <path.db>] [--headless] [--json]\n\
                      \tnexa-mail --parse-eml <file.eml> | --parse-ics <file.ics> | --parse-vcf <file.vcf>\n\
                      \tnexa-mail --search <query> | --probe-imap <host:port> | --probe-smtp <host:port>\n\
-                     \tnexa-mail --tree | --snap <out.svg> | --script <actions.txt> | --launch-marks | --mem-reclaim\n\tnexa-mail --mcp-stdio"
+                     \tnexa-mail --tree | --snap <out.svg> | --script <actions.txt> | --launch-marks | --mem-reclaim | --virtual-window | --plugin-hot [dir]\n\tnexa-mail --mcp-stdio"
                 );
                 return Ok(());
             }

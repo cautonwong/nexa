@@ -1,0 +1,13 @@
+# Automated headless PGO training workload for `nexa-mail --script`.
+# Exercises thread grouping, surface transitions, folder filtering, UI tree dumps, and SVG rendering.
+tree
+click:mail:toggle-threads
+tree
+click:mail:surface:calendar
+tree
+click:mail:surface:contacts
+tree
+click:mail:surface:mail
+click:mail:toggle-threads
+click:mail:tray-trim
+tree
