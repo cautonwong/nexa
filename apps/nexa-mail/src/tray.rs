@@ -30,20 +30,47 @@ pub struct TrayStatus {
 mod imp {
     use super::{TrayStatus, memory_reclaim};
     use std::ptr;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, SetProcessWorkingSetSize,
+    };
     use windows_sys::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
         Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, IDI_APPLICATION, LoadIconW,
-        RegisterClassW, WM_APP, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, GetWindowTextLengthW,
+        GetWindowThreadProcessId, HWND_MESSAGE, IDI_APPLICATION, LoadIconW, RegisterClassW,
+        SW_RESTORE, SetForegroundWindow, ShowWindow, WM_APP, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+        WNDCLASSW,
     };
 
     const TRAY_UID: u32 = 0x4E45_5841; // "NEXA"
     const TRAY_CALLBACK_MSG: u32 = WM_APP + 1;
+
+    struct RestoreCtx {
+        target_pid: u32,
+        tray_hwnd: HWND,
+    }
+
+    unsafe extern "system" fn enum_restore_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = unsafe { &*(lparam as *const RestoreCtx) };
+        if hwnd == ctx.tray_hwnd {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        if pid == ctx.target_pid && unsafe { GetWindowTextLengthW(hwnd) } > 0 {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        1
+    }
 
     unsafe extern "system" fn tray_wnd_proc(
         hwnd: HWND,
@@ -51,6 +78,22 @@ mod imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if msg == TRAY_CALLBACK_MSG {
+            let evt = (lparam as usize & 0xFFFF) as u32;
+            if evt == WM_LBUTTONUP || evt == WM_LBUTTONDBLCLK {
+                let ctx = RestoreCtx {
+                    target_pid: unsafe { GetCurrentProcessId() },
+                    tray_hwnd: hwnd,
+                };
+                unsafe {
+                    let _ = EnumWindows(
+                        Some(enum_restore_proc),
+                        (&ctx as *const RestoreCtx) as LPARAM,
+                    );
+                }
+                return 0;
+            }
+        }
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 

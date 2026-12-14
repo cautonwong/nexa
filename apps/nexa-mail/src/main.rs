@@ -742,6 +742,35 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&a11y)?);
                 return Ok(());
             }
+            "--oauth2-keyring-smoke" => {
+                let provider = args.get(i + 1).map(String::as_str).unwrap_or("gmail");
+                let vault_path = env::temp_dir().join("nexa-mail-keyring-smoke.vault.json");
+                let keyring = nexa_sdk::os::OsKeyringBridge::open(&vault_path, "com.nexa.mail")?;
+                let bundle = oauth_jmap::OAuth2TokenBundle {
+                    provider: provider.to_string(),
+                    access_token: "nexa-smoke-access-token".to_string(),
+                    refresh_token: Some("nexa-smoke-refresh-token".to_string()),
+                    expires_at_epoch_secs: 1_900_000_000,
+                    scope: "https://mail.google.com/".to_string(),
+                };
+                oauth_jmap::save_token_bundle(&keyring, provider, &bundle)?;
+                let loaded = oauth_jmap::load_token_bundle(&keyring, provider)?;
+                let keep = args.iter().any(|a| a == "--keep");
+                if !keep {
+                    let _ = nexa_sdk::os::SecretStore::delete_secret(&keyring, "nexa-mail-oauth2", provider);
+                    let _ = std::fs::remove_file(&vault_path);
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "backend": format!("{:?}", keyring.backend()),
+                        "provider": loaded.provider,
+                        "roundtrip_ok": loaded == bundle,
+                        "kept_for_inspection": keep,
+                    }))?
+                );
+                return Ok(());
+            }
             "--oauth2-url" => {
                 let provider = args.get(i + 1).context("--oauth2-url requires <gmail|outlook> <client_id> [port]")?;
                 let client_id = args.get(i + 2).context("--oauth2-url requires <client_id>")?;
@@ -989,16 +1018,68 @@ fn main() -> anyhow::Result<()> {
             let pkce = oauth_jmap::PkceChallenge::generate();
             let client_id = env::var("NEXA_OAUTH2_CLIENT_ID").unwrap_or_else(|_| "nexa-mail-desktop".into());
             let auth_url = oauth_jmap::build_authorize_url(&preset, &client_id, port, &pkce);
+            let browser_opened = nexa_sdk::os::DesktopBridge::open_external_url(
+                &nexa_sdk::os::SystemDesktopBridge,
+                &auth_url,
+            )
+            .is_ok();
             let expected_state = pkce.state.clone();
+            let verifier = pkce.code_verifier.clone();
+            let preset_bg = preset.clone();
+            let client_id_bg = client_id.clone();
+            let vault_path = db_path_arc.with_extension("oauth.vault.json");
             std::thread::spawn(move || {
-                let _ = oauth_jmap::await_loopback_oauth2_code(&listener, &expected_state, 180_000);
+                match oauth_jmap::await_loopback_oauth2_code(&listener, &expected_state, 180_000) {
+                    Ok(code) => {
+                        match oauth_jmap::exchange_oauth2_code_https(
+                            &preset_bg,
+                            &client_id_bg,
+                            &code,
+                            port,
+                            &verifier,
+                        ) {
+                            Ok(bundle) => {
+                                if let Ok(keyring) =
+                                    nexa_sdk::os::OsKeyringBridge::open(&vault_path, "com.nexa.mail")
+                                {
+                                    if let Err(err) = oauth_jmap::save_token_bundle(
+                                        &keyring,
+                                        &preset_bg.provider_id,
+                                        &bundle,
+                                    ) {
+                                        eprintln!("[oauth2:{}] failed to persist token: {err}", preset_bg.provider_id);
+                                    } else {
+                                        eprintln!("[oauth2:{}] token saved to OS credential store ({:?})", preset_bg.provider_id, keyring.backend());
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!("[oauth2:{}] token exchange failed: {err}", preset_bg.provider_id);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[oauth2:{}] loopback callback did not complete: {err}", preset_bg.provider_id);
+                    }
+                }
             });
             if let Some(ref mut suite) = data.mail_suite {
-                suite.oauth2_status = format!("{} PKCE listening on 127.0.0.1:{port}", preset.provider_id);
-                suite.last_toast = Some(format!("OAuth2 PKCE ready on 127.0.0.1:{port}"));
+                suite.oauth2_status = format!(
+                    "{} PKCE listening on 127.0.0.1:{port} (browser_opened={browser_opened})",
+                    preset.provider_id
+                );
+                suite.last_toast = Some(format!(
+                    "OAuth2 PKCE ready on 127.0.0.1:{port} (browser_opened={browser_opened})"
+                ));
             }
-            data.bottom_log_lines.push(format!("[oauth2:{}] authorize_url={auth_url}", preset.provider_id));
-            return Ok(format!("OAuth2 PKCE loopback armed on 127.0.0.1:{port} ({})", preset.provider_id));
+            data.bottom_log_lines.push(format!(
+                "[oauth2:{}] browser_opened={browser_opened} authorize_url={auth_url}",
+                preset.provider_id
+            ));
+            return Ok(format!(
+                "OAuth2 PKCE loopback armed on 127.0.0.1:{port} ({}, browser_opened={browser_opened})",
+                preset.provider_id
+            ));
         }
         if action_id == "mail:backup-db" {
             let bak = db_path_arc.with_extension("db.bak");

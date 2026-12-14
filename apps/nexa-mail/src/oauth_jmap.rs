@@ -374,6 +374,69 @@ pub fn parse_token_response_json(
     })
 }
 
+
+/// Exchanges an OAuth2 PKCE authorization code for an [`OAuth2TokenBundle`] over TLS 1.2/1.3
+/// (`rustls` + OS native root certificates) against `preset.token_endpoint`.
+pub fn exchange_oauth2_code_https(
+    preset: &OAuth2ProviderPreset,
+    client_id: &str,
+    code: &str,
+    redirect_port: u16,
+    code_verifier: &str,
+) -> anyhow::Result<OAuth2TokenBundle> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let stripped = preset
+        .token_endpoint
+        .strip_prefix("https://")
+        .ok_or_else(|| anyhow::anyhow!("token_endpoint must use https://"))?;
+    let (host, path) = match stripped.split_once('/') {
+        Some((h, p)) => (h, format!("/{p}")),
+        None => (stripped, "/".to_string()),
+    };
+
+    let mut roots = rustls::RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    for cert in native.certs {
+        let _ = roots.add(cert);
+    }
+    let tls_cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server_name = rustls_pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| anyhow::anyhow!("invalid TLS server name: {host}"))?;
+    let mut tls_conn = rustls::ClientConnection::new(Arc::new(tls_cfg), server_name)?;
+
+    let mut tcp = TcpStream::connect((host, 443))?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
+    let mut stream = rustls::Stream::new(&mut tls_conn, &mut tcp);
+
+    let form = build_token_exchange_form(client_id, code, redirect_port, code_verifier);
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{form}",
+        form.len()
+    );
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw);
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .unwrap_or(&text);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    parse_token_response_json(&preset.provider_id, body.trim(), now)
+}
+
 /// Persists an [`OAuth2TokenBundle`] into the OS/encrypted [`nexa_sdk::os::SecretStore`].
 pub fn save_token_bundle(
     store: &dyn nexa_sdk::os::SecretStore,

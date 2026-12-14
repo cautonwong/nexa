@@ -146,6 +146,71 @@ impl OsKeyringBridge {
     }
 }
 
+
+#[cfg(target_os = "windows")]
+mod win_cred {
+    use std::ptr;
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree,
+        CredReadW, CredWriteW,
+    };
+
+    fn encode_wide_null(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn write_generic(service: &str, account: &str, secret: &str) -> bool {
+        let mut target = encode_wide_null(&format!("{service}/{account}"));
+        let mut user = encode_wide_null(account);
+        let secret_bytes = secret.as_bytes();
+        let cred = CREDENTIALW {
+            Flags: 0,
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target.as_mut_ptr(),
+            Comment: ptr::null_mut(),
+            LastWritten: unsafe { std::mem::zeroed() },
+            CredentialBlobSize: secret_bytes.len() as u32,
+            CredentialBlob: secret_bytes.as_ptr() as *mut u8,
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount: 0,
+            Attributes: ptr::null_mut(),
+            TargetAlias: ptr::null_mut(),
+            UserName: user.as_mut_ptr(),
+        };
+        unsafe { CredWriteW(&cred, 0) != 0 }
+    }
+
+    pub fn read_generic(service: &str, account: &str) -> Option<String> {
+        let target = encode_wide_null(&format!("{service}/{account}"));
+        let mut ptr_cred: *mut CREDENTIALW = ptr::null_mut();
+        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr_cred) != 0 };
+        if !ok || ptr_cred.is_null() {
+            return None;
+        }
+        let result = unsafe {
+            let cred = &*ptr_cred;
+            if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
+                Some(String::new())
+            } else {
+                let slice = std::slice::from_raw_parts(
+                    cred.CredentialBlob,
+                    cred.CredentialBlobSize as usize,
+                );
+                String::from_utf8(slice.to_vec()).ok()
+            }
+        };
+        unsafe {
+            CredFree(ptr_cred.cast());
+        }
+        result
+    }
+
+    pub fn delete_generic(service: &str, account: &str) -> bool {
+        let target = encode_wide_null(&format!("{service}/{account}"));
+        unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) != 0 }
+    }
+}
+
 impl SecretStore for OsKeyringBridge {
     fn set_secret(&self, service: &str, account: &str, secret: &str) -> anyhow::Result<()> {
         match self.backend {
@@ -173,7 +238,13 @@ impl SecretStore for OsKeyringBridge {
                     }
                 }
             }
-            KeyringBackendKind::WindowsCredentialManager | KeyringBackendKind::EncryptedFileFallback => {}
+            KeyringBackendKind::WindowsCredentialManager => {
+                #[cfg(target_os = "windows")]
+                if win_cred::write_generic(service, account, secret) {
+                    return Ok(());
+                }
+            }
+            KeyringBackendKind::EncryptedFileFallback => {}
         }
         self.fallback.set_secret(service, account, secret)
     }
@@ -198,7 +269,13 @@ impl SecretStore for OsKeyringBridge {
                     return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
                 }
             }
-            KeyringBackendKind::WindowsCredentialManager | KeyringBackendKind::EncryptedFileFallback => {}
+            KeyringBackendKind::WindowsCredentialManager => {
+                #[cfg(target_os = "windows")]
+                if let Some(val) = win_cred::read_generic(service, account) {
+                    return Ok(val);
+                }
+            }
+            KeyringBackendKind::EncryptedFileFallback => {}
         }
         self.fallback.get_secret(service, account)
     }
@@ -215,7 +292,13 @@ impl SecretStore for OsKeyringBridge {
                     .args(["clear", "service", service, "account", account])
                     .status();
             }
-            KeyringBackendKind::WindowsCredentialManager | KeyringBackendKind::EncryptedFileFallback => {}
+            KeyringBackendKind::WindowsCredentialManager => {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = win_cred::delete_generic(service, account);
+                }
+            }
+            KeyringBackendKind::EncryptedFileFallback => {}
         }
         self.fallback.delete_secret(service, account)
     }
@@ -252,5 +335,16 @@ mod tests {
         assert!(bridge.get_secret("nexa.mcp", "api-key").is_err());
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_credential_manager_roundtrip_write_read_delete() {
+        let svc = "nexa-ci-test-cred";
+        let acct = "unit-test";
+        assert!(win_cred::write_generic(svc, acct, "secret-token-42"));
+        assert_eq!(win_cred::read_generic(svc, acct).as_deref(), Some("secret-token-42"));
+        assert!(win_cred::delete_generic(svc, acct));
+        assert!(win_cred::read_generic(svc, acct).is_none());
     }
 }

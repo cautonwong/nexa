@@ -56,7 +56,8 @@ fn main() -> anyhow::Result<()> {
     }
     if args.first().map(String::as_str) == Some("--hybrid-search") {
         let q = args.get(1).context("--hybrid-search requires <query>")?;
-        let idx = nexa_sdk::storage::HybridSearchIndex::open_in_memory()?;
+        let hybrid_path = std::env::temp_dir().join("nexa-data-studio-v1.hybrid.db");
+        let idx = nexa_sdk::storage::HybridSearchIndex::open(&hybrid_path)?;
         idx.upsert("telemetry_samples", "Telemetry Samples Table", "meter_id voltage_v current_a status SYNCED CALIB_PENDING 220.4V")?;
         idx.upsert("calibration_audit", "Calibration Audit Table", "meter_id gain_a phase_deg operator lab-bench")?;
         let hits = idx.search_hybrid(q, 10)?;
