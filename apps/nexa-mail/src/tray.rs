@@ -2,7 +2,7 @@
 //!
 //! On Windows, registers a real `Shell_NotifyIconW` (`NIM_ADD` / `NIM_MODIFY` / `NIM_DELETE`)
 //! system tray icon bound to a message-only `HWND_MESSAGE` window and trims the process
-//! working set via `SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0)`
+//! working set via `SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX)`
 //! so minimized-to-tray private memory stays in the ultra-low-RAM regime.
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ mod imp {
     use std::ptr;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSizeEx};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
     use windows_sys::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
         Shell_NotifyIconW,
@@ -64,10 +64,9 @@ mod imp {
     impl NativeTrayHandle {
         pub fn new(initial_tooltip: &str) -> Self {
             let class_name = encode_wide_fixed::<64>("NexaMailTrayMsgWindow");
-            let mut hwnd: HWND = ptr::null_mut();
             let mut registered = false;
 
-            unsafe {
+            let hwnd: HWND = unsafe {
                 let hinstance = GetModuleHandleW(ptr::null());
                 let wc = WNDCLASSW {
                     style: 0,
@@ -75,15 +74,15 @@ mod imp {
                     cbClsExtra: 0,
                     cbWndExtra: 0,
                     hInstance: hinstance,
-                    hIcon: ptr::null_mut(),
-                    hCursor: ptr::null_mut(),
-                    hbrBackground: ptr::null_mut(),
+                    hIcon: 0,
+                    hCursor: 0,
+                    hbrBackground: 0,
                     lpszMenuName: ptr::null(),
                     lpszClassName: class_name.as_ptr(),
                 };
                 let _ = RegisterClassW(&wc);
 
-                hwnd = CreateWindowExW(
+                let hwnd = CreateWindowExW(
                     0,
                     class_name.as_ptr(),
                     class_name.as_ptr(),
@@ -93,23 +92,24 @@ mod imp {
                     0,
                     0,
                     HWND_MESSAGE,
-                    ptr::null_mut(),
+                    0,
                     hinstance,
                     ptr::null(),
                 );
 
-                if !hwnd.is_null() {
+                if hwnd != 0 {
                     let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
                     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
                     nid.hWnd = hwnd;
                     nid.uID = TRAY_UID;
                     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
                     nid.uCallbackMessage = TRAY_CALLBACK_MSG;
-                    nid.hIcon = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
+                    nid.hIcon = LoadIconW(0, IDI_APPLICATION);
                     nid.szTip = encode_wide_fixed::<128>(initial_tooltip);
                     registered = Shell_NotifyIconW(NIM_ADD, &nid) != 0;
                 }
-            }
+                hwnd
+            };
 
             Self {
                 hwnd,
@@ -120,7 +120,7 @@ mod imp {
 
         pub fn update_tooltip(&mut self, tooltip: &str) {
             self.tooltip = tooltip.to_string();
-            if !self.registered || self.hwnd.is_null() {
+            if !self.registered || self.hwnd == 0 {
                 return;
             }
             unsafe {
@@ -137,7 +137,7 @@ mod imp {
         pub fn trim_process_working_set(&mut self, tooltip: &str) -> TrayStatus {
             self.update_tooltip(tooltip);
             let trimmed = unsafe {
-                SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0) != 0
+                SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) != 0
             };
             TrayStatus {
                 platform: "windows-win32-shell_notifyiconw".into(),
@@ -160,14 +160,14 @@ mod imp {
     impl Drop for NativeTrayHandle {
         fn drop(&mut self) {
             unsafe {
-                if self.registered && !self.hwnd.is_null() {
+                if self.registered && self.hwnd != 0 {
                     let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
                     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
                     nid.hWnd = self.hwnd;
                     nid.uID = TRAY_UID;
                     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
                 }
-                if !self.hwnd.is_null() {
+                if self.hwnd != 0 {
                     let _ = DestroyWindow(self.hwnd);
                 }
             }
