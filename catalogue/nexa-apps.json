@@ -57,6 +57,21 @@
         "wasi-0.3"
       ],
       "requires_mcp_consent": true
+    },
+    {
+      "id": "nexa-mail",
+      "kind": "app",
+      "title": "Nexa Mail (Zero-WebView Mail, Calendar & Contacts)",
+      "version": "18.0.0",
+      "archetype": "enterprise-app",
+      "protocols": [
+        "imap4rev1",
+        "smtp-rfc5321",
+        "rfc5322-mime",
+        "icalendar-rfc5545",
+        "vcard-rfc6350"
+      ],
+      "requires_mcp_consent": false
     }
   ]
 }

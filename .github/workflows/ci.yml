@@ -45,6 +45,7 @@ jobs:
           cargo check -p nexa-data-studio --features gpui-host
           cargo check -p nexa-binary-inspector --features gpui-host
           cargo check -p nexa-agent-mission-control --features gpui-host
+          cargo check -p nexa-mail --features gpui-host
 
       - name: Validate App Catalogue & UX Audit (100/100 Gate)
         run: |
@@ -58,3 +59,4 @@ jobs:
           cargo run -p nexa-data-studio -- --headless --json
           cargo run -p nexa-binary-inspector -- --headless --json
           cargo run -p nexa-agent-mission-control -- --headless --json
+          cargo run -p nexa-mail -- --headless --json

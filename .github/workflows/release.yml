@@ -24,13 +24,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run full workspace tests, catalogue validation & UX audit
         run: |
+          cargo xtask check-all
           cargo test --workspace
           cargo run --release -p nexa-cli -- catalogue validate catalogue/nexa-apps.json
           cargo run --release -p nexa-cli -- ux-audit
           cargo run --release -p nexa-cli -- mcp-manifest > /dev/null
 
   build-release:
-    name: Build & Package All 4 Flagship Apps (${{ matrix.target }})
+    name: Build & Package All 5 Flagship Apps (${{ matrix.target }})
     needs: verify-catalogue
     runs-on: ${{ matrix.os }}
     strategy:
@@ -66,7 +67,7 @@ jobs:
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libwayland-dev libasound2-dev libvulkan-dev pkg-config
 
-      - name: Build All 4 Flagship Native GPUI Desktop Apps (--features gpui-host)
+      - name: Build All 5 Flagship Native GPUI Desktop Apps (--features gpui-host)
         shell: bash
         run: |
           cargo build --release --target ${{ matrix.target }} \
@@ -74,13 +75,14 @@ jobs:
             -p nexa-data-studio \
             -p nexa-binary-inspector \
             -p nexa-agent-mission-control \
+            -p nexa-mail \
             --features gpui-host
 
       - name: Build nexa-cli (Release)
         run: |
           cargo build --release --target ${{ matrix.target }} -p nexa-cli
 
-      - name: Package Linux AppImages / AppDirs (All 4 Apps)
+      - name: Package Linux AppImages / AppDirs (All 5 Apps)
         if: matrix.os == 'ubuntu-latest'
         run: |
           TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
@@ -94,8 +96,10 @@ jobs:
             "nexa-binary-inspector" "Nexa Binary Inspector" "Zero-Copy mmap ELF64, Cortex-M & PCAPng Inspector"
           bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-agent-mission-control" "$VER" "dist-installers" \
             "nexa-agent-mission-control" "Nexa Agent Mission Control" "MCP 2026-07-28 Approval, SQLite Ledger & SSE Control Plane"
+          bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-mail" "$VER" "dist-installers" \
+            "nexa-mail" "Nexa Mail" "Zero-WebView Ultra-Low-RAM Native Rust Mail, Calendar & Contacts Client"
 
-      - name: Package macOS .app + .dmg Bundles (All 4 Apps)
+      - name: Package macOS .app + .dmg Bundles (All 5 Apps)
         if: matrix.os == 'macos-latest'
         env:
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
@@ -111,8 +115,10 @@ jobs:
             "nexa-binary-inspector" "Nexa Binary Inspector" "com.nexa.binary-inspector"
           bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-agent-mission-control" "$VER" "dist-installers" \
             "nexa-agent-mission-control" "Nexa Agent Mission Control" "com.nexa.agent-mission-control"
+          bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-mail" "$VER" "dist-installers" \
+            "nexa-mail" "Nexa Mail" "com.nexa.mail"
 
-      - name: Package Windows MSI / Portable ZIP Installers (All 4 Apps)
+      - name: Package Windows MSI / Portable ZIP Installers (All 5 Apps)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
@@ -120,7 +126,7 @@ jobs:
           $Ver = $Tag.TrimStart('v')
           $BinDir = "target/${{ matrix.target }}/release"
           dotnet tool install --global wix --version 4.0.5 || true
-          foreach ($appId in @("nexa-meter-studio", "nexa-data-studio", "nexa-binary-inspector", "nexa-agent-mission-control")) {
+          foreach ($appId in @("nexa-meter-studio", "nexa-data-studio", "nexa-binary-inspector", "nexa-agent-mission-control", "nexa-mail")) {
             ./packaging/windows/build-msi.ps1 `
               -BinPath "$BinDir/$appId.exe" `
               -Version "$Ver" `
@@ -134,7 +140,7 @@ jobs:
           TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
           STAGE="nexa-${TAG}-${{ matrix.target }}"
           mkdir -p "$STAGE"
-          for bin in nexa-cli nexa-meter-studio nexa-binary-inspector nexa-data-studio nexa-agent-mission-control; do
+          for bin in nexa-cli nexa-meter-studio nexa-binary-inspector nexa-data-studio nexa-agent-mission-control nexa-mail; do
             cp "target/${{ matrix.target }}/release/${bin}${{ matrix.ext }}" "$STAGE/"
           done
           cp -r catalogue "$STAGE/"

@@ -49,6 +49,7 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     ("nexa-binary-inspector", &["nexa-sdk"]),
     ("nexa-data-studio", &["nexa-sdk"]),
     ("nexa-agent-mission-control", &["nexa-sdk"]),
+    ("nexa-mail", &["nexa-sdk"]),
 ];
 
 fn parse_dependencies(toml_text: &str) -> Vec<String> {

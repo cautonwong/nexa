@@ -17,5 +17,6 @@ cargo run -p nexa-meter-studio --quiet -- --headless --json > /dev/null
 cargo run -p nexa-binary-inspector --quiet -- --headless --json > /dev/null
 cargo run -p nexa-data-studio --quiet -- --headless --json > /dev/null
 cargo run -p nexa-agent-mission-control --quiet -- --headless --json > /dev/null
+cargo run -p nexa-mail --quiet -- --headless --json > /dev/null
 
 echo "ALL_PR_GATES_PASSED"

@@ -16,3 +16,4 @@
 | UI-Framework-Free ViewModel Layer (`nexa-view-model`) | implemented | `crates/nexa-view-model/src/lib.rs`, `crates/nexa-view-model/src/live_data.rs`, `crates/nexa-view-model/src/inspector.rs` — `cargo test -p nexa-view-model` |
 | Resilient `.bak` Settings Store & Forward-Schema Guard | implemented | `crates/nexa-settings/src/persistence.rs`, `crates/nexa-os/src/settings_fs.rs` — `cargo test -p nexa-settings -p nexa-os` |
 | Formal TLA+ Safety Specifications | implemented | `formal/MeterWriteGate.tla`, `formal/McpTrifectaGate.tla`, `docs/formal-mapping.md` — TLC model checking |
+| Ultra-Low-RAM Zero-WebView Mail, Calendar & Contacts (`nexa-mail`) | implemented | `apps/nexa-mail/src/main.rs`, `apps/nexa-mail/src/mime.rs`, `apps/nexa-mail/src/html_render.rs`, `apps/nexa-mail/src/protocols.rs`, `apps/nexa-mail/src/store.rs` — `cargo test -p nexa-mail` |

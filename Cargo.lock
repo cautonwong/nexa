@@ -4388,6 +4388,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-mail"
+version = "18.0.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "nexa-mcp"
 version = "18.0.0"
 dependencies = [

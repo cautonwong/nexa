@@ -19,6 +19,7 @@ members = [
     "apps/nexa-binary-inspector",
     "apps/nexa-data-studio",
     "apps/nexa-agent-mission-control",
+    "apps/nexa-mail",
     "examples/workbench-demo",
     "examples/dashboard-demo",
     "examples/ai-workspace-demo",
