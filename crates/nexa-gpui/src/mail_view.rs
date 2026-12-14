@@ -7,6 +7,7 @@
 
 extern crate gpui_kit as gpui;
 
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, *};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -55,11 +56,19 @@ fn click_btn(
     el
 }
 
+#[derive(Clone)]
+pub struct MailComposeInputs {
+    pub to: Entity<InputState>,
+    pub subject: Entity<InputState>,
+    pub body: Entity<InputState>,
+}
+
 pub fn render_mail_suite_view(
     mail: &MailSuiteViewModel,
     filter_query: &str,
     is_dark: bool,
     on_trigger: Option<ActionTriggerCallback>,
+    compose_inputs: Option<&MailComposeInputs>,
     cx: &App,
 ) -> impl IntoElement {
     let rail_bg = if is_dark { 0x0b0f16 } else { 0xe9eef5 };
@@ -300,6 +309,7 @@ pub fn render_mail_suite_view(
             fg,
             muted,
             on_trigger.clone(),
+            compose_inputs,
         )
         .into_any_element(),
         MailSurface::Settings => render_settings_surface(
@@ -1061,6 +1071,44 @@ fn render_reading_pane(
                         .child(tag),
                 );
             }
+            MailRenderedBlock::CodeBlock { text } => {
+                body_box = body_box.child(
+                    div()
+                        .p_2()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(border_col)
+                        .bg(rgb(card_bg))
+                        .text_xs()
+                        .text_color(fg)
+                        .child(text.clone()),
+                );
+            }
+            MailRenderedBlock::TableRow { cells, is_header } => {
+                let mut row_el = h_flex()
+                    .w_full()
+                    .gap_2()
+                    .px_2()
+                    .py(px(4.0))
+                    .rounded_sm()
+                    .border_b_1()
+                    .border_color(border_col)
+                    .bg(rgb(if *is_header { card_bg } else { reader_bg }));
+                for cell in cells {
+                    row_el = row_el.child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .font_weight(if *is_header { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                            .text_color(fg)
+                            .child(cell.clone()),
+                    );
+                }
+                body_box = body_box.child(row_el);
+            }
+            MailRenderedBlock::Divider => {
+                body_box = body_box.child(div().w_full().h(px(1.0)).bg(border_col));
+            }
         }
     }
     content = content.child(body_box);
@@ -1242,11 +1290,25 @@ fn render_calendar_surface(
                         .text_color(fg)
                         .child("December 2026 · Local CalDAV / ICS Week View"),
                 )
-                .child(pill(
-                    format!("{} Events Cached Offline", mail.calendar_events.len()),
-                    accent,
-                    0xffffff,
-                )),
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(pill(
+                            format!("{} Events Cached Offline", mail.calendar_events.len()),
+                            card_bg,
+                            if _is_dark { 0xe6edf3 } else { 0x0f172a },
+                        ))
+                        .child(click_btn(
+                            "cal-quick-add",
+                            "+ New Event",
+                            "mail:cal:quick-add".into(),
+                            accent,
+                            0xffffff,
+                            border_col,
+                            on_trigger.clone(),
+                        )),
+                ),
         )
         .child(grid);
 
@@ -1305,13 +1367,27 @@ fn render_contacts_surface(
         .border_r_1()
         .border_color(border_col)
         .child(
-            div()
+            h_flex()
                 .px_2()
                 .py_1()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
-                .child(format!("CONTACTS · VCARD ({})", mail.contacts.len())),
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(muted)
+                        .child(format!("CONTACTS ({})", mail.contacts.len())),
+                )
+                .child(click_btn(
+                    "ct-quick-add",
+                    "+ Add",
+                    "mail:contact:quick-add".into(),
+                    accent,
+                    0xffffff,
+                    border_col,
+                    on_trigger.clone(),
+                )),
         );
 
     let sel_contact = mail
@@ -1445,6 +1521,7 @@ fn render_compose_surface(
     fg: Hsla,
     muted: Hsla,
     on_trigger: Option<ActionTriggerCallback>,
+    compose_inputs: Option<&MailComposeInputs>,
 ) -> impl IntoElement {
     let mut panel = v_flex()
         .flex_1()
@@ -1507,10 +1584,40 @@ fn render_compose_surface(
                     .border_color(border_col)
                     .bg(rgb(card_bg))
                     .child(div().text_xs().text_color(muted).child(format!("From Account: {}", draft.from_account_id)))
-                    .child(div().text_xs().text_color(fg).child(format!("To: {}", if draft.to.is_empty() { "(enter recipient via CLI/MCP or Reply)" } else { &draft.to })))
-                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("Subject: {}", if draft.subject.is_empty() { "(New Message)" } else { &draft.subject }))),
+                    .child(if let Some(inputs) = compose_inputs {
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().w(px(56.0)).text_xs().text_color(muted).child("To:"))
+                            .child(div().flex_1().child(Input::new(&inputs.to)))
+                            .into_any_element()
+                    } else {
+                        div().text_xs().text_color(fg).child(format!("To: {}", draft.to)).into_any_element()
+                    })
+                    .child(if let Some(inputs) = compose_inputs {
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().w(px(56.0)).text_xs().text_color(muted).child("Subject:"))
+                            .child(div().flex_1().child(Input::new(&inputs.subject)))
+                            .into_any_element()
+                    } else {
+                        div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("Subject: {}", draft.subject)).into_any_element()
+                    }),
             )
-            .child(
+            .child(if let Some(inputs) = compose_inputs {
+                v_flex()
+                    .flex_1()
+                    .p_2()
+                    .gap_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(border_col)
+                    .bg(rgb(card_bg))
+                    .child(div().text_xs().text_color(muted).child("Message Body (stays local & encrypted until Send):"))
+                    .child(div().flex_1().child(Input::new(&inputs.body)))
+                    .into_any_element()
+            } else {
                 div()
                     .flex_1()
                     .p_3()
@@ -1520,12 +1627,9 @@ fn render_compose_surface(
                     .bg(rgb(card_bg))
                     .text_sm()
                     .text_color(fg)
-                    .child(if draft.body.is_empty() {
-                        "Draft stays encrypted & local until Send. Zero remote telemetry.".to_string()
-                    } else {
-                        draft.body.clone()
-                    }),
-            )
+                    .child(draft.body.clone())
+                    .into_any_element()
+            })
             .child(
                 h_flex()
                     .gap_2()

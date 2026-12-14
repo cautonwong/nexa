@@ -57,6 +57,7 @@ pub fn render_archetype_body(
                 &data.filter_query,
                 is_dark,
                 on_trigger_action,
+                None,
                 cx,
             )
             .into_any_element();

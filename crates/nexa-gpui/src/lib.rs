@@ -614,6 +614,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
         filter_input: Entity<InputState>,
         connection_input: Entity<InputState>,
         palette_input: Entity<InputState>,
+        mail_compose_inputs: mail_view::MailComposeInputs,
         auto_poll_running: bool,
         auto_poll_task: Option<Task<()>>,
         _subscriptions: Vec<Subscription>,
@@ -638,6 +639,14 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
             let palette_input = cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Type command or live action (Enter to run)...")
             });
+            let mail_to_input = cx.new(|cx| InputState::new(window, cx).placeholder("recipient@example.com"));
+            let mail_subject_input = cx.new(|cx| InputState::new(window, cx).placeholder("Message subject..."));
+            let mail_body_input = cx.new(|cx| InputState::new(window, cx).placeholder("Write your message (zero WebView, zero telemetry)..."));
+            let mail_compose_inputs = mail_view::MailComposeInputs {
+                to: mail_to_input.clone(),
+                subject: mail_subject_input.clone(),
+                body: mail_body_input.clone(),
+            };
 
             let sub_filter = cx.subscribe_in(&filter_input, window, |this, state, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -729,14 +738,65 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 }
             });
 
+            let sub_mail_to = cx.subscribe_in(&mail_to_input, window, |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = state.read(cx).value().to_string();
+                    if let Some(ref ld) = this.vm.live_data {
+                        if let Ok(mut guard) = ld.write() {
+                            if let Some(ref mut suite) = guard.mail_suite {
+                                if let Some(ref mut draft) = suite.composer {
+                                    draft.to = val;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            let sub_mail_subj = cx.subscribe_in(&mail_subject_input, window, |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = state.read(cx).value().to_string();
+                    if let Some(ref ld) = this.vm.live_data {
+                        if let Ok(mut guard) = ld.write() {
+                            if let Some(ref mut suite) = guard.mail_suite {
+                                if let Some(ref mut draft) = suite.composer {
+                                    draft.subject = val;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            let sub_mail_body = cx.subscribe_in(&mail_body_input, window, |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = state.read(cx).value().to_string();
+                    if let Some(ref ld) = this.vm.live_data {
+                        if let Ok(mut guard) = ld.write() {
+                            if let Some(ref mut suite) = guard.mail_suite {
+                                if let Some(ref mut draft) = suite.composer {
+                                    draft.body = val;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
             Self {
                 vm,
                 filter_input,
                 connection_input,
                 palette_input,
+                mail_compose_inputs,
                 auto_poll_running: false,
                 auto_poll_task: None,
-                _subscriptions: vec![sub_filter, sub_conn, sub_palette],
+                _subscriptions: vec![
+                    sub_filter,
+                    sub_conn,
+                    sub_palette,
+                    sub_mail_to,
+                    sub_mail_subj,
+                    sub_mail_body,
+                ],
             }
         }
 
@@ -1010,24 +1070,95 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
 
             let weak_for_act = cx.entity().downgrade();
             let on_trigger_action: archetypes::ActionTriggerCallback =
-                Rc::new(move |act_id: String, _window: &mut Window, cx: &mut App| {
+                Rc::new(move |act_id: String, window: &mut Window, cx: &mut App| {
                     let _ = weak_for_act.update(cx, |this, cx| {
                         let _ = this.vm.trigger_live_action(&act_id);
+                        if act_id == "mail:compose"
+                            || act_id == "mail:reply"
+                            || act_id.starts_with("mail:contact-mail:")
+                        {
+                            if let Some(ref ld) = this.vm.live_data {
+                                if let Ok(guard) = ld.read() {
+                                    if let Some(draft) =
+                                        guard.mail_suite.as_ref().and_then(|m| m.composer.as_ref())
+                                    {
+                                        let to = draft.to.clone();
+                                        let subj = draft.subject.clone();
+                                        let body = draft.body.clone();
+                                        this.mail_compose_inputs.to.update(cx, |st, cx| {
+                                            st.set_value(to, window, cx);
+                                        });
+                                        this.mail_compose_inputs.subject.update(cx, |st, cx| {
+                                            st.set_value(subj, window, cx);
+                                        });
+                                        this.mail_compose_inputs.body.update(cx, |st, cx| {
+                                            st.set_value(body, window, cx);
+                                        });
+                                    }
+                                }
+                            }
+                        }
                         cx.notify();
                     });
                 });
 
-            let body = archetypes::render_archetype_body(
-                self.vm.archetype,
-                live_snapshot.as_ref(),
-                self.vm.active_tab_index,
-                self.vm.is_dark,
-                self.vm.show_inspector,
-                self.vm.show_bottom_drawer,
-                Some(on_select_row),
-                Some(on_trigger_action),
-                cx,
-            );
+            let body = if let Some(ref mail) = live_snapshot.as_ref().and_then(|d| d.mail_suite.as_ref()) {
+                let filter_q = live_snapshot
+                    .as_ref()
+                    .map(|d| d.filter_query.as_str())
+                    .unwrap_or("");
+                let is_compose = mail.active_surface == nexa_view_model::MailSurface::Compose;
+                let key_act = on_trigger_action.clone();
+                div()
+                    .flex_1()
+                    .size_full()
+                    .on_key_down(move |ev, window, cx| {
+                        if is_compose || ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform {
+                            return;
+                        }
+                        let mapped = match ev.keystroke.key.as_str() {
+                            "down" | "j" => Some("mail:nav:next"),
+                            "up" | "k" => Some("mail:nav:prev"),
+                            "home" => Some("mail:nav:first"),
+                            "end" => Some("mail:nav:last"),
+                            "c" => Some("mail:compose"),
+                            "r" => Some("mail:reply"),
+                            "s" => Some("mail:star-selected"),
+                            "e" => Some("mail:archive-selected"),
+                            "t" => Some("mail:toggle-threads"),
+                            "m" => Some("mail:toggle-layout"),
+                            "1" => Some("mail:surface:mail"),
+                            "2" => Some("mail:surface:calendar"),
+                            "3" => Some("mail:surface:contacts"),
+                            "4" => Some("mail:surface:settings"),
+                            _ => None,
+                        };
+                        if let Some(act) = mapped {
+                            key_act(act.to_string(), window, cx);
+                        }
+                    })
+                    .child(mail_view::render_mail_suite_view(
+                        mail,
+                        filter_q,
+                        self.vm.is_dark,
+                        Some(on_trigger_action),
+                        Some(&self.mail_compose_inputs),
+                        cx,
+                    ))
+                    .into_any_element()
+            } else {
+                archetypes::render_archetype_body(
+                    self.vm.archetype,
+                    live_snapshot.as_ref(),
+                    self.vm.active_tab_index,
+                    self.vm.is_dark,
+                    self.vm.show_inspector,
+                    self.vm.show_bottom_drawer,
+                    Some(on_select_row),
+                    Some(on_trigger_action),
+                    cx,
+                )
+            };
 
             let build_us = (frame_start.elapsed().as_micros() as u64).max(50);
             self.vm.frame_profiler.record(FrameSample {

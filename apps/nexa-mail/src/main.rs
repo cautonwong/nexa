@@ -4,7 +4,7 @@
 //! multi-account color tagging, local-first SQLite WAL+FTS5 (1 MiB cache cap),
 //! tray memory trimming (`PRAGMA shrink_memory`), and MCP 2026-07-28 stdio server.
 
-use nexa_mail::{html_render, mime, protocols, store};
+use nexa_mail::{html_render, importer, mime, pgp, protocols, store, tls_net};
 
 use anyhow::Context;
 use nexa_sdk::NexaAppBuilder;
@@ -381,7 +381,7 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
         contacts: contact_views,
         selected_contact_email: contacts.first().map(|c| c.email.clone()),
         composer: None,
-        trusted_senders: Default::default(),
+        trusted_senders: store.list_trusted_senders()?.into_iter().collect(),
         memory_status: MailMemoryStatus {
             cache_cap_kib: 1024,
             tray_trimmed: false,
@@ -616,6 +616,54 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "protocol": "imap", "endpoint": ep, "banner": banner }))?);
                 return Ok(());
             }
+            "--import-mbox" => {
+                let path = args.get(i + 1).context("--import-mbox requires <file.mbox>")?;
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                let rep = importer::import_mbox_file(Path::new(path), &store, "work", "INBOX")?;
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                return Ok(());
+            }
+            "--import-maildir" => {
+                let dir = args.get(i + 1).context("--import-maildir requires <dir>")?;
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                let rep = importer::import_maildir(Path::new(dir), &store, "work", "INBOX")?;
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                return Ok(());
+            }
+            "--pgp-status" => {
+                println!("{}", serde_json::to_string_pretty(&pgp::probe_gpg())?);
+                return Ok(());
+            }
+            "--imap-sync" => {
+                let host_port = args.get(i + 1).context("--imap-sync requires <host:port> <user> <pass>")?;
+                let user = args.get(i + 2).context("--imap-sync requires <user>")?;
+                let pass = args.get(i + 3).context("--imap-sync requires <pass>")?;
+                let (host, port_str) = host_port.rsplit_once(':').unwrap_or((host_port, "993"));
+                let port: u16 = port_str.parse().unwrap_or(993);
+                let (rep, raws) = tls_net::imaps_fetch_recent(host, port, user, pass, "INBOX", 25)?;
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                for raw in &raws {
+                    let _ = store.ingest_raw_eml("work", "INBOX", raw);
+                }
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                return Ok(());
+            }
+            "--smtp-send" => {
+                let host_port = args.get(i + 1).context("--smtp-send requires <host:port> <user> <pass> <to> <subject> <body>")?;
+                let user = args.get(i + 2).context("--smtp-send requires <user>")?;
+                let pass = args.get(i + 3).context("--smtp-send requires <pass>")?;
+                let to = args.get(i + 4).context("--smtp-send requires <to>")?;
+                let subject = args.get(i + 5).context("--smtp-send requires <subject>")?;
+                let body = args.get(i + 6).context("--smtp-send requires <body>")?;
+                let (host, port_str) = host_port.rsplit_once(':').unwrap_or((host_port, "465"));
+                let port: u16 = port_str.parse().unwrap_or(465);
+                let rep = tls_net::smtps_send_message(host, port, user, pass, user, to, subject, body)?;
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                return Ok(());
+            }
             "--probe-smtp" => {
                 let ep = args.get(i + 1).context("--probe-smtp requires <host:port>")?;
                 let banner = protocols::probe_tcp_banner(ep, "QUIT\r\n", 3000)?;
@@ -699,8 +747,44 @@ fn main() -> anyhow::Result<()> {
             ));
         }
         if action_id.starts_with("mail:") {
+            if let Some(id_str) = action_id.strip_prefix("mail:select:") {
+                if let Ok(id) = id_str.parse::<i64>() {
+                    let _ = store.mark_read(id);
+                }
+            } else if let Some(id_str) = action_id.strip_prefix("mail:archive:") {
+                if let Ok(id) = id_str.parse::<i64>() {
+                    let _ = store.move_folder(id, "ARCHIVE");
+                }
+            } else if let Some(id_str) = action_id.strip_prefix("mail:delete:") {
+                if let Ok(id) = id_str.parse::<i64>() {
+                    let _ = store.move_folder(id, "TRASH");
+                }
+            } else if let Some(sender) = action_id.strip_prefix("mail:trust-sender:") {
+                let _ = store.trust_sender(sender);
+            }
             if let Some(ref mut suite) = data.mail_suite {
-                return suite.apply_action(action_id);
+                let res = suite.apply_action(action_id);
+                if action_id == "mail:cal:quick-add" {
+                    if let Some(ev) = suite.calendar_events.last() {
+                        let _ = store.upsert_event(&protocols::CalendarEvent {
+                            uid: ev.uid.clone(),
+                            summary: ev.title.clone(),
+                            dtstart: format!("{}T140000Z", ev.date_label),
+                            dtend: format!("{}T143000Z", ev.date_label),
+                            location: ev.location.clone(),
+                        });
+                    }
+                } else if action_id == "mail:contact:quick-add" {
+                    if let Some(ct) = suite.contacts.last() {
+                        let _ = store.upsert_contact(&protocols::ContactCard {
+                            full_name: ct.full_name.clone(),
+                            email: ct.email.clone(),
+                            org: ct.org.clone(),
+                            phone: ct.phone.clone(),
+                        });
+                    }
+                }
+                return res;
             }
         }
         match action_id {

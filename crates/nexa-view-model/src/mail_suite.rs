@@ -65,6 +65,9 @@ pub enum MailRenderedBlock {
         src: String,
         is_tracker: bool,
     },
+    CodeBlock { text: String },
+    TableRow { cells: Vec<String>, is_header: bool },
+    Divider,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,6 +490,81 @@ impl MailSuiteViewModel {
                 self.active_surface = MailSurface::Mail;
                 "Draft discarded".into()
             }
+            "mail:nav:next" | "mail:nav:prev" | "mail:nav:first" | "mail:nav:last" => {
+                let ids: Vec<i64> = self.visible_messages("").iter().map(|m| m.id).collect();
+                if ids.is_empty() {
+                    "No messages to navigate".into()
+                } else {
+                    let cur = self
+                        .selected_message_id
+                        .and_then(|id| ids.iter().position(|&x| x == id))
+                        .unwrap_or(0);
+                    let next_idx = match action_id {
+                        "mail:nav:next" => (cur + 1).min(ids.len() - 1),
+                        "mail:nav:prev" => cur.saturating_sub(1),
+                        "mail:nav:first" => 0,
+                        _ => ids.len() - 1,
+                    };
+                    let target_id = ids[next_idx];
+                    self.selected_message_id = Some(target_id);
+                    self.active_surface = MailSurface::Mail;
+                    if let Some(m) = self.messages.iter_mut().find(|m| m.id == target_id) {
+                        m.unread = false;
+                    }
+                    self.recompute_counts();
+                    format!("Selected message #{target_id}")
+                }
+            }
+            "mail:star-selected" => {
+                if let Some(id) = self.selected_message().map(|m| m.id) {
+                    return self.apply_action(&format!("mail:star:{id}"));
+                }
+                return Err("No message selected".into());
+            }
+            "mail:archive-selected" => {
+                if let Some(id) = self.selected_message().map(|m| m.id) {
+                    return self.apply_action(&format!("mail:archive:{id}"));
+                }
+                return Err("No message selected".into());
+            }
+            "mail:delete-selected" => {
+                if let Some(id) = self.selected_message().map(|m| m.id) {
+                    return self.apply_action(&format!("mail:delete:{id}"));
+                }
+                return Err("No message selected".into());
+            }
+            "mail:cal:quick-add" => {
+                let n = self.calendar_events.len() + 1;
+                let uid = format!("nexa-ev-quick-{n}");
+                self.calendar_events.push(MailCalendarEventView {
+                    uid: uid.clone(),
+                    title: format!("Quick Sync #{n}"),
+                    day_index: (n - 1) % 7,
+                    date_label: "20261216".into(),
+                    time_range: "14:00 – 14:30".into(),
+                    location: "Local Calendar".into(),
+                    account_id: "work".into(),
+                    account_color: "#2563EB".into(),
+                    description: "Created inline in Nexa Mail Calendar (stored offline).".into(),
+                });
+                self.selected_event_uid = Some(uid);
+                "Added new offline calendar event".into()
+            }
+            "mail:contact:quick-add" => {
+                let n = self.contacts.len() + 1;
+                let email = format!("contact{n}@nexa-systems.io");
+                self.contacts.push(MailContactView {
+                    full_name: format!("New Contact #{n}"),
+                    initials: format!("C{n}"),
+                    avatar_color: "#8B5CF6".into(),
+                    email: email.clone(),
+                    phone: "+1-555-0100".into(),
+                    org: "Nexa Directory".into(),
+                    notes: "Added inline via Nexa Mail Contacts.".into(),
+                });
+                self.selected_contact_email = Some(email);
+                "Added new local vCard contact".into()
+            }
             "mail:tray-trim" => {
                 self.memory_status.tray_trimmed = true;
                 "Tray RAM trim executed (PRAGMA shrink_memory · 1024 KiB cap)".into()
@@ -768,5 +846,12 @@ mod tests {
         assert!(vm.apply_action("mail:compose:send").is_ok());
         assert_eq!(vm.active_surface, MailSurface::Mail);
         assert_eq!(vm.messages.len(), 3);
+
+        assert!(vm.apply_action("mail:nav:next").is_ok());
+        assert!(vm.apply_action("mail:nav:first").is_ok());
+        assert!(vm.apply_action("mail:cal:quick-add").is_ok());
+        assert_eq!(vm.calendar_events.len(), 1);
+        assert!(vm.apply_action("mail:contact:quick-add").is_ok());
+        assert_eq!(vm.contacts.len(), 1);
     }
 }

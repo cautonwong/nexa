@@ -107,6 +107,9 @@ impl MailStore {
                  full_name TEXT NOT NULL,
                  org TEXT NOT NULL,
                  phone TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS trusted_senders (
+                 email TEXT PRIMARY KEY
              );",
         )?;
         Ok(())
@@ -300,6 +303,37 @@ impl MailStore {
     }
 
     /// Shrinks SQLite page caches and checkpoints WAL for ultra-low background tray RSS.
+    pub fn mark_read(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE messages SET unread = 0 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn move_folder(&self, id: i64, folder: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET folder = ?1, unread = 0 WHERE id = ?2",
+            params![folder, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn trust_sender(&self, email: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO trusted_senders (email) VALUES (?1)",
+            params![email.to_ascii_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_trusted_senders(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT email FROM trusted_senders ORDER BY email")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn trim_to_tray(&self) -> Result<TrayTrimReport> {
         self.conn.execute_batch("PRAGMA shrink_memory;")?;
         let wal_busy: i64 = self
