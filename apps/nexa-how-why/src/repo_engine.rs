@@ -75,6 +75,8 @@ pub struct CodeAnchor {
     pub symbol: String,
     pub layer: String,
     pub snippet: String,
+    #[serde(default)]
+    pub excerpt: String,
     pub score: usize,
 }
 
@@ -222,12 +224,14 @@ pub fn analyze_local_repo(
                 continue;
             }
             if score > file_best.as_ref().map(|a| a.score).unwrap_or(0) {
+                let excerpt = extract_code_excerpt(&content, idx, 10);
                 file_best = Some(CodeAnchor {
                     file: rel.clone(),
                     line: idx + 1,
                     symbol: sym.unwrap_or_else(|| "code-match".into()),
                     layer: layer.clone(),
                     snippet: truncate_chars(trimmed, 110),
+                    excerpt,
                     score,
                 });
             }
@@ -243,13 +247,20 @@ pub fn analyze_local_repo(
     let top_files: Vec<String> = anchors.iter().take(4).map(|a| a.file.clone()).collect();
     let timeline = read_git_timeline(repo_root, &top_files, 12);
 
-    // Build raw context and prune it aggressively to save tokens.
+    // Build rich-but-compact raw context (multi-line function excerpts + git commits) and prune to budget.
     let mut raw_ctx = String::new();
-    for a in anchors.iter().take(6) {
+    for a in anchors.iter().take(5) {
         raw_ctx.push_str(&format!(
-            "FILE {}:{} [{}] {}\n",
-            a.file, a.line, a.symbol, a.snippet
+            "FILE {}:{} [layer:{}] [sym:{}]\n{}\n",
+            a.file,
+            a.line,
+            a.layer,
+            a.symbol,
+            if a.excerpt.is_empty() { a.snippet.as_str() } else { a.excerpt.as_str() }
         ));
+    }
+    if !doc_hits.is_empty() {
+        raw_ctx.push_str(&format!("DOCS {}\n", doc_hits.join("; ")));
     }
     for c in timeline.iter().take(8) {
         raw_ctx.push_str(&format!("COMMIT {} {} {}\n", c.sha, c.date, c.subject));
@@ -622,6 +633,24 @@ fn short_sha(sha: &str) -> &str {
     &sha[..sha.len().min(8)]
 }
 
+
+/// Extracts up to `max_lines` compact, comment-stripped lines starting at `start_idx`
+/// so the LLM sees actual control flow rather than guessing from a 1-line signature.
+fn extract_code_excerpt(content: &str, start_idx: usize, max_lines: usize) -> String {
+    let mut out = Vec::with_capacity(max_lines);
+    for line in content.lines().skip(start_idx) {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
+            continue;
+        }
+        out.push(truncate_chars(t, 120));
+        if out.len() >= max_lines {
+            break;
+        }
+    }
+    out.join("\n")
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars).collect();
     if s.chars().count() > max_chars {
@@ -652,6 +681,7 @@ mod tests {
         let rep = analyze_local_repo(&dir, QueryMode::How, "validate_origin_guard", 800).unwrap();
         assert!(!rep.anchors.is_empty());
         assert_eq!(rep.anchors[0].symbol, "validate_origin_guard");
+        assert!(rep.anchors[0].excerpt.contains("http://127.0.0.1"));
         assert_eq!(rep.sources_consulted.len(), 7);
         assert!(rep.pruned_context_tokens <= 800);
         let _ = fs::remove_dir_all(&dir);

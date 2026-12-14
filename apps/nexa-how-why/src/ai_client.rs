@@ -247,22 +247,20 @@ impl QueryCacheDb {
     }
 }
 
-/// Builds ultra-compact `(system_prompt, user_prompt)` for `/how`, `/why`, or `/arch`.
+/// Builds distilled Lauren Tan `/how`, `/why`, and `/arch` skill prompts + pruned user context.
+/// Preserves full methodological rigor (runtime flow, placement precedents, epistemic separation,
+/// strict `file:line` grounding) while keeping system prompt under ~210 tokens and eligible for
+/// Anthropic Prompt Caching (`cache_control: ephemeral`).
 pub fn build_compact_messages(report: &HowWhyReport) -> (String, String) {
     let sys = match report.mode {
         QueryMode::How => {
-            "You are a concise codebase /how explainer. Reply ONLY in compact JSON with keys: \
-             overview (string), key_concepts (string[3]), how_it_works (string[4]), gotchas (string[2]). \
-             Cite only provided anchors; never invent files."
+            "You are a senior engineer running /how codebase onboarding & placement analysis.              Explain runtime architecture clearly from the provided code excerpts ONLY—never invent files or symbols.              Reply ONLY in strict JSON with keys:              overview (2-3 sentence intuitive mental model),              key_concepts (string[3..5]: core types/invariants with file:line),              how_it_works (string[4..6]: step-by-step runtime data/control flow, NOT a file list),              where_things_live (string[2..4]: layer ownership & explicit placement guidance grounded in repo precedents),              gotchas (string[2..4]: real edge cases, guards, or traps visible in the excerpts)."
         }
         QueryMode::Why => {
-            "You are a concise codebase /why archaeologist. Reply ONLY in compact JSON with keys: \
-             what_we_found (string[3]), reasonable_inferences (string[2]), competing_hypotheses (string[2]), \
-             what_we_dont_know (string[2]), preserve (string[2]), avoid (string[2]). Separate facts from inference."
+            "You are a senior engineer running /why code archaeology.              Strictly separate verified facts from inference; avoid recency bias (check older commits too).              Reply ONLY in strict JSON with keys:              what_we_found (string[3..5]: verified commit/code facts with sha or file:line),              reasonable_inferences (string[2..3]: evidence-backed design rationale),              competing_hypotheses (string[2]: plausible alternative explanations fitting the same evidence),              what_we_dont_know (string[2]: explicit evidence gaps from unconnected sources),              preserve (string[2]), change (string[2]), avoid (string[2]), risk (string[2])."
         }
         QueryMode::Arch => {
-            "You are a C/C++ DDD & Clean Architecture auditor. Reply ONLY in compact JSON with keys: \
-             overview (string), gotchas (string[3]), preserve (string[2]), avoid (string[2]). Focus on DIP *_ops_t fixes."
+            "You are a C/C++ DDD & Clean Architecture (Six-Walls) auditor.              Reply ONLY in strict JSON with keys:              overview (string: architectural health diagnosis),              gotchas (string[3]: top dependency violations with file:line),              preserve (string[2]: valid consumer-driven *_ops_t / pure-virtual boundaries),              avoid (string[2]: concrete DIP inversion & user-alloc fixes)."
         }
     };
     let user = format!(
@@ -428,7 +426,13 @@ pub fn enrich_report_with_ai(
             "model": config.model,
             "max_tokens": config.max_output_tokens,
             "temperature": 0.1,
-            "system": sys_prompt,
+            "system": [
+                {
+                    "type": "text",
+                    "text": sys_prompt,
+                    "cache_control": { "type": "ephemeral" }
+                }
+            ],
             "messages": [
                 { "role": "user", "content": user_prompt }
             ]
@@ -449,12 +453,13 @@ pub fn enrich_report_with_ai(
     let parsed: serde_json::Value =
         serde_json::from_str(&raw_response).context("invalid JSON returned by AI endpoint")?;
 
-    let (content, prompt_tokens, completion_tokens) =
+    let (content, prompt_tokens, completion_tokens, cache_read_tokens) =
         extract_completion_and_usage(config.provider, &parsed, &sys_prompt, &user_prompt);
 
     let pruned_saved = report
         .raw_context_tokens
-        .saturating_sub(report.pruned_context_tokens);
+        .saturating_sub(report.pruned_context_tokens)
+        .saturating_add((cache_read_tokens * 9) / 10);
     ledger.record_llm_call(prompt_tokens, completion_tokens, pruned_saved);
 
     let cleaned_json = strip_json_code_fence(&content);
@@ -475,7 +480,7 @@ fn extract_completion_and_usage(
     parsed: &serde_json::Value,
     sys_prompt: &str,
     user_prompt: &str,
-) -> (String, usize, usize) {
+) -> (String, usize, usize, usize) {
     match provider {
         AiProviderKind::AnthropicClaude => {
             let content = parsed
@@ -499,7 +504,12 @@ fn extract_completion_and_usage(
                 .and_then(|v| v.as_u64())
                 .map(|n| n as usize)
                 .unwrap_or_else(|| estimate_tokens(&content));
-            (content, in_toks, out_toks)
+            let cache_read = parsed
+                .pointer("/usage/cache_read_input_tokens")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(0);
+            (content, in_toks, out_toks, cache_read)
         }
         AiProviderKind::OpenAiCompat => {
             let content = parsed
@@ -517,7 +527,12 @@ fn extract_completion_and_usage(
                 .and_then(|v| v.as_u64())
                 .map(|n| n as usize)
                 .unwrap_or_else(|| estimate_tokens(&content));
-            (content, in_toks, out_toks)
+            let cache_read = parsed
+                .pointer("/usage/prompt_tokens_details/cached_tokens")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(0);
+            (content, in_toks, out_toks, cache_read)
         }
     }
 }
@@ -548,13 +563,16 @@ fn apply_ai_json_delta(report: &mut HowWhyReport, delta: &serde_json::Value) {
     }
     replace_str_list(delta, "key_concepts", &mut report.key_concepts);
     replace_str_list(delta, "how_it_works", &mut report.how_it_works);
+    replace_str_list(delta, "where_things_live", &mut report.where_things_live);
     replace_str_list(delta, "gotchas", &mut report.gotchas);
     replace_str_list(delta, "what_we_found", &mut report.what_we_found);
     replace_str_list(delta, "reasonable_inferences", &mut report.reasonable_inferences);
     replace_str_list(delta, "competing_hypotheses", &mut report.competing_hypotheses);
     replace_str_list(delta, "what_we_dont_know", &mut report.what_we_dont_know);
     replace_str_list(delta, "preserve", &mut report.constraints.preserve);
+    replace_str_list(delta, "change", &mut report.constraints.change);
     replace_str_list(delta, "avoid", &mut report.constraints.avoid);
+    replace_str_list(delta, "risk", &mut report.constraints.risk);
 }
 
 fn replace_str_list(delta: &serde_json::Value, key: &str, target: &mut Vec<String>) {
@@ -703,14 +721,15 @@ mod tests {
 
         // 2. Anthropic Messages API response & usage parsing
         let claude_resp = serde_json::json!({
-            "content": [{ "type": "text", "text": "{\"overview\":\"Claude parsed\"}" }],
-            "usage": { "input_tokens": 210, "output_tokens": 95 }
+            "content": [{ "type": "text", "text": "{\"overview\":\"Claude parsed\",\"where_things_live\":[\"crates/core owns domain\"]}" }],
+            "usage": { "input_tokens": 210, "output_tokens": 95, "cache_read_input_tokens": 160 }
         });
-        let (text, in_tok, out_tok) =
+        let (text, in_tok, out_tok, cache_read) =
             extract_completion_and_usage(AiProviderKind::AnthropicClaude, &claude_resp, "", "");
         assert!(text.contains("Claude parsed"));
         assert_eq!(in_tok, 210);
         assert_eq!(out_tok, 95);
+        assert_eq!(cache_read, 160);
 
         // 3. Model list JSON parsing (Anthropic/OpenAI `data[].id` + Ollama `models[].name`)
         let models_claude = parse_models_list_json(&serde_json::json!({
@@ -735,7 +754,8 @@ mod tests {
 
         let report = analyze_local_repo(&dir, QueryMode::How, "init_cache", 600).unwrap();
         let (sys, usr) = build_compact_messages(&report);
-        assert!(estimate_tokens(&sys) < 90);
+        assert!(estimate_tokens(&sys) <= 210, "distilled /how skill prompt too large: {}", estimate_tokens(&sys));
+        assert!(sys.contains("where_things_live"));
         assert!(usr.contains("init_cache"));
 
         let cache = QueryCacheDb::open_in_memory().unwrap();

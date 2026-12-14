@@ -597,7 +597,7 @@ impl HowWhyWorkspaceState {
                 });
                 cards.push(InspectorCardData {
                     id: "how-flow".into(),
-                    title: "⚙️ HOW IT WORKS & GOTCHAS".into(),
+                    title: "⚙️ HOW IT WORKS, PLACEMENT & GOTCHAS".into(),
                     badge: "MENTAL MODEL".into(),
                     priority: 130,
                     rows: rep
@@ -605,6 +605,13 @@ impl HowWhyWorkspaceState {
                         .iter()
                         .enumerate()
                         .map(|(i, s)| (format!("Flow {}", i + 1), s.clone()))
+                        .chain(
+                            rep.where_things_live
+                                .iter()
+                                .take(4)
+                                .enumerate()
+                                .map(|(i, w)| (format!("📍 Layer {}", i + 1), w.clone())),
+                        )
                         .chain(
                             rep.gotchas
                                 .iter()
