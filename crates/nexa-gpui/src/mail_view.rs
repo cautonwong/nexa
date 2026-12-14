@@ -796,6 +796,42 @@ fn render_reading_pane(
                     on_trigger.clone(),
                 ))
                 .child(click_btn(
+                    "rd-reply-all",
+                    "Reply All",
+                    "mail:reply-all".into(),
+                    card_bg,
+                    fg_u32,
+                    border_col,
+                    on_trigger.clone(),
+                ))
+                .child(click_btn(
+                    "rd-fwd",
+                    "Forward",
+                    "mail:forward".into(),
+                    card_bg,
+                    fg_u32,
+                    border_col,
+                    on_trigger.clone(),
+                ))
+                .child(click_btn(
+                    "rd-read-toggle",
+                    if msg.unread { "Mark Read" } else { "Unread" },
+                    format!("mail:toggle-read:{}", msg.id),
+                    card_bg,
+                    fg_u32,
+                    border_col,
+                    on_trigger.clone(),
+                ))
+                .child(click_btn(
+                    "rd-snooze",
+                    "Snooze",
+                    format!("mail:snooze:{}", msg.id),
+                    card_bg,
+                    fg_u32,
+                    border_col,
+                    on_trigger.clone(),
+                ))
+                .child(click_btn(
                     "rd-star",
                     if msg.starred { "★ Starred" } else { "☆ Star" },
                     format!("mail:star:{}", msg.id),
@@ -1726,7 +1762,8 @@ fn render_settings_surface(
                         .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("PRIVACY & ZERO-WEBVIEW ENGINE"))
                         .child(div().text_xs().text_color(fg).child("• Native Rust HTML block renderer (zero WebView / zero JS)"))
                         .child(div().text_xs().text_color(fg).child("• Remote images & tracking pixels blocked by default"))
-                        .child(div().text_xs().text_color(muted).child(format!("• Trusted senders allowlist: {}", mail.trusted_senders.len()))),
+                        .child(div().text_xs().text_color(muted).child(format!("• Trusted senders allowlist: {}", mail.trusted_senders.len())))
+                        .child(div().text_xs().text_color(fg).child(format!("• OpenPGP/MIME engine: {}", if mail.gpg_status.is_empty() { "Probing GnuPG..." } else { &mail.gpg_status }))),
                 )
                 .child(
                     v_flex()
@@ -1739,16 +1776,37 @@ fn render_settings_surface(
                         .bg(rgb(card_bg))
                         .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("STORAGE & LOW-RAM BUDGET"))
                         .child(div().text_xs().text_color(fg).child(format!("• SQLite WAL + FTS5 cache cap: {} KiB", mail.memory_status.cache_cap_kib)))
-                        .child(div().text_xs().text_color(fg).child(format!("• Cached offline messages: {}", mail.memory_status.total_messages)))
-                        .child(click_btn(
-                            "set-tray-trim",
-                            "Run PRAGMA shrink_memory Now",
-                            "mail:tray-trim".into(),
-                            accent,
-                            0xffffff,
-                            border_col,
-                            on_trigger.clone(),
-                        )),
+                        .child(div().text_xs().text_color(fg).child(format!(
+                            "• Breakdown: {} msgs · {} events · {} contacts",
+                            mail.memory_status.total_messages,
+                            mail.calendar_events.len(),
+                            mail.contacts.len()
+                        )))
+                        .when_some(mail.db_backup_info.clone(), |this, info| {
+                            this.child(div().text_xs().text_color(muted).child(format!("• Backup: {info}")))
+                        })
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(click_btn(
+                                    "set-tray-trim",
+                                    "Trim Tray RAM Now",
+                                    "mail:tray-trim".into(),
+                                    accent,
+                                    0xffffff,
+                                    border_col,
+                                    on_trigger.clone(),
+                                ))
+                                .child(click_btn(
+                                    "set-backup-db",
+                                    "Backup SQLite Snapshot",
+                                    "mail:backup-db".into(),
+                                    card_bg,
+                                    fg_u32,
+                                    border_col,
+                                    on_trigger.clone(),
+                                )),
+                        ),
                 ),
         )
         .child(
@@ -1767,6 +1825,15 @@ fn render_settings_surface(
                     "set-threads-toggle",
                     format!("Toggle Threading ({})", if mail.thread_mode { "ON" } else { "OFF" }),
                     "mail:toggle-threads".into(),
+                    card_bg,
+                    fg_u32,
+                    border_col,
+                    on_trigger.clone(),
+                ))
+                .child(click_btn(
+                    "set-corners-toggle",
+                    format!("Corners: {}", if mail.corners_rounded { "Rounded" } else { "Square" }),
+                    "mail:toggle-corners".into(),
                     card_bg,
                     fg_u32,
                     border_col,

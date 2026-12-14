@@ -9,3 +9,4 @@ pub mod pgp;
 pub mod protocols;
 pub mod store;
 pub mod tls_net;
+pub mod tray;

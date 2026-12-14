@@ -303,6 +303,24 @@ impl MailStore {
     }
 
     /// Shrinks SQLite page caches and checkpoints WAL for ultra-low background tray RSS.
+    pub fn set_unread(&self, id: i64, unread: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET unread = ?1 WHERE id = ?2",
+            params![if unread { 1 } else { 0 }, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn backup_snapshot(&self, src_path: &Path, dst_path: &Path) -> Result<u64> {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        if src_path.exists() {
+            let bytes = std::fs::copy(src_path, dst_path)?;
+            Ok(bytes)
+        } else {
+            Ok(0)
+        }
+    }
+
     pub fn mark_read(&self, id: i64) -> Result<()> {
         self.conn.execute("UPDATE messages SET unread = 0 WHERE id = ?1", params![id])?;
         Ok(())

@@ -1075,6 +1075,8 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         let _ = this.vm.trigger_live_action(&act_id);
                         if act_id == "mail:compose"
                             || act_id == "mail:reply"
+                            || act_id == "mail:reply-all"
+                            || act_id == "mail:forward"
                             || act_id.starts_with("mail:contact-mail:")
                         {
                             if let Some(ref ld) = this.vm.live_data {
@@ -1124,6 +1126,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                             "c" => Some("mail:compose"),
                             "r" => Some("mail:reply"),
                             "s" => Some("mail:star-selected"),
+                            "u" => Some("mail:toggle-read-selected"),
                             "e" => Some("mail:archive-selected"),
                             "t" => Some("mail:toggle-threads"),
                             "m" => Some("mail:toggle-layout"),

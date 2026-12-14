@@ -12,6 +12,10 @@ pub enum RenderedBlockKind {
     ListItem,
     Link,
     BlockedImage,
+    CodeBlock,
+    TableHeaderRow,
+    TableRow,
+    Divider,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,13 +70,35 @@ pub fn render_email_html_safely(html: &str, allow_remote_images: bool) -> SafeRe
                     .unwrap_or("");
 
                 match name {
-                    "h1" | "h2" | "h3" | "p" | "div" | "br" | "li" | "blockquote" | "tr" => {
+                    "hr" => {
+                        flush_block(&mut blocks, &current_kind, &mut current_text);
+                        blocks.push(RenderedBlock {
+                            kind: RenderedBlockKind::Divider,
+                            text: String::new(),
+                            href: None,
+                        });
+                    }
+                    "td" | "th" => {
+                        if !is_closing {
+                            if name == "th" {
+                                current_kind = RenderedBlockKind::TableHeaderRow;
+                            } else if current_kind != RenderedBlockKind::TableHeaderRow {
+                                current_kind = RenderedBlockKind::TableRow;
+                            }
+                            if !current_text.is_empty() && !current_text.ends_with('\t') {
+                                current_text.push('\t');
+                            }
+                        }
+                    }
+                    "h1" | "h2" | "h3" | "p" | "div" | "br" | "li" | "blockquote" | "tr" | "pre" | "code" => {
                         flush_block(&mut blocks, &current_kind, &mut current_text);
                         if !is_closing {
                             current_kind = match name {
                                 "h1" | "h2" | "h3" => RenderedBlockKind::Heading,
                                 "blockquote" => RenderedBlockKind::Quote,
                                 "li" => RenderedBlockKind::ListItem,
+                                "pre" | "code" => RenderedBlockKind::CodeBlock,
+                                "tr" => RenderedBlockKind::TableRow,
                                 _ => RenderedBlockKind::Paragraph,
                             };
                         } else {

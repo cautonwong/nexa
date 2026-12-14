@@ -4,7 +4,7 @@
 //! multi-account color tagging, local-first SQLite WAL+FTS5 (1 MiB cache cap),
 //! tray memory trimming (`PRAGMA shrink_memory`), and MCP 2026-07-28 stdio server.
 
-use nexa_mail::{html_render, importer, mime, pgp, protocols, store, tls_net};
+use nexa_mail::{html_render, importer, mime, pgp, protocols, store, tls_net, tray};
 
 use anyhow::Context;
 use nexa_sdk::NexaAppBuilder;
@@ -217,6 +217,18 @@ fn map_rendered_blocks(blocks: &[html_render::RenderedBlock]) -> Vec<MailRendere
                         .to_ascii_lowercase()
                         .contains("beacon"),
             },
+            html_render::RenderedBlockKind::CodeBlock => MailRenderedBlock::CodeBlock {
+                text: b.text.clone(),
+            },
+            html_render::RenderedBlockKind::TableHeaderRow => MailRenderedBlock::TableRow {
+                cells: b.text.split('\t').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect(),
+                is_header: true,
+            },
+            html_render::RenderedBlockKind::TableRow => MailRenderedBlock::TableRow {
+                cells: b.text.split('\t').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect(),
+                is_header: false,
+            },
+            html_render::RenderedBlockKind::Divider => MailRenderedBlock::Divider,
         })
         .collect()
 }
@@ -238,6 +250,7 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
             imap_host: a.imap_host.clone(),
             smtp_host: a.smtp_host.clone(),
             unread_count: 0,
+            signature: format!("{} · Sent via Nexa Mail (Zero WebView)", a.label),
         })
         .collect();
 
@@ -260,7 +273,7 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
         let mut attachments = Vec::new();
         if m.subject.contains("CI Green") && sender_email.contains("alice") {
             let rendered = html_render::render_email_html_safely(
-                r#"<p>Confirmed on Windows 11 x64 — minimized tray private working set stayed under 5 MB.</p><blockquote>Windows, macOS and Linux artifacts passed SHA-256 verification.</blockquote><p>See attached idle-sample CSV log and <a href="https://github.com/cautonwong/nexa">Release Dashboard</a>.</p>"#,
+                r#"<p>Confirmed on Windows 11 x64 — minimized tray private working set stayed under 5 MB.</p><table><tr><th>Metric</th><th>Nexa Mail</th><th>Electron Mail</th></tr><tr><td>Tray RAM</td><td>4.2 MB</td><td>240+ MB</td></tr><tr><td>Cold Start</td><td>48 ms</td><td>1,800 ms</td></tr></table><hr/><pre>scripts/idle-sample.ps1 -ProcessName nexa-mail -Samples 60</pre><blockquote>Windows, macOS and Linux artifacts passed SHA-256 verification.</blockquote><p>See attached idle-sample CSV log and <a href="https://github.com/cautonwong/nexa">Release Dashboard</a>.</p>"#,
                 false,
             );
             blocks = map_rendered_blocks(&rendered.blocks);
@@ -371,6 +384,7 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
             MailFolderView { id: "STARRED".into(), label: "Starred".into(), badge_count: 0 },
             MailFolderView { id: "SENT".into(), label: "Sent".into(), badge_count: 0 },
             MailFolderView { id: "DRAFTS".into(), label: "Drafts".into(), badge_count: 0 },
+            MailFolderView { id: "SNOOZED".into(), label: "Snoozed".into(), badge_count: 0 },
             MailFolderView { id: "ARCHIVE".into(), label: "Archive".into(), badge_count: 0 },
             MailFolderView { id: "TRASH".into(), label: "Trash".into(), badge_count: 0 },
         ],
@@ -390,6 +404,9 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
             total_accounts: accounts.len(),
         },
         last_toast: Some("Zero-WebView Native Rust HTML Engine Ready · SQLite 1 MiB Cache".into()),
+        corners_rounded: true,
+        gpg_status: pgp::probe_gpg().version_line,
+        db_backup_info: None,
     };
     vm.recompute_counts();
     Ok(vm)
@@ -730,26 +747,58 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let tray_arc = Arc::new(Mutex::new(tray::NativeTrayHandle::new(
+        "Nexa Mail — Zero-WebView Low-RAM Tray",
+    )));
+    let db_path_arc = db_path.clone();
     let store_arc = Arc::new(Mutex::new(store));
     let handler = Arc::new(move |action_id: &str, data: &mut LiveShellData| -> Result<String, String> {
         let store = store_arc.lock().map_err(|_| "mail store lock poisoned".to_string())?;
         if action_id == "mail:tray-trim" {
             let rep = store.trim_to_tray().map_err(|e| e.to_string())?;
+            let tray_st = tray_arc
+                .lock()
+                .map(|mut t| {
+                    t.trim_process_working_set(&format!(
+                        "Nexa Mail · {} accounts · Low-RAM Tray Active",
+                        rep.accounts_synced
+                    ))
+                })
+                .ok();
             if let Some(ref mut suite) = data.mail_suite {
                 suite.memory_status.tray_trimmed = true;
                 suite.memory_status.wal_checkpoint_busy = rep.wal_checkpoint_busy;
                 suite.memory_status.cache_cap_kib = rep.cache_cap_kib as u32;
                 let _ = suite.apply_action("mail:tray-trim");
             }
+            let os_note = tray_st
+                .map(|s| format!(" · {} (trimmed={})", s.platform, s.os_working_set_trimmed))
+                .unwrap_or_default();
             return Ok(format!(
-                "Trimmed SQLite cache to {} KiB ({} accounts synced)",
+                "Trimmed SQLite cache to {} KiB ({} accounts){os_note}",
                 rep.cache_cap_kib, rep.accounts_synced
             ));
+        }
+        if action_id == "mail:backup-db" {
+            let bak = db_path_arc.with_extension("db.bak");
+            let bytes = store
+                .backup_snapshot(&db_path_arc, &bak)
+                .map_err(|e| e.to_string())?;
+            if let Some(ref mut suite) = data.mail_suite {
+                let info = format!("{} ({} bytes)", bak.display(), bytes);
+                suite.db_backup_info = Some(info.clone());
+                suite.last_toast = Some(format!("SQLite snapshot saved: {info}"));
+            }
+            return Ok(format!("Saved SQLite backup snapshot ({bytes} bytes)"));
         }
         if action_id.starts_with("mail:") {
             if let Some(id_str) = action_id.strip_prefix("mail:select:") {
                 if let Ok(id) = id_str.parse::<i64>() {
                     let _ = store.mark_read(id);
+                }
+            } else if let Some(id_str) = action_id.strip_prefix("mail:snooze:") {
+                if let Ok(id) = id_str.parse::<i64>() {
+                    let _ = store.move_folder(id, "SNOOZED");
                 }
             } else if let Some(id_str) = action_id.strip_prefix("mail:archive:") {
                 if let Ok(id) = id_str.parse::<i64>() {
