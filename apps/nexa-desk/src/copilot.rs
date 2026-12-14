@@ -1,16 +1,12 @@
 //! Dual-protocol AI Agent Copilot (Anthropic Claude + OpenAI-compatible / Ollama)
 //! and outgoing Webhook Dispatcher (with X-NexaDesk-Delivery-Id & retries).
 
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
+pub use nexa_sdk::os::http_request;
 use nexa_sdk::os::{OsKeyringBridge, SecretStore};
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -487,128 +483,6 @@ pub fn dispatch_webhooks(store: &DeskStore, event_type: &str, payload: &Value) -
     delivered
 }
 
-/// Minimal HTTP/1.1 client supporting both `http://` and `https://` via `rustls`.
-pub fn http_request(
-    method: &str,
-    url: &str,
-    headers: &[(&str, String)],
-    body: Option<&str>,
-    timeout: Duration,
-) -> Result<(u16, String)> {
-    let (is_https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return Err(anyhow!("unsupported URL scheme: {url}"));
-    };
-
-    let (host_port, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, "/"),
-    };
-    let default_port = if is_https { 443 } else { 80 };
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(default_port)),
-        None => (host_port.to_string(), default_port),
-    };
-
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nUser-Agent: nexa-desk/18.0\r\n");
-    for (k, v) in headers {
-        req.push_str(&format!("{k}: {v}\r\n"));
-    }
-    if let Some(b) = body {
-        req.push_str(&format!("Content-Length: {}\r\n\r\n{b}", b.len()));
-    } else {
-        req.push_str("\r\n");
-    }
-
-    let addr = format!("{host}:{port}")
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| anyhow!("DNS resolution failed for {host}:{port}"))?;
-    let tcp = TcpStream::connect_timeout(&addr, timeout)?;
-    tcp.set_read_timeout(Some(timeout)).ok();
-    tcp.set_write_timeout(Some(timeout)).ok();
-
-    let mut raw_resp = Vec::new();
-    if is_https {
-        static TLS_CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-        let tls_cfg = TLS_CFG.get_or_init(|| {
-            let mut root_store = RootCertStore::empty();
-            for cert in rustls_native_certs::load_native_certs().certs {
-                let _ = root_store.add(cert);
-            }
-            Arc::new(
-                ClientConfig::builder()
-                    .with_root_certificates(root_store)
-                    .with_no_client_auth(),
-            )
-        });
-        let server_name = ServerName::try_from(host)
-            .map_err(|_| anyhow!("invalid TLS server name"))?;
-        let conn = ClientConnection::new(Arc::clone(tls_cfg), server_name)?;
-        let mut tls = StreamOwned::new(conn, tcp);
-        tls.write_all(req.as_bytes())?;
-        tls.flush()?;
-        let _ = tls.read_to_end(&mut raw_resp);
-    } else {
-        let mut tcp = tcp;
-        tcp.write_all(req.as_bytes())?;
-        tcp.flush()?;
-        let _ = tcp.read_to_end(&mut raw_resp);
-    }
-
-    let sep = raw_resp
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .context("malformed HTTP response")?;
-    let head = String::from_utf8_lossy(&raw_resp[..sep]);
-    let raw_body = &raw_resp[sep + 4..];
-    let status_code = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .unwrap_or(500);
-    let is_chunked = head.lines().any(|l| {
-        let low = l.to_ascii_lowercase();
-        low.contains("transfer-encoding") && low.contains("chunked")
-    });
-    let resp_body = if is_chunked {
-        decode_chunked_bytes(raw_body)
-    } else {
-        String::from_utf8_lossy(raw_body).to_string()
-    };
-    Ok((status_code, resp_body))
-}
-
-fn decode_chunked_bytes(input: &[u8]) -> String {
-    let mut out = Vec::with_capacity(input.len());
-    let mut pos = 0usize;
-    while pos < input.len() {
-        let Some(rel_crlf) = input[pos..].windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_str = String::from_utf8_lossy(&input[pos..pos + rel_crlf]);
-        let size_hex = size_str.split(';').next().unwrap_or("").trim();
-        let Ok(len) = usize::from_str_radix(size_hex, 16) else {
-            return String::from_utf8_lossy(input).to_string();
-        };
-        pos += rel_crlf + 2;
-        if len == 0 {
-            break;
-        }
-        let end = (pos + len).min(input.len());
-        out.extend_from_slice(&input[pos..end]);
-        pos = end;
-        if input.get(pos..pos + 2) == Some(b"\r\n") {
-            pos += 2;
-        }
-    }
-    String::from_utf8_lossy(&out).to_string()
-}
-
 pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     const BLOCK: usize = 64;
     let mut k = [0u8; BLOCK];
@@ -637,7 +511,9 @@ pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
+    use nexa_sdk::os::decode_chunked_bytes;
 
     #[test]
     fn chunked_decoder_handles_split_utf8_chinese_bytes() {

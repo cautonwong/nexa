@@ -30,6 +30,8 @@ pub use memory_reclaim::{
 };
 pub use sidecar::{SidecarError, SidecarManager, SidecarSpec, SidecarStatus};
 
+pub mod http_tls;
+pub use http_tls::{connect_tls_stream, decode_chunked_bytes, http_request, shared_tls_client_config};
 pub mod ipc;
 pub mod menu;
 pub mod gpu_guard;

@@ -7,14 +7,11 @@
 //! - Records exact provider `usage` token counts (`input_tokens`/`output_tokens` for Claude,
 //!   `prompt_tokens`/`completion_tokens` for OpenAI-compatible) into `TokenLedger`.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use nexa_sdk::os::{OsKeyringBridge, SecretStore};
+use nexa_sdk::os::{OsKeyringBridge, SecretStore, http_request};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -595,68 +592,20 @@ fn http11_request(
     extra_headers: &[(String, String)],
     json_body: Option<&str>,
 ) -> Result<String> {
-    let mut req = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: nexa-how-why/18.0\r\nAccept: application/json\r\n",
-        ep.path, ep.host
-    );
-    for (k, v) in extra_headers {
-        req.push_str(&format!("{k}: {v}\r\n"));
+    let scheme = if ep.is_tls { "https" } else { "http" };
+    let url = format!("{scheme}://{}:{}{}", ep.host, ep.port, ep.path);
+    let mut headers: Vec<(&str, String)> = extra_headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    if json_body.is_some() {
+        headers.push(("Content-Type", "application/json".to_string()));
     }
-    if let Some(body) = json_body {
-        req.push_str("Content-Type: application/json\r\n");
-        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
-        req.push_str("Connection: close\r\n\r\n");
-        req.push_str(body);
-    } else {
-        req.push_str("Connection: close\r\n\r\n");
+    let (status, body) = http_request(method, &url, &headers, json_body, Duration::from_secs(20))?;
+    if !(200..300).contains(&status) {
+        bail!("AI endpoint returned HTTP error: {status}");
     }
-
-    let tcp = TcpStream::connect((ep.host.as_str(), ep.port))
-        .with_context(|| format!("failed to connect to {}:{}", ep.host, ep.port))?;
-    tcp.set_read_timeout(Some(Duration::from_secs(20)))?;
-    tcp.set_write_timeout(Some(Duration::from_secs(10)))?;
-
-    let mut raw = Vec::new();
-    if ep.is_tls {
-        let mut root_store = rustls::RootCertStore::empty();
-        for cert in rustls_native_certs::load_native_certs().certs {
-            let _ = root_store.add(cert);
-        }
-        let tls_cfg = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        let server_name = rustls_pki_types::ServerName::try_from(ep.host.clone())
-            .map_err(|e| anyhow::anyhow!("invalid TLS server name `{}`: {e}", ep.host))?;
-        let conn = rustls::ClientConnection::new(Arc::new(tls_cfg), server_name)?;
-        let mut tls = rustls::StreamOwned::new(conn, tcp);
-        tls.write_all(req.as_bytes())?;
-        tls.flush()?;
-        let _ = tls.read_to_end(&mut raw);
-    } else {
-        let mut stream = tcp;
-        stream.write_all(req.as_bytes())?;
-        stream.flush()?;
-        let _ = stream.read_to_end(&mut raw);
-    }
-
-    let sep = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| anyhow::anyhow!("malformed HTTP response from AI endpoint"))?;
-    let headers = String::from_utf8_lossy(&raw[..sep]);
-    let body_bytes = &raw[sep + 4..];
-    let status_line = headers.lines().next().unwrap_or("");
-    if !status_line.contains(" 200 ") && !status_line.contains(" 201 ") {
-        bail!("AI endpoint returned HTTP error: {status_line}");
-    }
-    if headers
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked")
-    {
-        Ok(decode_chunked_bytes(body_bytes))
-    } else {
-        Ok(String::from_utf8_lossy(body_bytes).into_owned())
-    }
+    Ok(body)
 }
 
 fn strip_json_code_fence(raw: &str) -> &str {
@@ -667,35 +616,6 @@ fn strip_json_code_fence(raw: &str) -> &str {
         rest.trim().strip_suffix("```").unwrap_or(rest).trim()
     } else {
         t
-    }
-}
-
-fn decode_chunked_bytes(body: &[u8]) -> String {
-    let mut out = Vec::with_capacity(body.len());
-    let mut pos = 0usize;
-    while pos < body.len() {
-        let Some(rel_crlf) = body[pos..].windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_str = String::from_utf8_lossy(&body[pos..pos + rel_crlf]);
-        let hex_part = size_str.split(';').next().unwrap_or("").trim();
-        let Ok(size) = usize::from_str_radix(hex_part, 16) else {
-            break;
-        };
-        pos += rel_crlf + 2;
-        if size == 0 || pos.saturating_add(size) > body.len() {
-            break;
-        }
-        out.extend_from_slice(&body[pos..pos + size]);
-        pos += size;
-        if body[pos..].starts_with(b"\r\n") {
-            pos += 2;
-        }
-    }
-    if out.is_empty() {
-        String::from_utf8_lossy(body).into_owned()
-    } else {
-        String::from_utf8_lossy(&out).into_owned()
     }
 }
 
@@ -773,7 +693,7 @@ mod tests {
 
         let cn_json = r#"{"overview":"中文架构解析"}"#;
         let chunked = format!("{:x}\r\n{}\r\n0\r\n\r\n", cn_json.len(), cn_json);
-        assert_eq!(decode_chunked_bytes(chunked.as_bytes()), cn_json);
+        assert_eq!(nexa_sdk::os::decode_chunked_bytes(chunked.as_bytes()), cn_json);
         assert_eq!(strip_json_code_fence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
 
         let _ = std::fs::remove_dir_all(&dir);

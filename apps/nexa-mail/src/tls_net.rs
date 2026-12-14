@@ -2,12 +2,10 @@
 //! IMAPS (:993) sync, SMTPS (:465) send, plus CalDAV / CardDAV / JMAP request builders.
 
 use anyhow::{Context, Result, bail};
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::{ClientConnection, StreamOwned};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::Arc;
+use std::net::TcpStream;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,39 +26,8 @@ pub struct SmtpSendReport {
     pub server_reply: String,
 }
 
-fn build_tls_config() -> Result<Arc<ClientConfig>> {
-    let mut roots = RootCertStore::empty();
-    let native = rustls_native_certs::load_native_certs();
-    for cert in native.certs {
-        let _ = roots.add(cert);
-    }
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let cfg = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .context("failed to configure rustls protocol versions")?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(cfg))
-}
-
 fn connect_tls(host: &str, port: u16, timeout_ms: u64) -> Result<StreamOwned<ClientConnection, TcpStream>> {
-    let addr_str = format!("{host}:{port}");
-    let addr = addr_str
-        .to_socket_addrs()
-        .with_context(|| format!("DNS resolution failed for {addr_str}"))?
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("no socket address for {addr_str}"))?;
-    let tcp = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))
-        .with_context(|| format!("TCP connect failed for {addr_str}"))?;
-    let _ = tcp.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_millis(timeout_ms)));
-    let cfg = build_tls_config()?;
-    let server_name = ServerName::try_from(host.to_string())
-        .map_err(|_| anyhow::anyhow!("invalid TLS server name `{host}`"))?;
-    let conn = ClientConnection::new(cfg, server_name)
-        .context("rustls client connection init failed")?;
-    Ok(StreamOwned::new(conn, tcp))
+    nexa_sdk::os::connect_tls_stream(host, port, Duration::from_millis(timeout_ms))
 }
 
 /// Connects to a real IMAPS (:993) server over pure-Rust TLS, logs in, selects `folder`,
