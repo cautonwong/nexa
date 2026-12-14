@@ -59,7 +59,7 @@ impl RuntimeMetrics {
         } else {
             self.failed_ops.fetch_add(1, Ordering::Relaxed);
         }
-        let mut guard = self.samples_us.lock().unwrap();
+        let mut guard = self.samples_us.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= self.window_cap {
             guard.pop_front();
         }
@@ -67,7 +67,7 @@ impl RuntimeMetrics {
     }
 
     pub fn snapshot(&self) -> MetricsSnapshot {
-        let mut sorted: Vec<u64> = self.samples_us.lock().unwrap().iter().copied().collect();
+        let mut sorted: Vec<u64> = self.samples_us.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
         sorted.sort_unstable();
         let n = sorted.len();
         let pct = |p: usize| -> u64 {

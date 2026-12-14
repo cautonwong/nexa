@@ -84,7 +84,9 @@ pub fn downsample_lttb(data: &[SamplePoint], threshold: usize) -> Vec<SamplePoin
         a_idx = next_a;
     }
 
-    sampled.push(*data.last().unwrap());
+    if let Some(&last) = data.last() {
+        sampled.push(last);
+    }
     sampled
 }
 
@@ -110,9 +112,12 @@ pub fn downsample_minmax_envelope(data: &[SamplePoint], buckets: usize) -> Vec<E
                 max_v = pt.value;
             }
         }
+        let (Some(first), Some(last)) = (slice.first(), slice.last()) else {
+            continue;
+        };
         out.push(EnvelopeBucket {
-            t_start_ms: slice.first().unwrap().t_ms,
-            t_end_ms: slice.last().unwrap().t_ms,
+            t_start_ms: first.t_ms,
+            t_end_ms: last.t_ms,
             min_value: min_v,
             max_value: max_v,
         });

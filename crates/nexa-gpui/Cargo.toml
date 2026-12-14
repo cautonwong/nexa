@@ -19,3 +19,6 @@ nexa-theme.workspace = true
 nexa-workspace.workspace = true
 serde_json.workspace = true
 gpui-kit = { workspace = true, optional = true }
+
+[lints]
+workspace = true

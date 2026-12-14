@@ -14,3 +14,6 @@ nexa-workspace.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 nexa-theme.workspace = true
+
+[lints]
+workspace = true
