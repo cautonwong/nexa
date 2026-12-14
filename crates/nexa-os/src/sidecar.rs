@@ -26,6 +26,8 @@ pub enum SidecarError {
         expected: String,
         actual: String,
     },
+    #[error("sidecar `{id}` has invalid sandbox policy: {reason}")]
+    InvalidSandboxPolicy { id: String, reason: String },
     #[error("failed to spawn sidecar `{id}`: {reason}")]
     SpawnFailed { id: String, reason: String },
 }
@@ -105,6 +107,15 @@ impl SidecarManager {
 
         verify_binary(&spec)?;
 
+        if let Some(ref pol) = spec.sandbox_policy {
+            if let Err(errs) = crate::sandbox_os::validate_sandbox_policy(pol) {
+                return Err(SidecarError::InvalidSandboxPolicy {
+                    id: spec.id.clone(),
+                    reason: errs.join("; "),
+                });
+            }
+        }
+
         let mut cmd = Command::new(&spec.binary_path);
         cmd.args(&spec.args)
             .stdin(Stdio::null())
@@ -112,12 +123,23 @@ impl SidecarManager {
             .stderr(Stdio::null());
         #[cfg(target_os = "linux")]
         if let Some(ref pol) = spec.sandbox_policy {
-            if pol.no_new_privs {
+            let apply_nnp = pol.no_new_privs;
+            let prepared_ll = crate::sandbox_os::PreparedLinuxLandlock::from_policy(pol);
+            if apply_nnp || prepared_ll.has_path_rules() {
                 use std::os::unix::process::CommandExt;
-                // SAFETY: `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)` is async-signal-safe.
+                // SAFETY: `prctl` and raw Landlock syscalls with pre-allocated `CString`s are async-signal-safe.
                 unsafe {
-                    cmd.pre_exec(|| {
-                        let _ = crate::sandbox_os::apply_linux_no_new_privs();
+                    cmd.pre_exec(move || {
+                        if apply_nnp {
+                            let _ = crate::sandbox_os::apply_linux_no_new_privs();
+                        }
+                        if prepared_ll.has_path_rules() {
+                            if let Err(code) =
+                                crate::sandbox_os::apply_prepared_linux_landlock(&prepared_ll)
+                            {
+                                return Err(std::io::Error::from_raw_os_error(code));
+                            }
+                        }
                         Ok(())
                     });
                 }
@@ -248,5 +270,62 @@ mod tests {
             .expect_err("must reject bad sha256");
         assert!(matches!(err, SidecarError::IntegrityMismatch { .. }));
         assert!(!mgr.is_running("browser-engine"));
+    }
+
+    #[test]
+    fn sidecar_rejects_invalid_sandbox_policy_and_spawns_valid_sandboxed_child() {
+        let mut mgr = SidecarManager::new();
+        let bin = if cfg!(windows) {
+            PathBuf::from(r"C:\Windows\System32\cmd.exe")
+        } else {
+            PathBuf::from("/bin/sh")
+        };
+        if !bin.exists() {
+            return;
+        }
+        let bad_pol = crate::sandbox_os::ProcessSandboxPolicy {
+            read_write_paths: vec![PathBuf::from("/")],
+            ..Default::default()
+        };
+        mgr.register(SidecarSpec {
+            id: "bad-sb".into(),
+            revision: "1".into(),
+            binary_path: bin.clone(),
+            expected_sha256: None,
+            args: vec![],
+            idle_shutdown_secs: 5,
+            sandbox_policy: Some(bad_pol),
+        });
+        assert!(matches!(
+            mgr.ensure_started("bad-sb"),
+            Err(SidecarError::InvalidSandboxPolicy { .. })
+        ));
+
+        let good_pol = crate::sandbox_os::ProcessSandboxPolicy {
+            read_only_paths: if cfg!(unix) {
+                vec![PathBuf::from("/usr"), PathBuf::from("/bin"), PathBuf::from("/lib")]
+            } else {
+                vec![]
+            },
+            read_write_paths: vec![std::env::temp_dir()],
+            ..Default::default()
+        };
+        let args = if cfg!(windows) {
+            vec!["/C".into(), "exit 0".into()]
+        } else {
+            vec!["-c".into(), "true".into()]
+        };
+        mgr.register(SidecarSpec {
+            id: "good-sb".into(),
+            revision: "1".into(),
+            binary_path: bin,
+            expected_sha256: None,
+            args,
+            idle_shutdown_secs: 5,
+            sandbox_policy: Some(good_pol),
+        });
+        let pid = mgr.ensure_started("good-sb").expect("valid sandboxed sidecar should spawn");
+        assert!(pid > 0);
+        let _ = mgr.stop("good-sb");
     }
 }

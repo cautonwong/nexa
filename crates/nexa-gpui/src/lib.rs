@@ -6,6 +6,8 @@
 //! between upstream GPUI (`gpui-host`) and GPUI Fast (`gpui-fast`).
 
 pub mod a11y;
+pub mod runtime_guards;
+pub use runtime_guards::{AtlasMemoryAction, AtlasMemoryBudget, EditableTextA11yState, ScrollAxis, ScrollDelta, TextSelectionRange, decode_clipboard_uri_list, encode_clipboard_uri_list, evaluate_atlas_memory_budget, isolate_nested_scroll_delta};
 pub use nexa_view_model::domain_views;
 pub mod mcp_apps;
 pub use mcp_apps::{MCP_APP_UI_MIME, McpAppUiResource, build_binary_3pane_mcp_app, build_oscilloscope_mcp_app};

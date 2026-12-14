@@ -9,6 +9,8 @@ pub mod snapshot_io;
 pub use snapshot_io::{EncryptedSnapshotEnvelope, SnapshotDiff, SnapshotIoError, diff_snapshots};
 pub mod wal_ops;
 pub mod hybrid_search;
+pub mod ltx_vault;
+pub use ltx_vault::{LtxPageManifest, VaultRestoreReport, VaultSnapshotReport, create_encrypted_sqlite_snapshot, decrypt_vault_aead, encrypt_vault_aead, pack_ltx_container, pin_sqlite_wal_cursor, restore_encrypted_sqlite_snapshot, unpack_and_apply_ltx};
 pub mod sqlite;
 pub use hybrid_search::{
     DEFAULT_EMBEDDING_DIM, HybridSearchHit, HybridSearchIndex, RRF_K, cosine_similarity,

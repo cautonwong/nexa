@@ -82,10 +82,11 @@ impl McpTransport for StreamableHttpMcpTransport {
         let _ = stream.set_write_timeout(Some(self.timeout));
 
         let mut raw_req = format!(
-            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n",
+            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Method: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
             self.path,
             self.host,
             self.port,
+            method,
             body.len()
         );
         if let Some(sid) = self.session_id() {
@@ -224,6 +225,72 @@ fn extract_sse_json_payload(body: &str) -> Option<String> {
     last_data
 }
 
+
+/// MCP 2026-07-28 Streamable HTTP anti-DNS-rebinding `Origin` validator.
+///
+/// Allows requests without an `Origin` header (native desktop/CLI clients), and verifies any
+/// present `Origin` strictly matches loopback (`http://127.0.0.1` / `http://localhost`) or an
+/// explicitly allowlisted origin; otherwise returns HTTP 403 error message.
+pub fn validate_streamable_http_origin(
+    origin: Option<&str>,
+    allowed_origins: &[&str],
+) -> Result<(), String> {
+    let Some(raw) = origin.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let lower = raw.to_ascii_lowercase();
+    let is_loopback = lower == "http://127.0.0.1"
+        || lower.starts_with("http://127.0.0.1:")
+        || lower == "http://localhost"
+        || lower.starts_with("http://localhost:")
+        || lower == "http://[::1]"
+        || lower.starts_with("http://[::1]:");
+    if is_loopback
+        || allowed_origins
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(raw))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "403 Forbidden: rejected untrusted MCP Origin `{raw}` (DNS rebinding guard)"
+        ))
+    }
+}
+
+/// Enforces MCP 2026-07-28 local server bind-address policy (`127.0.0.1`, `[::1]`, or `localhost`).
+pub fn ensure_loopback_bind_addr(addr: &str) -> Result<(), String> {
+    let host = addr
+        .rsplit_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(addr)
+        .trim();
+    if matches!(host, "127.0.0.1" | "::1" | "[::1]" | "localhost") {
+        Ok(())
+    } else {
+        Err(format!(
+            "refusing non-loopback local MCP bind address `{addr}` (must bind 127.0.0.1 or [::1])"
+        ))
+    }
+}
+
+/// Validates RFC 8707 Resource Indicator audience binding to prevent OAuth token passthrough
+/// and confused-deputy attacks on remote MCP servers.
+pub fn validate_rfc8707_resource_indicator(
+    token_audience: &str,
+    server_resource_uri: &str,
+) -> Result<(), String> {
+    let aud = token_audience.trim().trim_end_matches('/');
+    let res = server_resource_uri.trim().trim_end_matches('/');
+    if !aud.is_empty() && aud.eq_ignore_ascii_case(res) {
+        Ok(())
+    } else {
+        Err(format!(
+            "RFC 8707 audience mismatch: token audience `{aud}` != server resource `{res}`"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
@@ -336,5 +403,19 @@ mod tests {
         let res = host.call_tool("remote", "ping", json!({})).unwrap();
         assert_eq!(res.content[0]["text"], "sse-pong-2");
         server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn mcp_2026_07_28_origin_loopback_and_rfc8707_security_guards() {
+        assert!(validate_streamable_http_origin(None, &[]).is_ok());
+        assert!(validate_streamable_http_origin(Some("http://127.0.0.1:8787"), &[]).is_ok());
+        assert!(validate_streamable_http_origin(Some("https://evil.example"), &[]).is_err());
+        assert!(validate_streamable_http_origin(Some("https://trusted.nexa.dev"), &["https://trusted.nexa.dev"]).is_ok());
+
+        assert!(ensure_loopback_bind_addr("127.0.0.1:9090").is_ok());
+        assert!(ensure_loopback_bind_addr("0.0.0.0:9090").is_err());
+
+        assert!(validate_rfc8707_resource_indicator("https://mcp.nexa.dev/v1/", "https://mcp.nexa.dev/v1").is_ok());
+        assert!(validate_rfc8707_resource_indicator("https://other.api", "https://mcp.nexa.dev/v1").is_err());
     }
 }

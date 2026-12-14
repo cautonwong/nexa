@@ -105,13 +105,17 @@ fn run_ux_audit_gate(spec: &NativeFeelSpec) -> anyhow::Result<serde_json::Value>
     let light_pal = ThemeColorPalette::from_tokens(&ThemeTokens::default_light());
     let dark_contrast = audit_theme_contrast(dark_pal.foreground, dark_pal.background, 4.5);
     let light_contrast = audit_theme_contrast(light_pal.foreground, light_pal.background, 4.5);
-    let _contrast_pair_ok = nexa_gpui::audit_dark_light_contrast_pair(
+    let contrast_pair_ok = nexa_gpui::audit_dark_light_contrast_pair(
         dark_pal.foreground,
         dark_pal.background,
         light_pal.foreground,
         light_pal.background,
     );
-    let _hitbox_audit = nexa_gpui::audit_window_control_hitboxes(&[
+    let atlas_guard = nexa_gpui::evaluate_atlas_memory_budget(48, &nexa_gpui::AtlasMemoryBudget::default());
+    let clipboard_uri_safe = nexa_gpui::decode_clipboard_uri_list(
+        "file:///tmp/safe.pcapng\r\nfile:///tmp/../etc/passwd\r\n"
+    ).len() == 1;
+    let hitbox_audit = nexa_gpui::audit_window_control_hitboxes(&[
         ("window.close", UiRect { id: "window.close".into(), x: 1240, y: 8, width: 28, height: 24 }),
         ("window.minimize", UiRect { id: "window.minimize".into(), x: 1180, y: 8, width: 28, height: 24 }),
         ("window.maximize", UiRect { id: "window.maximize".into(), x: 1210, y: 8, width: 28, height: 24 }),
@@ -164,6 +168,10 @@ fn run_ux_audit_gate(spec: &NativeFeelSpec) -> anyhow::Result<serde_json::Value>
     let overall_passed = native.passed
         && dark_contrast.is_ok()
         && light_contrast.is_ok()
+        && contrast_pair_ok
+        && hitbox_audit.passed
+        && atlas_guard != nexa_gpui::AtlasMemoryAction::RebuildCompactAtlas
+        && clipboard_uri_safe
         && a11y_violations.is_empty()
         && focus_check.wcag_2_4_12_passed;
 
@@ -173,6 +181,10 @@ fn run_ux_audit_gate(spec: &NativeFeelSpec) -> anyhow::Result<serde_json::Value>
         "native_feel": native,
         "dark_theme_wcag_aa": dark_contrast.is_ok(),
         "light_theme_wcag_aa": light_contrast.is_ok(),
+        "contrast_pair_passed": contrast_pair_ok,
+        "window_control_hitboxes": hitbox_audit,
+        "atlas_memory_guard": atlas_guard,
+        "clipboard_uri_traversal_blocked": clipboard_uri_safe,
         "a11y_violations": a11y_violations.len(),
         "focus_not_obscured": focus_check,
     });
@@ -659,6 +671,23 @@ fn main() -> anyhow::Result<()> {
                 "key_id": env.key_id,
                 "payload_sha256": env.payload_sha256,
             }))?);
+            Ok(())
+        }
+        "vault-backup" => {
+            let db_path = PathBuf::from(args.get(1).context("usage: nexa-cli vault-backup <db.sqlite> <out.nxvt> <passphrase> [manifest.json]")?);
+            let out_path = PathBuf::from(args.get(2).context("usage: nexa-cli vault-backup <db.sqlite> <out.nxvt> <passphrase> [manifest.json]")?);
+            let passphrase = args.get(3).context("usage: nexa-cli vault-backup <db.sqlite> <out.nxvt> <passphrase> [manifest.json]")?;
+            let manifest = args.get(4).map(PathBuf::from);
+            let rep = nexa_storage::create_encrypted_sqlite_snapshot(&db_path, &out_path, passphrase, manifest.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+            Ok(())
+        }
+        "vault-restore" => {
+            let vault_path = PathBuf::from(args.get(1).context("usage: nexa-cli vault-restore <in.nxvt> <out.sqlite> <passphrase>")?);
+            let out_db = PathBuf::from(args.get(2).context("usage: nexa-cli vault-restore <in.nxvt> <out.sqlite> <passphrase>")?);
+            let passphrase = args.get(3).context("usage: nexa-cli vault-restore <in.nxvt> <out.sqlite> <passphrase>")?;
+            let rep = nexa_storage::restore_encrypted_sqlite_snapshot(&vault_path, &out_db, passphrase)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
             Ok(())
         }
         "delta-gen" => {

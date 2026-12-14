@@ -10,8 +10,9 @@ pub mod delta_update;
 pub mod sandbox_os;
 pub mod signing;
 pub use sandbox_os::{
-    ChildSandboxGuard, ProcessSandboxPolicy, SandboxApplyReport, apply_current_process_sandbox, attach_child_to_sandbox,
-    probe_linux_landlock_abi,
+    ChildSandboxGuard, LandlockApplyOutcome, ProcessSandboxPolicy, SandboxApplyReport,
+    SandboxCompatibility, apply_current_process_sandbox, attach_child_to_sandbox,
+    probe_linux_landlock_abi, validate_sandbox_policy,
 };
 pub use signing::{
     Ed25519KeyMaterial, SignedArtifactEnvelope, sign_delta_patch, verify_artifact_envelope,

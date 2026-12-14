@@ -24,7 +24,7 @@ pub use trifecta::{
     CapabilityFlag, DeterministicPolicyEngine, PolicyDecision, ToolCallPolicy, ToolRiskProfile,
 };
 
-pub use http::StreamableHttpMcpTransport;
+pub use http::{StreamableHttpMcpTransport, ensure_loopback_bind_addr, validate_rfc8707_resource_indicator, validate_streamable_http_origin};
 pub use host::{ApprovalCallback, ConsentPolicy, McpAuditRecord, McpHost, McpHostError};
 pub use spec_2026::{ElicitationField, ElicitationRequest, MCP_PROTOCOL_VERSION_2026_07_28, McpSecurityError, McpTaskHandle, McpTaskPolicy, McpTaskRegistry, OAuth2PkceConfig, TaskStatus, ClientIdMetadataDocument, MCP_HEADER_METHOD, MCP_HEADER_NAME, McpRoutingHeaders, MultiRoundTripTask, ScopeGuard, base64url_encode_nopad, pkce_s256_challenge, validate_elicitation_request, verify_pkce_s256};
 pub use protocol::{

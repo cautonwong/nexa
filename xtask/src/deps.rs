@@ -44,6 +44,7 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
             "nexa-gpui",
             "nexa-os",
             "nexa-plugin",
+            "nexa-storage",
             "nexa-theme",
             "nexa-workspace",
         ],

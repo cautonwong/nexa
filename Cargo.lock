@@ -4333,6 +4333,7 @@ dependencies = [
  "nexa-gpui",
  "nexa-os",
  "nexa-plugin",
+ "nexa-storage",
  "nexa-theme",
  "nexa-workspace",
  "serde",
@@ -4505,6 +4506,7 @@ name = "nexa-storage"
 version = "18.0.0"
 dependencies = [
  "anyhow",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

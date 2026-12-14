@@ -117,17 +117,19 @@ impl StdioMcpServer {
         let id = id.unwrap_or(Value::Null);
 
         match method {
-            "initialize" => Some(json!({
+            // MCP 2026-07-28 modern stateless discovery + 2025-11-25 legacy `initialize` fallback
+            "server/discover" | "initialize" => Some(json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION_2026_07_28,
+                    "stateless": method == "server/discover",
                     "serverInfo": {
                         "name": self.server_name,
                         "version": self.server_version,
                     },
                     "capabilities": {
-                        "tools": { "listChanged": false },
+                        "tools": { "listChanged": false, "ttlMs": 30_000 },
                         "resources": { "subscribe": false, "listChanged": false }
                     }
                 }
@@ -156,7 +158,7 @@ impl StdioMcpServer {
                 Some(json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": { "tools": tools }
+                    "result": { "tools": tools, "ttlMs": 30_000 }
                 }))
             }
             "resources/list" => {
@@ -384,5 +386,16 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("CONSENT_REQUIRED"));
+    }
+
+    #[test]
+    fn mcp_2026_07_28_stateless_server_discover_and_tools_ttl_ms() {
+        let mut srv = StdioMcpServer::new("nexa-test", "18.0.0");
+        srv.register_tool("ping_tool", "test", json!({"type": "object"}), false, |_| Ok(json!({"ok": true})));
+        let disc = srv.handle_value(&json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover"})).expect("discover resp");
+        assert_eq!(disc["result"]["protocolVersion"], MCP_PROTOCOL_VERSION_2026_07_28);
+        assert_eq!(disc["result"]["stateless"], true);
+        let list = srv.handle_value(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).expect("list resp");
+        assert_eq!(list["result"]["ttlMs"], 30_000);
     }
 }

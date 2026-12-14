@@ -179,6 +179,7 @@ fn server_metrics() -> &'static RuntimeMetrics {
 
 /// Starts a blocking HTTP/1.1 JSON control-plane server for MCP 2026-07-28 task approvals and SHA-256 audit queries.
 pub fn serve_http(addr: &str, state: Arc<Mutex<MissionControl>>) -> anyhow::Result<()> {
+    nexa_sdk::mcp::ensure_loopback_bind_addr(addr).map_err(|e| anyhow::anyhow!(e))?;
     let listener = TcpListener::bind(addr)
         .with_context(|| format!("failed to bind mission-control HTTP listener on {addr}"))?;
     eprintln!("nexa-agent-mission-control listening on http://{addr}");
@@ -230,6 +231,10 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
             }
             headers.push((kt, vt));
         }
+    }
+    let req_origin = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("origin")).map(|(_, v)| v.as_str());
+    if let Err(msg) = nexa_sdk::mcp::validate_streamable_http_origin(req_origin, &[]) {
+        return write_json_response(&mut stream, 403, "Forbidden", &json!({ "error": msg }));
     }
 
     if content_length > 1024 * 1024 {
@@ -1447,5 +1452,24 @@ mod tests {
         );
         assert_eq!(st2, 200);
         assert_eq!(res2["result"]["id"], "a2a-test-1");
+    }
+
+    #[test]
+    fn http_server_blocks_untrusted_origin_with_403_dns_rebinding_guard() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(MissionControl::new(McpTaskPolicy::default())));
+        let st = Arc::clone(&state);
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let _ = handle_connection(stream, &st);
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        use std::io::{Read, Write};
+        client.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        handle.join().unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "got: {resp}");
     }
 }

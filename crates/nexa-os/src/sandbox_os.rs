@@ -1,16 +1,31 @@
 //! OS kernel-level process sandboxing for untrusted sidecars and out-of-process plugins.
 //!
-//! - **Linux**: Applies `PR_SET_NO_NEW_PRIVS` (including in child `pre_exec` before `exec`) and
-//!   probes Linux Landlock LSM ABI version (`SYS_landlock_create_ruleset`, ABI v1..v10).
+//! - **Linux**: Applies `PR_SET_NO_NEW_PRIVS` and real 3-syscall Linux Landlock LSM filesystem
+//!   confinement (`SYS_landlock_create_ruleset` -> `SYS_landlock_add_rule` ->
+//!   `SYS_landlock_restrict_self`, ABI v1..v10 baseline) inside child `pre_exec` before `exec`,
+//!   using pre-allocated `CString` paths for async-signal safety.
 //! - **Windows**: Creates a Win32 Job Object (`CreateJobObjectW`), configures
 //!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + optional `JOB_OBJECT_LIMIT_PROCESS_MEMORY`,
 //!   and assigns spawned sidecar child processes via `AssignProcessToJobObject`, keeping the
 //!   Job handle alive in [`ChildSandboxGuard`] for the lifetime of the child.
-//! - **macOS / other**: Reports declarative policy enforcement status cleanly without panicking.
+//! - **Cross-platform policy validation**: Enforces OpenShell-grade path invariants before spawn
+//!   (absolute paths only, no `..`, max 256 paths, no root `/` in `read_write_paths`, and
+//!   symlink-escape rejection under writable parents).
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::Child;
+
+/// Controls behavior when the host kernel lacks full Landlock enforcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxCompatibility {
+    /// Enforce ruleset when kernel supports it; degrade gracefully with telemetry otherwise.
+    #[default]
+    BestEffort,
+    /// Fail spawn if the kernel cannot enforce the requested filesystem ruleset.
+    HardRequirement,
+}
 
 /// Declarative OS sandbox confinement policy attached to a sidecar or plugin process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +40,9 @@ pub struct ProcessSandboxPolicy {
     pub no_new_privs: bool,
     /// Whether outbound network sockets should be permitted by policy.
     pub allow_network: bool,
+    /// Enforcement compatibility mode (`best_effort` vs `hard_requirement`).
+    #[serde(default)]
+    pub compatibility: SandboxCompatibility,
 }
 
 impl Default for ProcessSandboxPolicy {
@@ -36,7 +54,78 @@ impl Default for ProcessSandboxPolicy {
             kill_on_parent_exit: true,
             no_new_privs: true,
             allow_network: false,
+            compatibility: SandboxCompatibility::BestEffort,
         }
+    }
+}
+
+/// Maximum number of filesystem policy paths permitted per sandbox (OpenShell parity).
+pub const MAX_SANDBOX_POLICY_PATHS: usize = 256;
+/// Maximum byte length of any single sandbox policy path.
+pub const MAX_SANDBOX_PATH_BYTES: usize = 4096;
+
+/// Validates a [`ProcessSandboxPolicy`] against strict path-safety invariants before spawning.
+pub fn validate_sandbox_policy(policy: &ProcessSandboxPolicy) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    let total = policy.read_only_paths.len() + policy.read_write_paths.len();
+    if total > MAX_SANDBOX_POLICY_PATHS {
+        errors.push(format!(
+            "sandbox policy lists {total} paths (max {MAX_SANDBOX_POLICY_PATHS})"
+        ));
+    }
+
+    let check_path = |p: &Path, kind: &str, errs: &mut Vec<String>| {
+        let raw = p.as_os_str().to_string_lossy();
+        if raw.len() > MAX_SANDBOX_PATH_BYTES {
+            errs.push(format!(
+                "{kind} path exceeds {MAX_SANDBOX_PATH_BYTES} bytes"
+            ));
+        }
+        if !p.is_absolute() {
+            errs.push(format!("{kind} path must be absolute: `{raw}`"));
+        }
+        if p.components().any(|c| matches!(c, Component::ParentDir)) {
+            errs.push(format!("{kind} path must not contain `..`: `{raw}`"));
+        }
+    };
+
+    for p in &policy.read_only_paths {
+        check_path(p, "read_only", &mut errors);
+    }
+    for p in &policy.read_write_paths {
+        check_path(p, "read_write", &mut errors);
+        if p.parent().is_none() {
+            errors.push(format!(
+                "read_write path must not grant filesystem root: `{}`",
+                p.display()
+            ));
+        }
+    }
+
+    // Reject symlinks located directly beneath a writable directory to block symlink-swap escapes.
+    for p in policy
+        .read_only_paths
+        .iter()
+        .chain(policy.read_write_paths.iter())
+    {
+        if let Ok(meta) = std::fs::symlink_metadata(p) {
+            if meta.file_type().is_symlink() {
+                if let Some(parent) = p.parent() {
+                    if policy.read_write_paths.iter().any(|rw| parent.starts_with(rw)) {
+                        errors.push(format!(
+                            "symlink `{}` beneath writable directory is forbidden",
+                            p.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
     }
 }
 
@@ -49,6 +138,46 @@ pub struct SandboxApplyReport {
     pub landlock_abi_version: Option<i32>,
     pub job_object_assigned: bool,
     pub detail: String,
+}
+
+/// Outcome of applying a Linux Landlock filesystem ruleset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandlockApplyOutcome {
+    pub abi_version: Option<i32>,
+    pub enforced: bool,
+    pub applied_paths: usize,
+    pub skipped_paths: usize,
+}
+
+/// Pre-encoded async-signal-safe path list for Linux `pre_exec` Landlock enforcement.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone)]
+pub struct PreparedLinuxLandlock {
+    pub read_only: Vec<std::ffi::CString>,
+    pub read_write: Vec<std::ffi::CString>,
+    pub compatibility: SandboxCompatibility,
+}
+
+#[cfg(target_os = "linux")]
+impl PreparedLinuxLandlock {
+    pub fn from_policy(policy: &ProcessSandboxPolicy) -> Self {
+        use std::os::unix::ffi::OsStrExt;
+        let encode = |paths: &[PathBuf]| -> Vec<std::ffi::CString> {
+            paths
+                .iter()
+                .filter_map(|p| std::ffi::CString::new(p.as_os_str().as_bytes()).ok())
+                .collect()
+        };
+        Self {
+            read_only: encode(&policy.read_only_paths),
+            read_write: encode(&policy.read_write_paths),
+            compatibility: policy.compatibility,
+        }
+    }
+
+    pub fn has_path_rules(&self) -> bool {
+        !self.read_only.is_empty() || !self.read_write.is_empty()
+    }
 }
 
 /// RAII handle keeping a child process's OS sandbox resource (e.g., Windows Job Object) alive
@@ -97,7 +226,7 @@ pub fn probe_linux_landlock_abi() -> Option<i32> {
     None
 }
 
-/// Applies `PR_SET_NO_NEW_PRIVS` on Linux (safe to call inside `CommandExt::pre_exec`).
+/// Applies `PR_SET_NO_NEW_PRIVS` on Linux (async-signal-safe for `CommandExt::pre_exec`).
 #[cfg(target_os = "linux")]
 pub fn apply_linux_no_new_privs() -> bool {
     const PR_SET_NO_NEW_PRIVS: i32 = 38;
@@ -105,6 +234,187 @@ pub fn apply_linux_no_new_privs() -> bool {
         fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
     }
     unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 }
+}
+
+/// Enforces a real Linux Landlock ABI v1+ filesystem ruleset on the current thread/process
+/// using the 3 kernel syscalls (`landlock_create_ruleset`, `landlock_add_rule`,
+/// `landlock_restrict_self`). Safe to call inside `CommandExt::pre_exec` because all `CString`
+/// paths are pre-allocated in [`PreparedLinuxLandlock`].
+#[cfg(target_os = "linux")]
+pub fn apply_prepared_linux_landlock(
+    prepared: &PreparedLinuxLandlock,
+) -> Result<LandlockApplyOutcome, i32> {
+    const SYS_LANDLOCK_CREATE_RULESET: i64 = 444;
+    const SYS_LANDLOCK_ADD_RULE: i64 = 445;
+    const SYS_LANDLOCK_RESTRICT_SELF: i64 = 446;
+    const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
+
+    // Baseline Landlock ABI v1 filesystem rights (Linux 5.13+ through ABI v10).
+    const FS_EXECUTE: u64 = 1 << 0;
+    const FS_WRITE_FILE: u64 = 1 << 1;
+    const FS_READ_FILE: u64 = 1 << 2;
+    const FS_READ_DIR: u64 = 1 << 3;
+    const FS_REMOVE_DIR: u64 = 1 << 4;
+    const FS_REMOVE_FILE: u64 = 1 << 5;
+    const FS_MAKE_CHAR: u64 = 1 << 6;
+    const FS_MAKE_DIR: u64 = 1 << 7;
+    const FS_MAKE_REG: u64 = 1 << 8;
+    const FS_MAKE_SOCK: u64 = 1 << 9;
+    const FS_MAKE_FIFO: u64 = 1 << 10;
+    const FS_MAKE_BLOCK: u64 = 1 << 11;
+    const FS_MAKE_SYM: u64 = 1 << 12;
+
+    const ACCESS_RO: u64 = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR;
+    const ACCESS_RW: u64 = ACCESS_RO
+        | FS_WRITE_FILE
+        | FS_REMOVE_DIR
+        | FS_REMOVE_FILE
+        | FS_MAKE_CHAR
+        | FS_MAKE_DIR
+        | FS_MAKE_REG
+        | FS_MAKE_SOCK
+        | FS_MAKE_FIFO
+        | FS_MAKE_BLOCK
+        | FS_MAKE_SYM;
+
+    const O_PATH: i32 = 0o10000000;
+    const O_CLOEXEC: i32 = 0o2000000;
+
+    #[repr(C)]
+    struct LandlockRulesetAttr {
+        handled_access_fs: u64,
+    }
+
+    #[repr(C, packed)]
+    struct LandlockPathBeneathAttr {
+        allowed_access: u64,
+        parent_fd: i32,
+    }
+
+    unsafe extern "C" {
+        fn syscall(num: i64, ...) -> i64;
+        fn open(path: *const std::ffi::c_char, oflag: i32, ...) -> i32;
+        fn close(fd: i32) -> i32;
+    }
+
+    let abi = probe_linux_landlock_abi();
+    let Some(abi_ver) = abi else {
+        return match prepared.compatibility {
+            SandboxCompatibility::BestEffort => Ok(LandlockApplyOutcome {
+                abi_version: None,
+                enforced: false,
+                applied_paths: 0,
+                skipped_paths: prepared.read_only.len() + prepared.read_write.len(),
+            }),
+            SandboxCompatibility::HardRequirement => Err(libc_enosys()),
+        };
+    };
+
+    if !prepared.has_path_rules() {
+        return Ok(LandlockApplyOutcome {
+            abi_version: Some(abi_ver),
+            enforced: false,
+            applied_paths: 0,
+            skipped_paths: 0,
+        });
+    }
+
+    let attr = LandlockRulesetAttr {
+        handled_access_fs: ACCESS_RW,
+    };
+    let ruleset_fd = unsafe {
+        syscall(
+            SYS_LANDLOCK_CREATE_RULESET,
+            &attr as *const LandlockRulesetAttr,
+            std::mem::size_of::<LandlockRulesetAttr>(),
+            0u32,
+        ) as i32
+    };
+    if ruleset_fd < 0 {
+        return match prepared.compatibility {
+            SandboxCompatibility::BestEffort => Ok(LandlockApplyOutcome {
+                abi_version: Some(abi_ver),
+                enforced: false,
+                applied_paths: 0,
+                skipped_paths: prepared.read_only.len() + prepared.read_write.len(),
+            }),
+            SandboxCompatibility::HardRequirement => Err(1),
+        };
+    }
+
+    let mut applied = 0usize;
+    let mut skipped = 0usize;
+
+    let mut add_paths = |paths: &[std::ffi::CString], access: u64| {
+        for cpath in paths {
+            let fd = unsafe { open(cpath.as_ptr(), O_PATH | O_CLOEXEC) };
+            if fd < 0 {
+                skipped += 1;
+                continue;
+            }
+            let path_attr = LandlockPathBeneathAttr {
+                allowed_access: access,
+                parent_fd: fd,
+            };
+            let rc = unsafe {
+                syscall(
+                    SYS_LANDLOCK_ADD_RULE,
+                    ruleset_fd,
+                    LANDLOCK_RULE_PATH_BENEATH,
+                    &path_attr as *const LandlockPathBeneathAttr,
+                    0u32,
+                )
+            };
+            unsafe {
+                let _ = close(fd);
+            }
+            if rc == 0 {
+                applied += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+    };
+
+    add_paths(&prepared.read_only, ACCESS_RO);
+    add_paths(&prepared.read_write, ACCESS_RW);
+
+    if applied == 0 {
+        unsafe {
+            let _ = close(ruleset_fd);
+        }
+        return match prepared.compatibility {
+            SandboxCompatibility::BestEffort => Ok(LandlockApplyOutcome {
+                abi_version: Some(abi_ver),
+                enforced: false,
+                applied_paths: 0,
+                skipped_paths: skipped,
+            }),
+            SandboxCompatibility::HardRequirement => Err(2),
+        };
+    }
+
+    let _ = apply_linux_no_new_privs();
+    let restricted = unsafe { syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0u32) == 0 };
+    unsafe {
+        let _ = close(ruleset_fd);
+    }
+
+    if !restricted && matches!(prepared.compatibility, SandboxCompatibility::HardRequirement) {
+        return Err(3);
+    }
+
+    Ok(LandlockApplyOutcome {
+        abi_version: Some(abi_ver),
+        enforced: restricted,
+        applied_paths: applied,
+        skipped_paths: skipped,
+    })
+}
+
+#[cfg(target_os = "linux")]
+const fn libc_enosys() -> i32 {
+    38
 }
 
 /// Attaches a freshly spawned child process to an OS-level sandbox guard.
@@ -168,6 +478,7 @@ pub fn attach_child_to_sandbox(child: &Child, policy: &ProcessSandboxPolicy) -> 
     #[cfg(not(target_os = "windows"))]
     {
         let abi = probe_linux_landlock_abi();
+        let has_paths = !policy.read_only_paths.is_empty() || !policy.read_write_paths.is_empty();
         let report = SandboxApplyReport {
             platform: format!("{}-child-sandbox", std::env::consts::OS),
             kernel_enforced: cfg!(target_os = "linux") && (policy.no_new_privs || abi.is_some()),
@@ -175,10 +486,11 @@ pub fn attach_child_to_sandbox(child: &Child, policy: &ProcessSandboxPolicy) -> 
             landlock_abi_version: abi,
             job_object_assigned: false,
             detail: format!(
-                "pid={}, no_new_privs={}, landlock_abi={:?}",
+                "pid={}, no_new_privs={}, landlock_abi={:?}, landlock_paths_requested={}",
                 child.id(),
                 policy.no_new_privs,
-                abi
+                abi,
+                has_paths
             ),
         };
         ChildSandboxGuard { report }
@@ -288,5 +600,39 @@ mod tests {
         assert!(!rep.detail.is_empty());
         #[cfg(target_os = "linux")]
         assert!(rep.no_new_privs_applied);
+    }
+
+    #[test]
+    fn sandbox_policy_validator_blocks_traversal_relative_and_root_rw() {
+        let bad = ProcessSandboxPolicy {
+            read_only_paths: vec![PathBuf::from("relative/dir"), PathBuf::from("/usr/../etc")],
+            read_write_paths: vec![PathBuf::from("/")],
+            ..ProcessSandboxPolicy::default()
+        };
+        let errs = validate_sandbox_policy(&bad).unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("must be absolute")));
+        assert!(errs.iter().any(|e| e.contains("..")));
+        assert!(errs.iter().any(|e| e.contains("filesystem root")));
+
+        let good = ProcessSandboxPolicy {
+            read_only_paths: vec![std::env::temp_dir()],
+            read_write_paths: Vec::new(),
+            ..ProcessSandboxPolicy::default()
+        };
+        assert!(validate_sandbox_policy(&good).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepared_linux_landlock_encodes_paths_for_child_pre_exec() {
+        let pol = ProcessSandboxPolicy {
+            read_only_paths: vec![PathBuf::from("/usr"), PathBuf::from("/lib")],
+            read_write_paths: vec![PathBuf::from("/tmp")],
+            ..ProcessSandboxPolicy::default()
+        };
+        let prepared = PreparedLinuxLandlock::from_policy(&pol);
+        assert!(prepared.has_path_rules());
+        assert_eq!(prepared.read_only.len(), 2);
+        assert_eq!(prepared.read_write.len(), 1);
     }
 }

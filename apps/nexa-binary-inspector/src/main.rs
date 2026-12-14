@@ -1,6 +1,7 @@
 mod analysis;
 mod cortex_m;
 mod mem_map;
+mod symbol_diff;
 mod mmap_view;
 mod parsers;
 mod symbols;
@@ -62,6 +63,16 @@ fn main() -> anyhow::Result<()> {
                 let mapped = mmap_view::MappedBinary::open(&target)?;
                 let strings = analysis::extract_strings(mapped.as_slice(), 6, 200);
                 println!("{}", serde_json::to_string_pretty(&strings)?);
+                return Ok(());
+            }
+            "--symbol-diff" => {
+                let old_path = PathBuf::from(args.get(1).context("--symbol-diff requires <old.elf> <new.elf> [top_n]")?);
+                let new_path = PathBuf::from(args.get(2).context("--symbol-diff requires <old.elf> <new.elf> [top_n]")?);
+                let top_n: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(15);
+                let old_bytes = std::fs::read(&old_path)?;
+                let new_bytes = std::fs::read(&new_path)?;
+                let report = symbol_diff::diff_elf64_symbol_sizes(&old_bytes, &new_bytes, top_n)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
             }
             "--budget-diff" => {

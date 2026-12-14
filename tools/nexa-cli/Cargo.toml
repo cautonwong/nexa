@@ -10,6 +10,7 @@ nexa-core.workspace = true
 nexa-gpui.workspace = true
 nexa-os.workspace = true
 nexa-plugin.workspace = true
+nexa-storage.workspace = true
 nexa-workspace.workspace = true
 serde.workspace = true
 serde_json.workspace = true
