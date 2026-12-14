@@ -21,6 +21,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use store::{MailAccount, MailStore};
 
+static CACHED_GPG_STATUS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn lazy_gpg_status() -> String {
+    CACHED_GPG_STATUS
+        .get_or_init(|| pgp::probe_gpg().version_line)
+        .clone()
+}
+
 fn seed_default_workspace(store: &MailStore) -> anyhow::Result<()> {
     let accounts = [
         MailAccount {
@@ -405,7 +413,14 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
         },
         last_toast: Some("Zero-WebView Native Rust HTML Engine Ready · SQLite 1 MiB Cache".into()),
         corners_rounded: true,
-        gpg_status: pgp::probe_gpg().version_line,
+        gpg_status: if initial_surface == MailSurface::Settings {
+            lazy_gpg_status()
+        } else {
+            CACHED_GPG_STATUS
+                .get()
+                .cloned()
+                .unwrap_or_else(|| "OpenPGP (lazy probe on Settings)".into())
+        },
         db_backup_info: None,
     };
     vm.recompute_counts();
@@ -916,6 +931,9 @@ fn main() -> anyhow::Result<()> {
                 let _ = store.trust_sender(sender);
             }
             if let Some(ref mut suite) = data.mail_suite {
+                if action_id == "mail:surface:settings" {
+                    suite.gpg_status = lazy_gpg_status();
+                }
                 let res = suite.apply_action(action_id);
                 if action_id == "mail:cal:quick-add" {
                     if let Some(ev) = suite.calendar_events.last() {

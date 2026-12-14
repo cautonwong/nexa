@@ -1296,18 +1296,11 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .size_full()
                 .child(topbar)
                 .child(
-                    h_flex()
-                        .px_3()
-                        .py_1()
-                        .justify_between()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(tab_bar)
+                    h_flex().w_full().flex_wrap().px_3().py_1().gap_2().justify_between().items_center()
+                        .border_b_1().border_color(cx.theme().border)
+                        .child(div().min_w_0().child(tab_bar))
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
+                            h_flex().flex_shrink_0().flex_wrap().gap_2().items_center()
                                 .children(live_actions.iter().map(|act| {
                                     let action_id = act.id.clone();
                                     let mut btn = Button::new(SharedString::from(format!(
