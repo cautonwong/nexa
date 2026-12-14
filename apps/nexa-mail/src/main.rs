@@ -715,7 +715,8 @@ fn main() -> anyhow::Result<()> {
                 let q = args.get(i + 1).context("--hybrid-search requires <query>")?;
                 let store = MailStore::open(&db_path)?;
                 seed_default_workspace(&store)?;
-                let idx = nexa_sdk::storage::HybridSearchIndex::open_in_memory()?;
+                let hyb_path = db_path.with_extension("hybrid.db");
+                let idx = nexa_sdk::storage::HybridSearchIndex::open(&hyb_path)?;
                 for m in store.list_messages(200)? {
                     idx.upsert(&m.id.to_string(), &m.subject, &format!("{} {}", m.sender, m.preview))?;
                 }

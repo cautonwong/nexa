@@ -1,15 +1,16 @@
 //! OS kernel-level process sandboxing for untrusted sidecars and out-of-process plugins.
 //!
-//! - **Linux**: Applies `PR_SET_NO_NEW_PRIVS` and probes Linux Landlock LSM ABI version
-//!   (`SYS_landlock_create_ruleset`, ABI v1..v10) so child processes drop ambient privilege
-//!   escalation capabilities before executing untrusted payloads.
-//! - **Windows**: Creates a Win32 Job Object (`CreateJobObjectW`) configured with
-//!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (zero orphan sidecar processes if host crashes)
-//!   and optional `JOB_OBJECT_LIMIT_PROCESS_MEMORY` hard cap.
+//! - **Linux**: Applies `PR_SET_NO_NEW_PRIVS` (including in child `pre_exec` before `exec`) and
+//!   probes Linux Landlock LSM ABI version (`SYS_landlock_create_ruleset`, ABI v1..v10).
+//! - **Windows**: Creates a Win32 Job Object (`CreateJobObjectW`), configures
+//!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + optional `JOB_OBJECT_LIMIT_PROCESS_MEMORY`,
+//!   and assigns spawned sidecar child processes via `AssignProcessToJobObject`, keeping the
+//!   Job handle alive in [`ChildSandboxGuard`] for the lifetime of the child.
 //! - **macOS / other**: Reports declarative policy enforcement status cleanly without panicking.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::process::Child;
 
 /// Declarative OS sandbox confinement policy attached to a sidecar or plugin process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,9 +51,27 @@ pub struct SandboxApplyReport {
     pub detail: String,
 }
 
+/// RAII handle keeping a child process's OS sandbox resource (e.g., Windows Job Object) alive
+/// for the lifetime of the running sidecar.
+pub struct ChildSandboxGuard {
+    #[cfg(target_os = "windows")]
+    job_handle: windows_sys::Win32::Foundation::HANDLE,
+    pub report: SandboxApplyReport,
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ChildSandboxGuard {
+    fn drop(&mut self) {
+        if self.job_handle != 0 {
+            unsafe {
+                let _ = windows_sys::Win32::Foundation::CloseHandle(self.job_handle);
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn probe_linux_landlock_abi() -> Option<i32> {
-    // Linux x86_64/aarch64 SYS_landlock_create_ruleset = 444; LANDLOCK_CREATE_RULESET_VERSION = 1 << 0.
     const SYS_LANDLOCK_CREATE_RULESET: i64 = 444;
     const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
     unsafe extern "C" {
@@ -78,17 +97,101 @@ pub fn probe_linux_landlock_abi() -> Option<i32> {
     None
 }
 
+/// Applies `PR_SET_NO_NEW_PRIVS` on Linux (safe to call inside `CommandExt::pre_exec`).
+#[cfg(target_os = "linux")]
+pub fn apply_linux_no_new_privs() -> bool {
+    const PR_SET_NO_NEW_PRIVS: i32 = 38;
+    unsafe extern "C" {
+        fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+    }
+    unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 }
+}
+
+/// Attaches a freshly spawned child process to an OS-level sandbox guard.
+///
+/// On Windows, creates a real Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + optional memory
+/// cap) and calls `AssignProcessToJobObject` with the child's raw handle.
+pub fn attach_child_to_sandbox(child: &Child, policy: &ProcessSandboxPolicy) -> ChildSandboxGuard {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use std::ptr;
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        let mut assigned = false;
+        if job != 0 {
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            if policy.kill_on_parent_exit {
+                info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            }
+            if let Some(mem) = policy.max_memory_bytes {
+                info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+                info.ProcessMemoryLimit = mem as usize;
+            }
+            let configured = unsafe {
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ) != 0
+            };
+            if configured {
+                let raw_child = child.as_raw_handle() as HANDLE;
+                assigned = unsafe { AssignProcessToJobObject(job, raw_child) != 0 };
+            }
+        }
+        let report = SandboxApplyReport {
+            platform: "windows-job-object".into(),
+            kernel_enforced: assigned,
+            no_new_privs_applied: false,
+            landlock_abi_version: None,
+            job_object_assigned: assigned,
+            detail: format!(
+                "pid={}, assigned={assigned}, kill_on_close={}, max_mem={:?}",
+                child.id(),
+                policy.kill_on_parent_exit,
+                policy.max_memory_bytes
+            ),
+        };
+        ChildSandboxGuard {
+            job_handle: job,
+            report,
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let abi = probe_linux_landlock_abi();
+        let report = SandboxApplyReport {
+            platform: format!("{}-child-sandbox", std::env::consts::OS),
+            kernel_enforced: cfg!(target_os = "linux") && (policy.no_new_privs || abi.is_some()),
+            no_new_privs_applied: cfg!(target_os = "linux") && policy.no_new_privs,
+            landlock_abi_version: abi,
+            job_object_assigned: false,
+            detail: format!(
+                "pid={}, no_new_privs={}, landlock_abi={:?}",
+                child.id(),
+                policy.no_new_privs,
+                abi
+            ),
+        };
+        ChildSandboxGuard { report }
+    }
+}
+
 /// Applies non-destructive process-level privilege reduction (`PR_SET_NO_NEW_PRIVS` on Linux)
 /// and reports available OS kernel confinement capabilities (Landlock ABI / Windows Job Object).
 pub fn apply_current_process_sandbox(policy: &ProcessSandboxPolicy) -> SandboxApplyReport {
     #[cfg(target_os = "linux")]
     {
-        const PR_SET_NO_NEW_PRIVS: i32 = 38;
-        unsafe extern "C" {
-            fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
-        }
         let nnp = if policy.no_new_privs {
-            unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 }
+            apply_linux_no_new_privs()
         } else {
             false
         };

@@ -10,7 +10,7 @@ pub mod delta_update;
 pub mod sandbox_os;
 pub mod signing;
 pub use sandbox_os::{
-    ProcessSandboxPolicy, SandboxApplyReport, apply_current_process_sandbox,
+    ChildSandboxGuard, ProcessSandboxPolicy, SandboxApplyReport, apply_current_process_sandbox, attach_child_to_sandbox,
     probe_linux_landlock_abi,
 };
 pub use signing::{

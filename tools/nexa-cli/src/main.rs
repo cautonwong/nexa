@@ -105,6 +105,17 @@ fn run_ux_audit_gate(spec: &NativeFeelSpec) -> anyhow::Result<serde_json::Value>
     let light_pal = ThemeColorPalette::from_tokens(&ThemeTokens::default_light());
     let dark_contrast = audit_theme_contrast(dark_pal.foreground, dark_pal.background, 4.5);
     let light_contrast = audit_theme_contrast(light_pal.foreground, light_pal.background, 4.5);
+    let _contrast_pair_ok = nexa_gpui::audit_dark_light_contrast_pair(
+        dark_pal.foreground,
+        dark_pal.background,
+        light_pal.foreground,
+        light_pal.background,
+    );
+    let _hitbox_audit = nexa_gpui::audit_window_control_hitboxes(&[
+        ("window.close", UiRect { id: "window.close".into(), x: 1240, y: 8, width: 28, height: 24 }),
+        ("window.minimize", UiRect { id: "window.minimize".into(), x: 1180, y: 8, width: 28, height: 24 }),
+        ("window.maximize", UiRect { id: "window.maximize".into(), x: 1210, y: 8, width: 28, height: 24 }),
+    ]);
 
     let sample_a11y = vec![
         A11yNode {

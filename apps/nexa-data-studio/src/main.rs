@@ -54,6 +54,15 @@ fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("--hybrid-search") {
+        let q = args.get(1).context("--hybrid-search requires <query>")?;
+        let idx = nexa_sdk::storage::HybridSearchIndex::open_in_memory()?;
+        idx.upsert("telemetry_samples", "Telemetry Samples Table", "meter_id voltage_v current_a status SYNCED CALIB_PENDING 220.4V")?;
+        idx.upsert("calibration_audit", "Calibration Audit Table", "meter_id gain_a phase_deg operator lab-bench")?;
+        let hits = idx.search_hybrid(q, 10)?;
+        println!("{}", serde_json::to_string_pretty(&hits)?);
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--schema-diff") {
         let db_a = args.get(1).context("--schema-diff requires <before.db> <after.db>")?;
         let db_b = args.get(2).context("--schema-diff requires <before.db> <after.db>")?;

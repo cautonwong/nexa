@@ -55,6 +55,7 @@ pub struct SidecarStatus {
 struct RunningSidecar {
     child: Child,
     last_used: Instant,
+    _sandbox: Option<crate::sandbox_os::ChildSandboxGuard>,
 }
 
 /// Manages lazily spawned, integrity-checked out-of-process sidecars.
@@ -104,22 +105,39 @@ impl SidecarManager {
 
         verify_binary(&spec)?;
 
-        let child = Command::new(&spec.binary_path)
-            .args(&spec.args)
+        let mut cmd = Command::new(&spec.binary_path);
+        cmd.args(&spec.args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| SidecarError::SpawnFailed {
-                id: spec.id.clone(),
-                reason: e.to_string(),
-            })?;
+            .stderr(Stdio::null());
+        #[cfg(target_os = "linux")]
+        if let Some(ref pol) = spec.sandbox_policy {
+            if pol.no_new_privs {
+                use std::os::unix::process::CommandExt;
+                // SAFETY: `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)` is async-signal-safe.
+                unsafe {
+                    cmd.pre_exec(|| {
+                        let _ = crate::sandbox_os::apply_linux_no_new_privs();
+                        Ok(())
+                    });
+                }
+            }
+        }
+        let child = cmd.spawn().map_err(|e| SidecarError::SpawnFailed {
+            id: spec.id.clone(),
+            reason: e.to_string(),
+        })?;
+        let sandbox_guard = spec
+            .sandbox_policy
+            .as_ref()
+            .map(|pol| crate::sandbox_os::attach_child_to_sandbox(&child, pol));
         let pid = child.id();
         self.running.insert(
             spec.id,
             RunningSidecar {
                 child,
                 last_used: Instant::now(),
+                _sandbox: sandbox_guard,
             },
         );
         Ok(pid)

@@ -376,4 +376,14 @@ mod tests {
         assert_eq!(tcp_dec.protocol_id, "modbus-tcp");
         assert_eq!(tcp_dec.metrics.get("tx_id").unwrap(), "0x0001");
     }
+
+    #[test]
+    fn protocol_fuzzer_handles_500_mutated_frames_with_zero_panics() {
+        for proto in ["dlt645", "modbus", "dlms"] {
+            let rep = fuzz_protocol_decoder(proto, 500, 42).unwrap();
+            assert_eq!(rep.iterations, 500);
+            assert_eq!(rep.panics, 0);
+            assert_eq!(rep.valid_decoded + rep.clean_errors, 500);
+        }
+    }
 }

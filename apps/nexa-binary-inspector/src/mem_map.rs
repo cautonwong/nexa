@@ -260,4 +260,15 @@ mod tests {
         assert!(ov_rep.sram_overflow);
         assert_eq!(ov_rep.top_sections.len(), 3);
     }
+
+    #[test]
+    fn diff_elf64_memory_budgets_reports_zero_delta_for_identical_binary() {
+        let exe = std::env::current_exe().unwrap();
+        let bytes = std::fs::read(exe).unwrap();
+        if bytes.starts_with(b"\x7fELF") {
+            let diff = diff_elf64_memory_budgets(&bytes, &bytes, 4096, 1024, 5).unwrap();
+            assert_eq!(diff.flash_delta_bytes, 0);
+            assert_eq!(diff.sram_delta_bytes, 0);
+        }
+    }
 }

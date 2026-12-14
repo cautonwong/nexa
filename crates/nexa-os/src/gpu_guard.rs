@@ -359,4 +359,14 @@ mod tests {
         assert!(guard.load_and_verify_recovery().unwrap().is_none());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn surface_recovery_state_machine_falls_back_after_repeated_depth_failures() {
+        let s1 = step_surface_recovery(SurfaceRecoveryState::Healthy, 1);
+        assert_eq!(s1, SurfaceRecoveryState::DepthAllocationFailed);
+        let s2 = step_surface_recovery(s1, 1);
+        assert_eq!(s2, SurfaceRecoveryState::RecreatingSurface);
+        assert_eq!(step_surface_recovery(s2, 1), SurfaceRecoveryState::Healthy);
+        assert_eq!(step_surface_recovery(s2, 2), SurfaceRecoveryState::SoftwareFallback);
+    }
 }

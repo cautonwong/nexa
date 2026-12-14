@@ -421,4 +421,22 @@ mod tests {
         assert!(low.is_err());
         assert!(low.unwrap_err().contains("WCAG contrast failure"));
     }
+
+    #[test]
+    fn window_control_hitbox_and_contrast_pair_audits_catch_gpui_regressions() {
+        let ok = audit_window_control_hitboxes(&[
+            ("window.close", UiRect { id: "window.close".into(), x: 100, y: 0, width: 28, height: 24 }),
+            ("window.minimize", UiRect { id: "window.minimize".into(), x: 40, y: 0, width: 28, height: 24 }),
+            ("window.maximize", UiRect { id: "window.maximize".into(), x: 70, y: 0, width: 28, height: 24 }),
+        ]);
+        assert!(ok.passed);
+        let bad = audit_window_control_hitboxes(&[
+            ("window.close", UiRect { id: "window.close".into(), x: 100, y: 0, width: 0, height: 24 }),
+        ]);
+        assert!(!bad.passed);
+        assert_eq!(bad.zero_area_controls, vec!["window.close"]);
+        assert_eq!(bad.missing_controls.len(), 2);
+        assert!(audit_dark_light_contrast_pair(0xE2E8F0, 0x0F172A, 0x0F172A, 0xF8FAFC));
+        assert!(!audit_dark_light_contrast_pair(0x222222, 0x111111, 0x0F172A, 0xF8FAFC));
+    }
 }
