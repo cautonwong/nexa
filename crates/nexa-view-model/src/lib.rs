@@ -5,14 +5,18 @@
 //! without pulling any graphics or windowing dependencies.
 
 pub mod domain_views;
+pub mod headless_eyes;
 pub mod inspector;
+pub mod layout_guards;
 pub mod live_data;
 pub mod mail_suite;
 pub mod notifications;
 pub mod waveform;
 
 pub use domain_views::*;
+pub use headless_eyes::*;
 pub use inspector::*;
+pub use layout_guards::*;
 pub use live_data::*;
 pub use mail_suite::*;
 pub use notifications::*;

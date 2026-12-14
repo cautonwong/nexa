@@ -1,0 +1,6 @@
+# Ratchet-only legacy file-size allowlist (inspired by opencode-rune/scripts/file-size-exceptions.txt).
+# Existing files listed here may NEVER exceed their recorded ceiling; new files must stay <= 1500 lines.
+crates/nexa-gpui/src/archetypes.rs = 1655
+crates/nexa-gpui/src/lib.rs = 1743
+crates/nexa-gpui/src/mail_view.rs = 1843
+apps/nexa-meter-studio/src/main.rs = 1604

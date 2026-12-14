@@ -6,6 +6,11 @@
 //! - Credential store trait (Keyring / Credential Manager / Secret Service)
 //! - Auto-updater manifest & semver comparison
 
+pub mod memory_reclaim;
+pub mod sidecar;
+pub use memory_reclaim::{ProcessMemorySnapshot, ReclaimReport, reclaim_background_throttled, reclaim_on_rest, sample_process_memory};
+pub use sidecar::{SidecarError, SidecarManager, SidecarSpec, SidecarStatus};
+
 pub mod ipc;
 pub mod menu;
 pub mod gpu_guard;

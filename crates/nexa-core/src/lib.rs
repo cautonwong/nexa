@@ -1,3 +1,5 @@
+pub mod state_slots;
+pub use state_slots::StateSlots;
 pub mod flight_recorder;
 pub use flight_recorder::{Breadcrumb, BreadcrumbLevel, CrashReportBundle, FlightRecorder, ReleaseChannel, compute_crash_fingerprint, scrub_pii};
 pub mod audit;

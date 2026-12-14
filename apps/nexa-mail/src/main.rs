@@ -696,6 +696,78 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "--mcp-stdio" => return run_mail_mcp_stdio(&db_path),
+            "--tree" => {
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                let vm = build_mail_suite_vm(&store, MailSurface::Mail)?;
+                let tree = nexa_sdk::view_model::dump_mail_tree(&vm);
+                println!("{}", serde_json::to_string_pretty(&tree)?);
+                return Ok(());
+            }
+            "--snap" => {
+                let out_path = args.get(i + 1).context("--snap requires <output.svg>")?;
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                let vm = build_mail_suite_vm(&store, MailSurface::Mail)?;
+                let svg = nexa_sdk::view_model::render_mail_svg_snapshot(&vm);
+                fs::write(out_path, &svg)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "snapshot": out_path,
+                        "bytes": svg.len(),
+                        "surface": format!("{:?}", vm.active_surface),
+                    }))?
+                );
+                return Ok(());
+            }
+            "--script" => {
+                let script_path = args.get(i + 1).context("--script requires <actions.txt>")?;
+                let script = fs::read_to_string(script_path)?;
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                let mut vm = build_mail_suite_vm(&store, MailSurface::Mail)?;
+                let mut log = Vec::new();
+                for raw_line in script.lines() {
+                    let line = raw_line.trim();
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    if let Some(out) = line.strip_prefix("snap:") {
+                        let svg = nexa_sdk::view_model::render_mail_svg_snapshot(&vm);
+                        fs::write(out.trim(), &svg)?;
+                        log.push(serde_json::json!({"step": line, "ok": true, "bytes": svg.len()}));
+                    } else if line == "tree" {
+                        let tree = nexa_sdk::view_model::dump_mail_tree(&vm);
+                        log.push(serde_json::json!({"step": "tree", "ok": true, "root_label": tree.label}));
+                    } else {
+                        let action = line.strip_prefix("click:").unwrap_or(line);
+                        match vm.apply_action(action) {
+                            Ok(msg) => log.push(serde_json::json!({"step": line, "ok": true, "result": msg})),
+                            Err(err) => log.push(serde_json::json!({"step": line, "ok": false, "error": err})),
+                        }
+                    }
+                }
+                println!("{}", serde_json::to_string_pretty(&log)?);
+                return Ok(());
+            }
+            "--launch-marks" => {
+                let mut marks = nexa_sdk::view_model::LaunchMarks::start();
+                let store = MailStore::open(&db_path)?;
+                seed_default_workspace(&store)?;
+                marks.mark("launch.db_open");
+                let vm = build_mail_suite_vm(&store, MailSurface::Mail)?;
+                marks.mark("launch.state_ready");
+                let _tree = nexa_sdk::view_model::dump_mail_tree(&vm);
+                marks.mark("launch.tree_ready");
+                print!("{}", marks.format_lines());
+                return Ok(());
+            }
+            "--mem-reclaim" => {
+                let report = nexa_sdk::os::reclaim_on_rest();
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
             "--headless" => {
                 headless = true;
                 i += 1;
@@ -712,7 +784,7 @@ fn main() -> anyhow::Result<()> {
                      \tnexa-mail [--db <path.db>] [--headless] [--json]\n\
                      \tnexa-mail --parse-eml <file.eml> | --parse-ics <file.ics> | --parse-vcf <file.vcf>\n\
                      \tnexa-mail --search <query> | --probe-imap <host:port> | --probe-smtp <host:port>\n\
-                     \tnexa-mail --mcp-stdio"
+                     \tnexa-mail --tree | --snap <out.svg> | --script <actions.txt> | --launch-marks | --mem-reclaim\n\tnexa-mail --mcp-stdio"
                 );
                 return Ok(());
             }

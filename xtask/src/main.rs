@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
 mod deps;
+mod dialog_sizes;
 mod feature_map;
+mod file_size;
 mod manifests;
 mod no_unwrap;
 mod resources;
+mod unsafe_boundary;
 mod walk;
 
 use std::env;
@@ -18,7 +21,11 @@ fn repo_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn run_check(name: &str, f: impl FnOnce(&Path) -> Result<(), String>, root: &Path) -> Result<(), String> {
+fn run_check(
+    name: &str,
+    f: impl FnOnce(&Path) -> Result<(), String>,
+    root: &Path,
+) -> Result<(), String> {
     f(root).map_err(|e| format!("[{name} FAILED]\n{e}"))?;
     println!("[ok] {name}");
     Ok(())
@@ -33,6 +40,11 @@ fn main() -> ExitCode {
         "check-no-unwrap" => run_check("check-no-unwrap", no_unwrap::check, &root),
         "check-feature-map" => run_check("check-feature-map", feature_map::check, &root),
         "check-manifests" => run_check("check-manifests", manifests::check, &root),
+        "check-file-size" => run_check("check-file-size", file_size::check, &root),
+        "check-unsafe-boundary" => {
+            run_check("check-unsafe-boundary", unsafe_boundary::check, &root)
+        }
+        "check-dialog-sizes" => run_check("check-dialog-sizes", dialog_sizes::check, &root),
         "check-all" => {
             let checks: &[(&str, fn(&Path) -> Result<(), String>)] = &[
                 ("check-deps", deps::check),
@@ -40,6 +52,9 @@ fn main() -> ExitCode {
                 ("check-no-unwrap", no_unwrap::check),
                 ("check-feature-map", feature_map::check),
                 ("check-manifests", manifests::check),
+                ("check-file-size", file_size::check),
+                ("check-unsafe-boundary", unsafe_boundary::check),
+                ("check-dialog-sizes", dialog_sizes::check),
             ];
             let mut failures = Vec::new();
             for (name, f) in checks {
@@ -54,7 +69,7 @@ fn main() -> ExitCode {
             }
         }
         other => Err(format!(
-            "unknown xtask command `{other}`. Use: check-all | check-deps | check-resources | check-no-unwrap | check-feature-map | check-manifests"
+            "unknown xtask command `{other}`. Use: check-all | check-deps | check-resources | check-no-unwrap | check-feature-map | check-manifests | check-file-size | check-unsafe-boundary | check-dialog-sizes"
         )),
     };
 
@@ -79,5 +94,8 @@ mod tests {
         no_unwrap::check(&root).expect("check-no-unwrap");
         feature_map::check(&root).expect("check-feature-map");
         manifests::check(&root).expect("check-manifests");
+        file_size::check(&root).expect("check-file-size");
+        unsafe_boundary::check(&root).expect("check-unsafe-boundary");
+        dialog_sizes::check(&root).expect("check-dialog-sizes");
     }
 }

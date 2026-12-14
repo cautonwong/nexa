@@ -1,0 +1,33 @@
+{
+  "id": "mail-quick-triage",
+  "name": "Mail Quick Triage",
+  "version": "1.0.0",
+  "commands": [
+    {
+      "id": "mail.quick_reply_all",
+      "label": "Quick Reply All",
+      "action": "mail:reply-all",
+      "shortcut": "Shift+R"
+    },
+    {
+      "id": "mail.quick_toggle_read",
+      "label": "Toggle Read / Unread",
+      "action": "mail:toggle-read-selected",
+      "shortcut": "u"
+    },
+    {
+      "id": "mail.quick_trim_tray",
+      "label": "Trim Working Set & Minimize to Tray",
+      "action": "mail:tray-trim",
+      "shortcut": "t"
+    }
+  ],
+  "panels": [
+    {
+      "id": "mail-triage-strip",
+      "title": "Quick Triage",
+      "placement": "bottom",
+      "badge": "HOT"
+    }
+  ]
+}
