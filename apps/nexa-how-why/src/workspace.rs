@@ -748,22 +748,22 @@ impl HowWhyWorkspaceState {
             actions: vec![
                 LiveActionSpec {
                     id: "ask_how".into(),
-                    label: "🧭 /how 解析".into(),
+                    label: "/how 解析".into(),
                     primary: self.active_mode == QueryMode::How,
                 },
                 LiveActionSpec {
                     id: "ask_why".into(),
-                    label: "🕰️ /why 考古".into(),
+                    label: "/why 考古".into(),
                     primary: self.active_mode == QueryMode::Why,
                 },
                 LiveActionSpec {
                     id: "ask_arch".into(),
-                    label: "🕸️ /arch C/C++依赖图".into(),
+                    label: "/arch 依赖图".into(),
                     primary: self.active_mode == QueryMode::Arch,
                 },
                 LiveActionSpec {
                     id: "select_repo".into(),
-                    label: "📂 选择代码库".into(),
+                    label: "选择代码库".into(),
                     primary: false,
                 },
                 LiveActionSpec {
@@ -777,12 +777,12 @@ impl HowWhyWorkspaceState {
                 },
                 LiveActionSpec {
                     id: "export_svg".into(),
-                    label: "✨ 导出可视化SVG".into(),
+                    label: "导出 SVG".into(),
                     primary: false,
                 },
                 LiveActionSpec {
                     id: "reset_tokens".into(),
-                    label: "🪙 重置Token计数".into(),
+                    label: "重置 Token".into(),
                     primary: false,
                 },
             ],
@@ -1175,22 +1175,22 @@ impl MultiWorkspaceHub {
         live.actions = vec![
             LiveActionSpec {
                 id: "ask_how".into(),
-                label: "🧭 /how".into(),
+                label: "/how".into(),
                 primary: self.active().active_mode == QueryMode::How,
             },
             LiveActionSpec {
                 id: "ask_why".into(),
-                label: "🕰️ /why".into(),
+                label: "/why".into(),
                 primary: self.active().active_mode == QueryMode::Why,
             },
             LiveActionSpec {
                 id: "ask_arch".into(),
-                label: "🕸️ /arch".into(),
+                label: "/arch".into(),
                 primary: self.active().active_mode == QueryMode::Arch,
             },
             LiveActionSpec {
                 id: "new_workspace".into(),
-                label: "➕ 新建WS".into(),
+                label: "新建工作区".into(),
                 primary: false,
             },
             LiveActionSpec {
@@ -1200,12 +1200,12 @@ impl MultiWorkspaceHub {
             },
             LiveActionSpec {
                 id: "select_repo".into(),
-                label: "📂 换库".into(),
+                label: "切换代码库".into(),
                 primary: false,
             },
             LiveActionSpec {
                 id: "fetch_models".into(),
-                label: "🔄 模型".into(),
+                label: "拉取模型".into(),
                 primary: false,
             },
             LiveActionSpec {
@@ -1224,7 +1224,7 @@ impl MultiWorkspaceHub {
             },
             LiveActionSpec {
                 id: "export_svg".into(),
-                label: "✨ 导出SVG".into(),
+                label: "导出 SVG".into(),
                 primary: false,
             },
         ];

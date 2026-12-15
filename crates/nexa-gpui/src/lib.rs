@@ -185,6 +185,7 @@ pub struct ShellViewModel {
     pub active_nav_item: String,
     pub show_inspector: bool,
     pub show_dev_tools: bool,
+    pub show_more_actions: bool,
     pub show_bottom_drawer: bool,
     pub is_dark: bool,
     pub pending_mcp_approval: Option<PendingMcpApproval>,
@@ -277,6 +278,7 @@ impl ShellViewModel {
             active_nav_item,
             show_inspector: true,
             show_dev_tools: false,
+            show_more_actions: false,
             show_bottom_drawer: true,
             is_dark,
             pending_mcp_approval: None,
@@ -1181,47 +1183,48 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     h_flex()
                         .gap_4()
                         .items_center()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(0x56d364))
-                                .child(format!(
-                                    "Frame P95 {:.2}ms / 8.3ms (120Hz)",
-                                    frame_report.p95_us as f64 / 1000.0
-                                )),
-                        )
+                        .when(self.vm.show_dev_tools, |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x22c55e))
+                                    .child(format!(
+                                        "Frame P95 {:.2}ms / 8.3ms (120Hz)",
+                                        frame_report.p95_us as f64 / 1000.0
+                                    )),
+                            )
+                        })
                         .children(right_status),
                 );
 
             let input_bar = h_flex()
-                .px_3()
-                .py_1()
+                .px_4()
+                .py(px(6.0))
                 .gap_3()
                 .items_center()
+                .bg(if self.vm.is_dark { rgb(0x0b0f16) } else { rgb(0xffffff) })
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .flex_1()
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Target:"))
-                        .child(div().flex_1().child(Input::new(&self.connection_input).small())),
+                    h_flex().gap_2().items_center().flex_1().min_w_0()
+                        .child(div().text_xs().flex_shrink_0().text_color(cx.theme().muted_foreground).child("目标"))
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.connection_input).small())),
                 )
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .flex_1()
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Filter:"))
-                        .child(div().flex_1().child(Input::new(&self.filter_input).small())),
+                    h_flex().gap_2().items_center().flex_1().min_w_0()
+                        .child(div().text_xs().flex_shrink_0().text_color(cx.theme().muted_foreground).child("搜索 / 输入"))
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.filter_input).small())),
                 );
 
+            let max_inline = 6usize;
+            let has_overflow = live_actions.len() > max_inline;
+            let visible_count = if self.vm.show_more_actions || !has_overflow { live_actions.len() } else { max_inline };
+            let overflow_count = live_actions.len().saturating_sub(max_inline);
             let mut primary_used = false;
-            let action_strip = h_flex().w_full().min_w_0().flex_wrap().px_3().py(px(6.0)).gap(px(6.0)).items_center()
-                .bg(if self.vm.is_dark { rgb(0x101622) } else { rgb(0xf8fafc) })
+            let action_strip = h_flex().w_full().min_w_0().flex_wrap().px_4().py(px(6.0)).gap(px(6.0)).items_center()
+                .bg(if self.vm.is_dark { rgb(0x0e131d) } else { rgb(0xf8fafc) })
                 .border_b_1().border_color(cx.theme().border)
-                .children(live_actions.iter().map(|act| {
+                .children(live_actions.iter().take(visible_count).map(|act| {
                     let action_id = act.id.clone();
                     let mut btn = Button::new(SharedString::from(format!("live-act-{}", act.id))).small().label(act.label.clone());
                     if act.primary && !primary_used {
@@ -1229,13 +1232,24 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         btn = btn.primary();
                     }
                     btn.on_click(cx.listener(move |this, _, _, cx| { let _ = this.vm.trigger_live_action(&action_id); cx.notify(); }))
-                }));
-            let main_column = v_flex().flex_1().size_full().child(topbar)
+                }))
+                .when(has_overflow, |this| {
+                    let label = if self.vm.show_more_actions { "收起 ▴".to_string() } else { format!("更多 (+{overflow_count}) ▾") };
+                    this.child(
+                        Button::new("toggle-more-actions").small().label(label)
+                            .on_click(cx.listener(|this, _, _, cx| { this.vm.show_more_actions = !this.vm.show_more_actions; cx.notify(); })),
+                    )
+                });
+            let main_column = v_flex().flex_1().size_full()
+                .bg(if self.vm.is_dark { rgb(0x0b0f16) } else { rgb(0xf8fafc) })
+                .child(topbar)
                 .when(self.vm.show_dev_tools, |this| this.child(dev_drawer))
-                .child(h_flex().w_full().min_w_0().px_3().py(px(4.0)).items_center().border_b_1().border_color(cx.theme().border).child(div().min_w_0().child(tab_bar)))
+                .when(collapsed, |this| {
+                    this.child(h_flex().w_full().min_w_0().px_4().py(px(4.0)).items_center().border_b_1().border_color(cx.theme().border).child(div().min_w_0().child(tab_bar)))
+                })
                 .when(!live_actions.is_empty(), |this| this.child(action_strip))
                 .child(input_bar)
-                .child(div().flex_1().min_h_0().p_3().flex().flex_col().child(body))
+                .child(div().flex_1().min_h_0().p_4().flex().flex_col().child(body))
                 .child(status_bar);
 
             let workspace_split = if collapsed {

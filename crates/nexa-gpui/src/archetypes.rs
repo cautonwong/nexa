@@ -975,8 +975,6 @@ fn render_live_data_view(
     let filtered = data.filtered_rows();
     let total_rows = data.rows.len();
     let visible_rows = filtered.len();
-    let hint_bg = if is_dark { 0x1e293b } else { 0xe2e8f0 };
-    let hint_fg = if is_dark { 0x94a3b8 } else { 0x334155 };
     let mut all_cards = Vec::new();
     if data.contextual_inspector.is_none() {
         if let Some(sel) = data.selected_row_card() {
@@ -991,34 +989,20 @@ fn render_live_data_view(
         !up.contains("MCP") && !up.contains("GOVERNANCE") && !up.contains("CLI EQUIVALENT")
     }).cloned());
 
-    let mut center_col = v_flex()
-        .flex_1()
-        .p_3()
-        .gap_2()
-        .rounded_lg()
-        .border_1()
-        .border_color(border_col)
-        .bg(rgb(surface))
-        .overflow_hidden()
+    let mut center_col = v_flex().flex_1().rounded_lg().border_1().border_color(border_col).bg(rgb(surface)).overflow_hidden()
         .child(
-            h_flex()
-                .min_w_0()
-                .flex_wrap()
-                .gap_2()
-                .justify_between()
-                .items_center()
-                .child(div().min_w_0().child(section_title(data.header_subtitle.clone(), muted)))
+            h_flex().min_w_0().px_4().py_3().gap_3().justify_between().items_center().border_b_1().border_color(border_col)
+                .child(div().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(data.header_subtitle.clone()))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(badge(format!("{visible_rows} / {total_rows}"), hint_bg, hint_fg))
-                        .child(badge("⌘K", hint_bg, hint_fg))
-                        .child(badge(data.status_badge.clone(), if is_dark { 0x14532d } else { 0xdcfce7 }, if is_dark { 0x86efac } else { 0x166534 })),
+                    h_flex().gap_3().flex_shrink_0().items_center()
+                        .child(div().text_xs().text_color(muted).child(format!("{visible_rows} / {total_rows}")))
+                        .child(h_flex().gap(px(6.0)).items_center()
+                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(0x22c55e)))
+                            .child(div().text_xs().text_color(muted).child(data.status_badge.clone()))),
                 ),
         );
 
-    let is_workspace_tabs = data.tab_titles.iter().any(|t| t.contains("📂"));
+    let is_workspace_tabs = data.tab_titles.iter().any(|t| t.contains("📂") || t.contains("➕") || t.contains("收件箱"));
     if !is_workspace_tabs && active_tab_index == 1 && (!all_cards.is_empty() || data.contextual_inspector.is_some()) {
         if let Some(ref model) = data.contextual_inspector {
             center_col = center_col.child(render_contextual_inspector_card(
@@ -1169,31 +1153,35 @@ fn render_live_data_view(
                             .id(SharedString::from(format!("live-row-{idx}")))
                             .cursor_pointer()
                             .w_full()
-                            .h(px(42.0))
+                            .h(px(44.0))
                             .min_w_0()
-                            .px_3()
+                            .px_4()
                             .gap_3()
                             .items_center()
                             .overflow_hidden()
                             .border_b_1()
                             .border_color(border_col)
                             .bg(rgb(bg))
-                            .hover(move |s| s.bg(rgb(if is_dark { 0x1b2638 } else { 0xf1f5f9 })))
-                            .child(div().w(px(2.0)).h(px(22.0)).flex_shrink_0().rounded_xs().bg(rgb(accent)))
+                            .hover(move |s| s.bg(rgb(if is_dark { 0x172133 } else { 0xf1f5f9 })))
+                            .child(div().w(px(2.0)).h(px(20.0)).flex_shrink_0().rounded_xs().bg(rgb(accent)))
                             .child(div().w(px(64.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(rgb(0x60a5fa)).child(row.key.clone()))
                             .child(div().flex_1().min_w_0().overflow_hidden().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
-                            .child(div().w(px(148.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(muted).child(row.value.clone()))
+                            .child(div().w(px(152.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(muted).child(row.value.clone()))
                             .when_some(row.tag.clone(), |this, t| {
-                                let (tbg, tfg) = if t.contains("ALARM") || t.contains("SPIKE") || t.contains("ERROR") || t.contains("BREACH") {
-                                    (0x3f1519, 0xef4444)
+                                let dot_col = if t.contains("ALARM") || t.contains("SPIKE") || t.contains("ERROR") || t.contains("BREACH") {
+                                    0xef4444
                                 } else if row.highlight || t.contains("WARN") || t.contains("RISK") {
-                                    (0x3a2810, 0xf59e0b)
+                                    0xf59e0b
                                 } else if t.contains("OK") || t.contains("MET") || t.contains("PASS") || t.contains("RESOLVED") {
-                                    (0x103020, 0x22c55e)
+                                    0x22c55e
                                 } else {
-                                    (0x1b2638, 0x9aa7b8)
+                                    0x6b7788
                                 };
-                                this.child(div().flex_shrink_0().overflow_hidden().child(badge(t, tbg, tfg)))
+                                this.child(
+                                    h_flex().w(px(96.0)).flex_shrink_0().gap(px(6.0)).items_center().overflow_hidden()
+                                        .child(div().w(px(6.0)).h(px(6.0)).flex_shrink_0().rounded_full().bg(rgb(dot_col)))
+                                        .child(div().min_w_0().truncate().text_xs().text_color(muted).child(t)),
+                                )
                             });
                         if let Some(cb) = cb {
                             row_el = row_el.on_click(move |_ev, window, cx| {
@@ -1208,7 +1196,21 @@ fn render_live_data_view(
         .flex_1()
         .size_full();
 
-        center_col = center_col.child(div().flex_1().min_h(px(160.0)).flex().flex_col().child(vlist));
+        let col_hdr = h_flex().w_full().h(px(30.0)).px_4().gap_3().items_center()
+            .bg(rgb(if is_dark { 0x0d121c } else { 0xf1f5f9 })).border_b_1().border_color(border_col)
+            .child(div().w(px(2.0)).flex_shrink_0())
+            .child(div().w(px(64.0)).flex_shrink_0().text_xs().text_color(muted).child("编号"))
+            .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("名称 / 主题"))
+            .child(div().w(px(152.0)).flex_shrink_0().text_xs().text_color(muted).child("摘要"))
+            .child(div().w(px(96.0)).flex_shrink_0().text_xs().text_color(muted).child("状态"));
+        center_col = center_col.child(col_hdr).child(if row_count == 0 {
+            v_flex().flex_1().items_center().justify_center().gap_1().p_6()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("暂无匹配记录"))
+                .child(div().text_xs().text_color(muted).child("清空上方搜索词或切换筛选条件"))
+                .into_any_element()
+        } else {
+            div().flex_1().min_h(px(160.0)).flex().flex_col().child(vlist).into_any_element()
+        });
     }
 
     let main_pane: AnyElement = if show_bottom && !data.bottom_log_lines.is_empty() {
@@ -1238,38 +1240,30 @@ fn render_live_data_view(
     };
 
     if show_inspector && (!all_cards.is_empty() || data.contextual_inspector.is_some()) {
-        let mut inspector = v_flex()
-            .id("live-inspector-scroll")
-            .size_full()
-            .p_3()
-            .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(border_col)
-            .bg(rgb(surface))
-            .overflow_y_scroll();
+        let mut inspector = v_flex().id("live-inspector-scroll").size_full().p_4().gap_3()
+            .rounded_lg().border_1().border_color(border_col)
+            .bg(rgb(if is_dark { 0x0e131d } else { 0xffffff })).overflow_y_scroll();
 
         if let Some(ref model) = data.contextual_inspector {
             inspector = inspector.child(render_contextual_inspector_card(
-                model, row_bg, code_bg, border_col, muted, show_dev_tools,
+                model, surface, code_bg, border_col, muted, show_dev_tools,
             ));
         }
 
         inspector = inspector.children(all_cards.iter().map(|card| {
             v_flex()
-                .p_3()
+                .pt_3()
+                .pb_2()
                 .gap_2()
-                .rounded_md()
-                .border_1()
+                .border_t_1()
                 .border_color(border_col)
-                .bg(rgb(row_bg))
                 .child(
                     h_flex().min_w_0().gap_2().justify_between().items_center()
                         .child(div().min_w_0().truncate().child(section_title(card.title.clone(), muted)))
-                        .child(div().flex_shrink_0().child(badge(card.badge.clone(), if is_dark { 0x1b2638 } else { 0xdbeafe }, if is_dark { 0x9aa7b8 } else { 0x1e40af }))),
+                        .child(div().flex_shrink_0().text_xs().text_color(muted).child(card.badge.clone())),
                 )
                 .children(card.rows.iter().map(|(k, v)| {
-                    h_flex().min_w_0().gap_2().justify_between().text_xs()
+                    h_flex().min_w_0().gap_3().justify_between().text_xs()
                         .child(div().text_color(muted).flex_shrink_0().child(k.clone()))
                         .child(div().min_w_0().overflow_hidden().truncate().font_weight(FontWeight::MEDIUM).child(v.clone()))
                 }))

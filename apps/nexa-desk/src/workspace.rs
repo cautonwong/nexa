@@ -471,105 +471,37 @@ impl DeskWorkspace {
             ),
             status_badge: format!("SLA {:.0}% · {ai_badge}", sla_pct),
             tab_titles: vec![
-                "📥 Shared Inbox".into(),
-                "💬 Live Chat Widget".into(),
-                "📚 Help Center KB".into(),
-                "📊 CSAT & SLA".into(),
-                "🔗 Webhooks & Audit".into(),
+                "收件箱".into(),
+                "实时客服挂件".into(),
+                "帮助中心 KB".into(),
+                "CSAT 与 SLA".into(),
+                "Webhooks 审计".into(),
             ],
             actions: vec![
-                LiveActionSpec {
-                    id: "filter_all".into(),
-                    label: "📥 全部".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "filter_open".into(),
-                    label: "🟢 Open".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "filter_sla".into(),
-                    label: "🔴 SLA告警".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "next_ticket".into(),
-                    label: "⬇️ 切换工单".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "reply_public".into(),
-                    label: "💬 发送回复".into(),
-                    primary: true,
-                },
-                LiveActionSpec {
-                    id: "reply_note".into(),
-                    label: "🔒 内部备注".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "copilot_draft".into(),
-                    label: "🤖 AI起草回复".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "copilot_summary".into(),
-                    label: "📝 AI总结工单".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "apply_macro".into(),
-                    label: "⚡ 执行宏".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "auto_assign".into(),
-                    label: "🎯 自动分配".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "snooze_ticket".into(),
-                    label: "😴 Snooze".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "resolve_ticket".into(),
-                    label: "✅ 解决工单".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "record_csat".into(),
-                    label: "⭐ 记录CSAT 5★".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "open_widget".into(),
-                    label: "🌐 打开LiveChat".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "fetch_models".into(),
-                    label: "🔄 拉取模型".into(),
-                    primary: false,
-                },
-                LiveActionSpec {
-                    id: "cycle_model".into(),
-                    label: format!("🔽 {}", self.ai_config.model),
-                    primary: false,
-                },
+                LiveActionSpec { id: "reply_public".into(), label: "发送回复".into(), primary: true },
+                LiveActionSpec { id: "reply_note".into(), label: "内部备注".into(), primary: false },
+                LiveActionSpec { id: "filter_all".into(), label: "全部".into(), primary: false },
+                LiveActionSpec { id: "filter_open".into(), label: "处理中".into(), primary: false },
+                LiveActionSpec { id: "filter_sla".into(), label: "SLA 告警".into(), primary: false },
+                LiveActionSpec { id: "copilot_draft".into(), label: "AI 起草".into(), primary: false },
+                LiveActionSpec { id: "copilot_summary".into(), label: "AI 总结".into(), primary: false },
+                LiveActionSpec { id: "next_ticket".into(), label: "下一工单".into(), primary: false },
+                LiveActionSpec { id: "apply_macro".into(), label: "执行宏".into(), primary: false },
+                LiveActionSpec { id: "auto_assign".into(), label: "自动分配".into(), primary: false },
+                LiveActionSpec { id: "snooze_ticket".into(), label: "暂挂".into(), primary: false },
+                LiveActionSpec { id: "resolve_ticket".into(), label: "解决工单".into(), primary: false },
+                LiveActionSpec { id: "record_csat".into(), label: "记录 5★".into(), primary: false },
+                LiveActionSpec { id: "open_widget".into(), label: "打开 LiveChat".into(), primary: false },
+                LiveActionSpec { id: "fetch_models".into(), label: "拉取模型".into(), primary: false },
+                LiveActionSpec { id: "cycle_model".into(), label: format!("模型: {}", self.ai_config.model), primary: false },
                 LiveActionSpec {
                     id: "toggle_ai".into(),
-                    label: if self.ai_config.enabled {
-                        "🤖 AI: ON".into()
-                    } else {
-                        "⚡ AI: LOCAL".into()
-                    },
+                    label: if self.ai_config.enabled { "AI: 开启".into() } else { "AI: 本地".into() },
                     primary: false,
                 },
             ],
             filter_query: self.search_query.clone(),
-            chart_title: Some("📊 Agent Capacity & Workload (Auto-Assign skips Away/Offline)".into()),
+            chart_title: Some("坐席负载分布".into()),
             chart_badge: Some(format!("CSAT {:.1}★ · SLA {:.0}%", csat_avg, sla_pct)),
             waveform_summary: Some(format!(
                 "🎧 {} [{}] · DB: {} · Widget: {}/widget",
