@@ -343,6 +343,45 @@ impl LocalFirstStore {
         Ok(())
     }
 
+    /// Re-records a pushed remote entry into this hub's changelog using the hub's authoritative
+    /// current document state (`kind`, `payload`, `hlc`), skipping losing LWW entries.
+    pub fn record_authoritative_replicated_entry(
+        &self,
+        entry: &ChangeEntry,
+        strategy: MergeStrategy,
+    ) -> anyhow::Result<bool> {
+        let guard = self.inner.lock().expect("sync lock poisoned");
+        let row: Option<(Option<String>, i64, String)> = guard
+            .conn
+            .query_row(
+                "SELECT payload, deleted, hlc FROM _nexa_lf_docs WHERE collection = ?1 AND doc_id = ?2",
+                params![entry.collection, entry.doc_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((payload_raw, deleted, current_hlc_str)) = row else {
+            return Ok(false);
+        };
+        let entry_hlc_str = entry.hlc.encode();
+        if matches!(strategy, MergeStrategy::LastWriteWins) && entry_hlc_str != current_hlc_str {
+            return Ok(false);
+        }
+        let kind_str = if deleted == 1 { "delete" } else { "upsert" };
+        guard.conn.execute(
+            "INSERT OR IGNORE INTO _nexa_lf_changelog (op_id, collection, doc_id, kind, payload, hlc)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                entry.op_id,
+                entry.collection,
+                entry.doc_id,
+                kind_str,
+                payload_raw,
+                current_hlc_str
+            ],
+        )?;
+        Ok(true)
+    }
+
     /// Exports all local changes strictly after `since_seq`.
     pub fn pull_changes_since(&self, since_seq: i64) -> anyhow::Result<SyncBatch> {
         let guard = self.inner.lock().expect("sync lock poisoned");

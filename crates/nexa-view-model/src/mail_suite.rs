@@ -727,11 +727,7 @@ Subject: {}
                     }
                 } else if let Some(id_str) = action_id.strip_prefix("mail:archive:") {
                     let id: i64 = id_str.parse().map_err(|_| "Invalid message id".to_string())?;
-                    if let Some(m) = self.messages.iter_mut().find(|m| m.id == id) {
-                        m.folder = "ARCHIVE".into();
-                        m.unread = false;
-                    }
-                    self.recompute_counts();
+                    self.move_message_to_folder(id, "ARCHIVE");
                     format!("Archived message #{id}")
                 } else if let Some(id_str) = action_id.strip_prefix("mail:toggle-read:") {
                     let id: i64 = id_str.parse().map_err(|_| "Invalid message id".to_string())?;
@@ -749,19 +745,11 @@ Subject: {}
                     }
                 } else if let Some(id_str) = action_id.strip_prefix("mail:snooze:") {
                     let id: i64 = id_str.parse().map_err(|_| "Invalid message id".to_string())?;
-                    if let Some(m) = self.messages.iter_mut().find(|m| m.id == id) {
-                        m.folder = "SNOOZED".into();
-                        m.unread = false;
-                    }
-                    self.recompute_counts();
+                    self.move_message_to_folder(id, "SNOOZED");
                     format!("Snoozed message #{id} until tomorrow 09:00")
                 } else if let Some(id_str) = action_id.strip_prefix("mail:delete:") {
                     let id: i64 = id_str.parse().map_err(|_| "Invalid message id".to_string())?;
-                    if let Some(m) = self.messages.iter_mut().find(|m| m.id == id) {
-                        m.folder = "TRASH".into();
-                        m.unread = false;
-                    }
-                    self.recompute_counts();
+                    self.move_message_to_folder(id, "TRASH");
                     format!("Moved message #{id} to Trash")
                 } else if let Some(id_str) = action_id.strip_prefix("mail:load-images:") {
                     let id: i64 = id_str.parse().map_err(|_| "Invalid message id".to_string())?;
@@ -852,6 +840,32 @@ Subject: {}
             });
         }
         self.active_tab_id = id.to_string();
+    }
+
+    fn move_message_to_folder(&mut self, id: i64, target_folder: &str) {
+        let was_selected = self.selected_message_id == Some(id);
+        let prev_pos = if was_selected {
+            self.visible_messages("")
+                .iter()
+                .position(|m| m.id == id)
+        } else {
+            None
+        };
+        if let Some(m) = self.messages.iter_mut().find(|m| m.id == id) {
+            m.folder = target_folder.into();
+            m.unread = false;
+        }
+        if was_selected {
+            let visible_after: Vec<i64> = self.visible_messages("").iter().map(|m| m.id).collect();
+            self.selected_message_id = if visible_after.is_empty() {
+                None
+            } else if let Some(pos) = prev_pos {
+                visible_after.get(pos).or_else(|| visible_after.last()).copied()
+            } else {
+                visible_after.first().copied()
+            };
+        }
+        self.recompute_counts();
     }
 
     fn close_tab(&mut self, tab_id: &str) {

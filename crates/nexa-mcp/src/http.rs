@@ -18,6 +18,101 @@ use serde_json::Value;
 use crate::protocol::{JsonRpcRequest, JsonRpcResponse};
 use crate::transport::{McpTransport, McpTransportError, StreamableHttpConfig};
 
+const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+fn contains_crlf(s: &str) -> bool {
+    s.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0')
+}
+
+/// Strictly validates that `url` is an `http://` loopback URL (`localhost`, `127.0.0.1`, or `[::1]`)
+/// with no `@` userinfo, optional valid `:u16` port, and optional `/...` path.
+pub(crate) fn is_strict_loopback_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.len() < 7
+        || !trimmed[..7].eq_ignore_ascii_case("http://")
+        || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return false;
+    }
+    let rest = &trimmed[7..];
+    let split_idx = rest.find(['/', '?', '#']);
+    let (authority, tail) = match split_idx {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if !tail.is_empty() && !tail.starts_with('/') {
+        return false;
+    }
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if authority.starts_with('[') {
+        let Some(close) = authority.find(']') else {
+            return false;
+        };
+        let host = &authority[..=close];
+        let after = &authority[close + 1..];
+        let port_ok = if after.is_empty() {
+            true
+        } else if let Some(p) = after.strip_prefix(':') {
+            !p.is_empty() && p.parse::<u16>().is_ok()
+        } else {
+            false
+        };
+        host.eq_ignore_ascii_case("[::1]") && port_ok
+    } else if let Some((h, p)) = authority.split_once(':') {
+        !p.contains(':')
+            && !p.is_empty()
+            && p.parse::<u16>().is_ok()
+            && (h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1")
+    } else {
+        authority.eq_ignore_ascii_case("localhost") || authority == "127.0.0.1"
+    }
+}
+
+/// Strictly validates that `url` is an `https://` URL with a non-empty host, no `@` userinfo,
+/// and an optional valid `:u16` port.
+pub(crate) fn is_strict_https_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.len() < 8
+        || !trimmed[..8].eq_ignore_ascii_case("https://")
+        || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return false;
+    }
+    let rest = &trimmed[8..];
+    let split_idx = rest.find(['/', '?', '#']);
+    let (authority, tail) = match split_idx {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if !tail.is_empty() && !tail.starts_with('/') {
+        return false;
+    }
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if authority.starts_with('[') {
+        let Some(close) = authority.find(']') else {
+            return false;
+        };
+        let host = &authority[1..close];
+        let after = &authority[close + 1..];
+        let port_ok = if after.is_empty() {
+            true
+        } else if let Some(p) = after.strip_prefix(':') {
+            !p.is_empty() && p.parse::<u16>().is_ok()
+        } else {
+            false
+        };
+        !host.is_empty() && port_ok
+    } else if let Some((h, p)) = authority.split_once(':') {
+        !h.is_empty() && !p.contains(':') && !p.is_empty() && p.parse::<u16>().is_ok()
+    } else {
+        !authority.is_empty()
+    }
+}
+
 /// Real HTTP/1.1 + SSE Streamable HTTP MCP client transport.
 pub struct StreamableHttpMcpTransport {
     host: String,
@@ -44,13 +139,65 @@ impl StreamableHttpMcpTransport {
             Some((hp, p)) => (hp, format!("/{p}")),
             None => (stripped, "/".to_string()),
         };
-        let (host, port) = match host_port.rsplit_once(':') {
-            Some((h, p)) => (
-                h.to_string(),
+        if host_port.is_empty() || host_port.contains('@') || contains_crlf(host_port) {
+            return Err(McpTransportError::Io(format!(
+                "invalid HTTP authority in {}",
+                config.endpoint_url
+            )));
+        }
+        if contains_crlf(&path) {
+            return Err(McpTransportError::Io("invalid CR/LF in HTTP request path".into()));
+        }
+        if let Some(ref sid) = config.session_id {
+            if contains_crlf(sid) {
+                return Err(McpTransportError::Io("invalid CR/LF in Mcp-Session-Id".into()));
+            }
+        }
+        for (k, v) in &config.headers {
+            if k.is_empty() || k.contains(':') || contains_crlf(k) || contains_crlf(v) {
+                return Err(McpTransportError::Io(format!(
+                    "invalid HTTP header `{k}`"
+                )));
+            }
+        }
+
+        let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
+            let (h, after) = rest.split_once(']').ok_or_else(|| {
+                McpTransportError::Io(format!("malformed IPv6 host in {host_port}"))
+            })?;
+            if h.is_empty() {
+                return Err(McpTransportError::Io(format!(
+                    "empty IPv6 host in {host_port}"
+                )));
+            }
+            let port = if after.is_empty() {
+                80
+            } else if let Some(p) = after.strip_prefix(':') {
                 p.parse::<u16>()
-                    .map_err(|_| McpTransportError::Io(format!("invalid port in {host_port}")))?,
-            ),
-            None => (host_port.to_string(), 80),
+                    .map_err(|_| McpTransportError::Io(format!("invalid port in {host_port}")))?
+            } else {
+                return Err(McpTransportError::Io(format!(
+                    "invalid IPv6 authority {host_port}"
+                )));
+            };
+            (format!("[{h}]"), port)
+        } else {
+            match host_port.rsplit_once(':') {
+                Some((h, p)) => {
+                    if h.is_empty() {
+                        return Err(McpTransportError::Io(format!(
+                            "empty host in {host_port}"
+                        )));
+                    }
+                    (
+                        h.to_string(),
+                        p.parse::<u16>().map_err(|_| {
+                            McpTransportError::Io(format!("invalid port in {host_port}"))
+                        })?,
+                    )
+                }
+                None => (host_port.to_string(), 80),
+            }
         };
         Ok(Self {
             host,
@@ -70,6 +217,16 @@ impl StreamableHttpMcpTransport {
 
 impl McpTransport for StreamableHttpMcpTransport {
     fn request(&self, method: &str, params: Option<Value>) -> Result<Value, McpTransportError> {
+        if contains_crlf(method) {
+            return Err(McpTransportError::Io("invalid CR/LF in Mcp-Method".into()));
+        }
+        let sid = self.session_id();
+        if let Some(ref s) = sid {
+            if contains_crlf(s) {
+                return Err(McpTransportError::Io("invalid CR/LF in Mcp-Session-Id".into()));
+            }
+        }
+
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = JsonRpcRequest::new(id, method, params);
         let body = serde_json::to_string(&req)
@@ -89,7 +246,7 @@ impl McpTransport for StreamableHttpMcpTransport {
             method,
             body.len()
         );
-        if let Some(sid) = self.session_id() {
+        if let Some(sid) = sid {
             raw_req.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
         }
         for (k, v) in &self.headers {
@@ -131,6 +288,11 @@ impl McpTransport for StreamableHttpMcpTransport {
         }
 
         if let Some(sid) = resp_headers.get("mcp-session-id") {
+            if contains_crlf(sid) {
+                return Err(McpTransportError::Io(
+                    "invalid CR/LF in response Mcp-Session-Id".into(),
+                ));
+            }
             *self.session_id.lock().expect("session lock poisoned") = Some(sid.clone());
         }
 
@@ -144,17 +306,28 @@ impl McpTransport for StreamableHttpMcpTransport {
             .get("content-length")
             .and_then(|v| v.parse::<usize>().ok())
         {
+            if len > MAX_HTTP_BODY_BYTES {
+                return Err(McpTransportError::Io(format!(
+                    "HTTP Content-Length {len} exceeds {MAX_HTTP_BODY_BYTES} byte limit"
+                )));
+            }
             let mut buf = vec![0u8; len];
             reader
                 .read_exact(&mut buf)
                 .map_err(|e| McpTransportError::Io(e.to_string()))?;
             String::from_utf8_lossy(&buf).into_owned()
         } else {
-            let mut buf = String::new();
+            let mut buf = Vec::new();
             reader
-                .read_to_string(&mut buf)
+                .take((MAX_HTTP_BODY_BYTES as u64).saturating_add(1))
+                .read_to_end(&mut buf)
                 .map_err(|e| McpTransportError::Io(e.to_string()))?;
-            buf
+            if buf.len() > MAX_HTTP_BODY_BYTES {
+                return Err(McpTransportError::Io(format!(
+                    "HTTP response body exceeds {MAX_HTTP_BODY_BYTES} byte limit"
+                )));
+            }
+            String::from_utf8_lossy(&buf).into_owned()
         };
 
         if !(200..300).contains(&status_code) {
@@ -191,14 +364,28 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<String, McpTransportE
     let mut out = Vec::new();
     loop {
         let mut size_line = String::new();
-        reader
+        let n = reader
             .read_line(&mut size_line)
             .map_err(|e| McpTransportError::Io(e.to_string()))?;
+        if n == 0 {
+            return Err(McpTransportError::Io(
+                "unexpected EOF in chunked HTTP response".into(),
+            ));
+        }
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_hex, 16)
             .map_err(|_| McpTransportError::Io(format!("invalid chunk size: {size_line}")))?;
         if size == 0 {
             break;
+        }
+        let new_total = out
+            .len()
+            .checked_add(size)
+            .ok_or_else(|| McpTransportError::Io("chunked HTTP body size overflow".into()))?;
+        if new_total > MAX_HTTP_BODY_BYTES {
+            return Err(McpTransportError::Io(format!(
+                "chunked HTTP response exceeds {MAX_HTTP_BODY_BYTES} byte limit"
+            )));
         }
         let mut chunk = vec![0u8; size];
         reader
@@ -225,12 +412,11 @@ fn extract_sse_json_payload(body: &str) -> Option<String> {
     last_data
 }
 
-
 /// MCP 2026-07-28 Streamable HTTP anti-DNS-rebinding `Origin` validator.
 ///
 /// Allows requests without an `Origin` header (native desktop/CLI clients), and verifies any
-/// present `Origin` strictly matches loopback (`http://127.0.0.1` / `http://localhost`) or an
-/// explicitly allowlisted origin; otherwise returns HTTP 403 error message.
+/// present `Origin` strictly matches loopback (`http://127.0.0.1` / `http://localhost` / `http://[::1]`)
+/// or an explicitly allowlisted origin; otherwise returns HTTP 403 error message.
 pub fn validate_streamable_http_origin(
     origin: Option<&str>,
     allowed_origins: &[&str],
@@ -238,14 +424,7 @@ pub fn validate_streamable_http_origin(
     let Some(raw) = origin.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    let lower = raw.to_ascii_lowercase();
-    let is_loopback = lower == "http://127.0.0.1"
-        || lower.starts_with("http://127.0.0.1:")
-        || lower == "http://localhost"
-        || lower.starts_with("http://localhost:")
-        || lower == "http://[::1]"
-        || lower.starts_with("http://[::1]:");
-    if is_loopback
+    if is_strict_loopback_http_url(raw)
         || allowed_origins
             .iter()
             .any(|a| a.eq_ignore_ascii_case(raw))
@@ -258,14 +437,25 @@ pub fn validate_streamable_http_origin(
     }
 }
 
-/// Enforces MCP 2026-07-28 local server bind-address policy (`127.0.0.1`, `[::1]`, or `localhost`).
+/// Enforces MCP 2026-07-28 local server bind-address policy (`127.0.0.1`, `::1`, `[::1]`, or `localhost`).
 pub fn ensure_loopback_bind_addr(addr: &str) -> Result<(), String> {
-    let host = addr
-        .rsplit_once(':')
-        .map(|(h, _)| h)
-        .unwrap_or(addr)
-        .trim();
-    if matches!(host, "127.0.0.1" | "::1" | "[::1]" | "localhost") {
+    let trimmed = addr.trim();
+    if trimmed == "::1" || trimmed == "[::1]" {
+        return Ok(());
+    }
+    if let Some(rest) = trimmed.strip_prefix("[::1]:") {
+        if !rest.is_empty() && rest.parse::<u16>().is_ok() {
+            return Ok(());
+        }
+        return Err(format!(
+            "refusing invalid local MCP bind address `{addr}` (must bind 127.0.0.1 or [::1])"
+        ));
+    }
+    let (host, port_ok) = match trimmed.split_once(':') {
+        Some((h, p)) => (h, !p.is_empty() && p.parse::<u16>().is_ok()),
+        None => (trimmed, true),
+    };
+    if port_ok && (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")) {
         Ok(())
     } else {
         Err(format!(
@@ -409,11 +599,36 @@ mod tests {
     fn mcp_2026_07_28_origin_loopback_and_rfc8707_security_guards() {
         assert!(validate_streamable_http_origin(None, &[]).is_ok());
         assert!(validate_streamable_http_origin(Some("http://127.0.0.1:8787"), &[]).is_ok());
+        assert!(validate_streamable_http_origin(Some("http://[::1]:8787"), &[]).is_ok());
+        assert!(validate_streamable_http_origin(Some("http://localhost"), &[]).is_ok());
         assert!(validate_streamable_http_origin(Some("https://evil.example"), &[]).is_err());
+        assert!(validate_streamable_http_origin(Some("http://127.0.0.1:80@evil.com"), &[]).is_err());
+        assert!(validate_streamable_http_origin(Some("http://localhost.evil.com"), &[]).is_err());
         assert!(validate_streamable_http_origin(Some("https://trusted.nexa.dev"), &["https://trusted.nexa.dev"]).is_ok());
 
         assert!(ensure_loopback_bind_addr("127.0.0.1:9090").is_ok());
+        assert!(ensure_loopback_bind_addr("::1").is_ok());
+        assert!(ensure_loopback_bind_addr("[::1]").is_ok());
+        assert!(ensure_loopback_bind_addr("[::1]:9090").is_ok());
         assert!(ensure_loopback_bind_addr("0.0.0.0:9090").is_err());
+
+        // IPv6 loopback URL parsing & CRLF injection guard
+        let ipv6 = StreamableHttpMcpTransport::new(StreamableHttpConfig {
+            endpoint_url: "http://[::1]/mcp".into(),
+            headers: HashMap::new(),
+            session_id: None,
+        })
+        .unwrap();
+        assert_eq!(ipv6.host, "[::1]");
+        assert_eq!(ipv6.port, 80);
+        assert_eq!(ipv6.path, "/mcp");
+
+        assert!(StreamableHttpMcpTransport::new(StreamableHttpConfig {
+            endpoint_url: "http://127.0.0.1:8080/mcp\r\nX-Evil: 1".into(),
+            headers: HashMap::new(),
+            session_id: None,
+        })
+        .is_err());
 
         assert!(validate_rfc8707_resource_indicator("https://mcp.nexa.dev/v1/", "https://mcp.nexa.dev/v1").is_ok());
         assert!(validate_rfc8707_resource_indicator("https://other.api", "https://mcp.nexa.dev/v1").is_err());

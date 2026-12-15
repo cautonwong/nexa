@@ -13,7 +13,7 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     ("nexa-storage", &[]),
     ("nexa-workspace", &["nexa-core"]),
     ("nexa-view-model", &["nexa-core"]),
-    ("nexa-plugin", &["nexa-workspace"]),
+    ("nexa-plugin", &["nexa-core", "nexa-workspace"]),
     (
         "nexa-gpui",
         &["nexa-command", "nexa-core", "nexa-theme", "nexa-view-model", "nexa-workspace"],
@@ -36,7 +36,7 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
         ],
     ),
     // Tier-2 embeddable feature crates: may depend ONLY on Tier-3 `crates/*`, NEVER on sibling features or `apps/*`.
-    ("nexa-feature-mail-view", &["nexa-core", "nexa-view-model"]),
+    ("nexa-feature-mail-view", &["nexa-view-model"]),
     (
         "nexa-cli",
         &[
@@ -53,9 +53,19 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     ("nexa-binary-inspector", &["nexa-sdk"]),
     ("nexa-data-studio", &["nexa-sdk"]),
     ("nexa-how-why", &["nexa-sdk"]),
+    ("nexa-desk", &["nexa-sdk"]),
     ("nexa-agent-mission-control", &["nexa-sdk"]),
     ("nexa-mail", &["nexa-sdk", "nexa-feature-mail-view"]),
 ];
+
+fn is_dependency_section(header: &str) -> bool {
+    let inner = header.trim_start_matches('[').trim_end_matches(']').trim();
+    matches!(inner, "dependencies" | "dev-dependencies" | "build-dependencies")
+        || (inner.starts_with("target.")
+            && (inner.ends_with(".dependencies")
+                || inner.ends_with(".dev-dependencies")
+                || inner.ends_with(".build-dependencies")))
+}
 
 fn parse_dependencies(toml_text: &str) -> Vec<String> {
     let mut deps = Vec::new();
@@ -66,7 +76,7 @@ fn parse_dependencies(toml_text: &str) -> Vec<String> {
             continue;
         }
         if line.starts_with('[') {
-            in_deps = line == "[dependencies]";
+            in_deps = is_dependency_section(line);
             continue;
         }
         if in_deps {

@@ -135,7 +135,7 @@ pub fn import_dtcg_json(doc: &Value) -> Result<DtcgThemePackage, String> {
 
 fn parse_rgb(hex: &str) -> Option<(u8, u8, u8)> {
     let h = hex.trim().trim_start_matches('#');
-    if h.len() != 6 {
+    if !h.is_ascii() || h.len() != 6 {
         return None;
     }
     let r = u8::from_str_radix(&h[0..2], 16).ok()?;
@@ -209,5 +209,12 @@ mod tests {
 
         let restored = import_dtcg_json(&dtcg_json).unwrap();
         assert_eq!(restored, pkg);
+    }
+
+    #[test]
+    fn parse_rgb_rejects_non_ascii_hex_without_panicking() {
+        assert_eq!(parse_rgb("#你好"), None);
+        let base = ThemeTokens::default_dark();
+        assert!(derive_from_system_accent(&base, "#你好", false).is_err());
     }
 }

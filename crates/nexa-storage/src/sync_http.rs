@@ -13,6 +13,9 @@ use std::time::Duration;
 
 use crate::sync::{ApplyReport, LocalFirstStore, MergeStrategy, SyncBatch};
 
+/// Maximum HTTP sync payload size accepted by server and client (32 MiB).
+pub const MAX_SYNC_BODY_BYTES: usize = 32 * 1024 * 1024;
+
 /// Embedded HTTP/1.1 sync hub backed by a `LocalFirstStore`.
 pub struct SyncHttpServer {
     addr: SocketAddr,
@@ -85,6 +88,7 @@ fn handle_sync_connection(
     let target = parts.next().unwrap_or("/");
 
     let mut content_len = 0usize;
+    let mut payload_too_large = false;
     loop {
         let mut h = String::new();
         let n = reader.read_line(&mut h)?;
@@ -94,43 +98,56 @@ fn handle_sync_connection(
         if let Some((k, v)) = h.split_once(':')
             && k.trim().eq_ignore_ascii_case("content-length")
         {
-            content_len = v.trim().parse().unwrap_or(0);
+            match v.trim().parse::<usize>() {
+                Ok(len) if len <= MAX_SYNC_BODY_BYTES => content_len = len,
+                _ => payload_too_large = true,
+            }
         }
     }
 
-    let (status, resp_body) = match method {
-        "POST" if target == "/sync/push" => {
-            let mut body = vec![0u8; content_len];
-            reader.read_exact(&mut body)?;
-            let batch: SyncBatch = serde_json::from_slice(&body)?;
-            let report = store.apply_remote_batch(&batch, strategy)?;
-            // Also re-export pushed entries into hub changelog so other peers can pull them.
-            for entry in &batch.entries {
-                if let Some(val) = store.get(&entry.collection, &entry.doc_id)? {
-                    let _ = store.record_replicated_entry(entry, Some(val));
+    let (status, resp_body) = if payload_too_large {
+        (
+            "413 Payload Too Large",
+            "{\"error\":\"payload too large\"}".to_string(),
+        )
+    } else {
+        match method {
+            "POST" if target == "/sync/push" => {
+                let mut body = Vec::with_capacity(content_len.min(64 * 1024));
+                reader.by_ref().take(content_len as u64).read_to_end(&mut body)?;
+                if body.len() != content_len {
+                    (
+                        "400 Bad Request",
+                        "{\"error\":\"truncated request body\"}".to_string(),
+                    )
                 } else {
-                    let _ = store.record_replicated_entry(entry, None);
+                    let batch: SyncBatch = serde_json::from_slice(&body)?;
+                    let report = store.apply_remote_batch(&batch, strategy)?;
+                    // Re-export authoritative winning state into hub changelog so other peers can pull it.
+                    for entry in &batch.entries {
+                        let _ = store.record_authoritative_replicated_entry(entry, strategy);
+                    }
+                    (
+                        "200 OK",
+                        serde_json::to_string(&serde_json::json!({
+                            "applied": report.applied,
+                            "skipped_duplicate": report.skipped_duplicate,
+                            "conflicts_resolved": report.conflicts_resolved
+                        }))?,
+                    )
                 }
             }
-            (
-                "200 OK",
-                serde_json::to_string(&serde_json::json!({
-                    "applied": report.applied,
-                    "skipped_duplicate": report.skipped_duplicate,
-                    "conflicts_resolved": report.conflicts_resolved
-                }))?,
-            )
+            "GET" if target.starts_with("/sync/pull") => {
+                let since = target
+                    .split_once("since=")
+                    .and_then(|(_, s)| s.split('&').next())
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(0);
+                let batch = store.pull_changes_since(since)?;
+                ("200 OK", serde_json::to_string(&batch)?)
+            }
+            _ => ("404 Not Found", "{\"error\":\"not found\"}".to_string()),
         }
-        "GET" if target.starts_with("/sync/pull") => {
-            let since = target
-                .split_once("since=")
-                .and_then(|(_, s)| s.split('&').next())
-                .and_then(|s| s.parse::<i64>().ok())
-                .unwrap_or(0);
-            let batch = store.pull_changes_since(since)?;
-            ("200 OK", serde_json::to_string(&batch)?)
-        }
-        _ => ("404 Not Found", "{\"error\":\"not found\"}".to_string()),
     };
 
     let resp = format!(
@@ -237,11 +254,25 @@ impl SyncHttpClient {
             if let Some((k, v)) = h.split_once(':')
                 && k.trim().eq_ignore_ascii_case("content-length")
             {
-                content_len = v.trim().parse().unwrap_or(0);
+                let parsed = v.trim().parse::<usize>().map_err(|_| {
+                    anyhow::anyhow!("invalid sync HTTP Content-Length header")
+                })?;
+                if parsed > MAX_SYNC_BODY_BYTES {
+                    anyhow::bail!(
+                        "sync HTTP response Content-Length {parsed} exceeds cap {MAX_SYNC_BODY_BYTES}"
+                    );
+                }
+                content_len = parsed;
             }
         }
-        let mut out = vec![0u8; content_len];
-        reader.read_exact(&mut out)?;
+        let mut out = Vec::with_capacity(content_len.min(64 * 1024));
+        reader.by_ref().take(content_len as u64).read_to_end(&mut out)?;
+        if out.len() != content_len {
+            anyhow::bail!(
+                "truncated sync HTTP response body: expected {content_len}, got {}",
+                out.len()
+            );
+        }
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 }
@@ -292,5 +323,31 @@ mod tests {
         assert_eq!(doc_a, doc_b);
         assert_eq!(doc_a["gain_a"], json!(1.004));
         assert_eq!(doc_a["phase_deg"], json!(-0.02));
+    }
+
+    #[test]
+    fn sync_http_rejects_oversized_content_length_with_413() {
+        let hub_store = Arc::new(LocalFirstStore::open_in_memory("hub").unwrap());
+        let server = SyncHttpServer::start(
+            "127.0.0.1:0",
+            Arc::clone(&hub_store),
+            MergeStrategy::LastWriteWins,
+        )
+        .unwrap();
+        let addr = server
+            .base_url()
+            .strip_prefix("http://")
+            .unwrap()
+            .to_string();
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        let oversized = MAX_SYNC_BODY_BYTES + 1;
+        let req = format!(
+            "POST /sync/push HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {oversized}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 413 "), "expected 413, got: {resp}");
     }
 }

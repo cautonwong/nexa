@@ -1,7 +1,9 @@
 //! Crash-safe SQLite WAL snapshot backup, SHA-256 verification, and PRAGMA integrity check.
 
+use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use rusqlite::Connection;
@@ -15,6 +17,12 @@ pub struct BackupManifest {
     pub bytes: usize,
     pub sha256: String,
     pub integrity_ok: bool,
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os: OsString = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -41,20 +49,26 @@ pub fn backup_sqlite_snapshot(
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
-    if dst.exists() {
-        fs::remove_file(dst)?;
+
+    let tmp_dst = append_suffix(dst, ".tmp");
+    if tmp_dst.exists() {
+        fs::remove_file(&tmp_dst)?;
     }
 
     let conn = Connection::open(src)?;
-    let escaped = dst.display().to_string().replace('\'', "''");
+    let escaped = tmp_dst.display().to_string().replace('\'', "''");
     conn.execute(&format!("VACUUM INTO '{escaped}'"), [])?;
+    drop(conn);
 
-    let integrity_ok = check_sqlite_integrity(dst)?;
+    let integrity_ok = check_sqlite_integrity(&tmp_dst)?;
     if !integrity_ok {
+        let _ = fs::remove_file(&tmp_dst);
         bail!("SQLite snapshot failed PRAGMA integrity_check");
     }
 
-    let bytes = fs::read(dst)?;
+    let bytes = fs::read(&tmp_dst)?;
+    fs::rename(&tmp_dst, dst)?;
+
     let manifest = BackupManifest {
         source_db: src.display().to_string(),
         snapshot_file: dst.display().to_string(),
@@ -95,8 +109,20 @@ pub fn restore_sqlite_snapshot(
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = target.with_extension("restore.tmp");
-    fs::write(&tmp, &bytes)?;
+    let tmp = append_suffix(target, ".restore.tmp");
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    let wal_path = append_suffix(target, "-wal");
+    let shm_path = append_suffix(target, "-shm");
+    if wal_path.exists() {
+        let _ = fs::remove_file(&wal_path);
+    }
+    if shm_path.exists() {
+        let _ = fs::remove_file(&shm_path);
+    }
     fs::rename(&tmp, target)?;
     Ok(manifest)
 }

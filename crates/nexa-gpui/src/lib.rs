@@ -78,6 +78,7 @@ impl ThemeColorPalette {
 
 pub fn parse_hex_rgb(hex: &str) -> Option<u32> {
     let trimmed = hex.trim().trim_start_matches('#');
+    if !trimmed.is_ascii() { return None; }
     if trimmed.len() == 6 {
         u32::from_str_radix(trimmed, 16).ok()
     } else if trimmed.len() == 8 {
@@ -312,6 +313,7 @@ impl ShellViewModel {
     pub fn close_tab(&mut self, index: usize) {
         if index < self.open_tabs.len() && self.open_tabs.len() > 1 {
             self.open_tabs.remove(index);
+            if index < self.active_tab_index { self.active_tab_index -= 1; }
             if self.active_tab_index >= self.open_tabs.len() {
                 self.active_tab_index = self.open_tabs.len() - 1;
             }
@@ -432,6 +434,7 @@ impl ShellViewModel {
             return Err("no live action handler bound".into());
         };
         self.clock_ms = self.clock_ms.saturating_add(250);
+        self.notifications.tick(self.clock_ms);
         self.frecency.record_execution(action_id, self.clock_ms, false);
 
         let (res, undo_action, job_capsule, pending_approval) = {
@@ -453,6 +456,10 @@ impl ShellViewModel {
                         .bottom_log_lines
                         .push(format!("[action:{action_id}][ERR] {err}"));
                 }
+            }
+            if guard.bottom_log_lines.len() > 500 {
+                let excess = guard.bottom_log_lines.len() - 500;
+                guard.bottom_log_lines.drain(..excess);
             }
             (
                 res,
@@ -844,6 +851,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                 return false;
                             }
                             let _ = this.vm.trigger_live_action(&poll_action);
+                            this.vm.notifications.tick(this.vm.clock_ms);
                             cx.notify();
                             true
                         })
@@ -860,6 +868,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     impl Render for NexaShellRoot {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let frame_start = Instant::now();
+            self.vm.notifications.tick(self.vm.clock_ms);
             let perspective = self.vm.workspace.active_perspective();
             let collapsed = !perspective.show_sidebar;
             let active_preset_id = self.vm.presets.current().id.clone();
@@ -1081,25 +1090,13 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                             || act_id == "mail:forward"
                             || act_id.starts_with("mail:contact-mail:")
                         {
-                            if let Some(ref ld) = this.vm.live_data {
-                                if let Ok(guard) = ld.read() {
-                                    if let Some(draft) =
-                                        guard.mail_suite.as_ref().and_then(|m| m.composer.as_ref())
-                                    {
-                                        let to = draft.to.clone();
-                                        let subj = draft.subject.clone();
-                                        let body = draft.body.clone();
-                                        this.mail_compose_inputs.to.update(cx, |st, cx| {
-                                            st.set_value(to, window, cx);
-                                        });
-                                        this.mail_compose_inputs.subject.update(cx, |st, cx| {
-                                            st.set_value(subj, window, cx);
-                                        });
-                                        this.mail_compose_inputs.body.update(cx, |st, cx| {
-                                            st.set_value(body, window, cx);
-                                        });
-                                    }
-                                }
+                            let draft_fields = this.vm.live_data.as_ref().and_then(|ld| {
+                                ld.read().ok().and_then(|g| g.mail_suite.as_ref()?.composer.as_ref().map(|d| (d.to.clone(), d.subject.clone(), d.body.clone())))
+                            });
+                            if let Some((to, subj, body)) = draft_fields {
+                                this.mail_compose_inputs.to.update(cx, |st, cx| st.set_value(to, window, cx));
+                                this.mail_compose_inputs.subject.update(cx, |st, cx| st.set_value(subj, window, cx));
+                                this.mail_compose_inputs.body.update(cx, |st, cx| st.set_value(body, window, cx));
                             }
                         }
                         cx.notify();
@@ -1693,6 +1690,8 @@ mod tests {
         let palette = ThemeColorPalette::from_tokens(&dark);
         assert_eq!(palette.background, 0x0f1117);
         assert_eq!(palette.primary, 0x3b82f6);
+        assert_eq!(parse_hex_rgb("#你好"), None);
+        assert_eq!(parse_hex_rgb("#你好ab"), None);
     }
 
     #[test]

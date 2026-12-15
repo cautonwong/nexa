@@ -9,9 +9,11 @@
 //!   salt/nonce and PBKDF2-HMAC-SHA256 (100,000 iterations) key derivation.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
+use std::io::Write as _;
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
@@ -26,6 +28,13 @@ const VAULT_MAGIC: &[u8; 5] = b"NXVT\x01";
 const PBKDF2_ITERS: u32 = 100_000;
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
+const MAX_LTX_DB_BYTES: usize = 512 * 1024 * 1024;
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os: OsString = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
 
 /// Summary returned after creating an encrypted SQLite LTX snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,7 +96,7 @@ pub fn pack_ltx_container(
     txid_max: u64,
     prev: Option<&LtxPageManifest>,
 ) -> Result<(Vec<u8>, LtxPageManifest, u32, u32)> {
-    if page_size < 512 || !page_size.is_power_of_two() {
+    if !(512..=65536).contains(&page_size) || !page_size.is_power_of_two() {
         bail!("invalid SQLite page_size: {page_size}");
     }
     let ps = page_size as usize;
@@ -154,13 +163,23 @@ pub fn unpack_and_apply_ltx(
     }
 
     let page_size = u32::from_le_bytes(read_arr4(ltx_bytes, 6)?);
+    if !(512..=65536).contains(&page_size) || !page_size.is_power_of_two() {
+        bail!("invalid LTX page_size: {page_size}");
+    }
     let txid_min = u64::from_le_bytes(read_arr8(ltx_bytes, 10)?);
     let txid_max = u64::from_le_bytes(read_arr8(ltx_bytes, 18)?);
     let total_pages = u32::from_le_bytes(read_arr4(ltx_bytes, 26)?);
     let changed_pages = u32::from_le_bytes(read_arr4(ltx_bytes, 30)?);
     let ps = page_size as usize;
 
-    let mut db = vec![0u8; (total_pages as usize) * ps];
+    let db_len = (total_pages as usize)
+        .checked_mul(ps)
+        .ok_or_else(|| anyhow::anyhow!("LTX database size overflow"))?;
+    if db_len > MAX_LTX_DB_BYTES {
+        bail!("LTX database size {db_len} exceeds cap {MAX_LTX_DB_BYTES}");
+    }
+
+    let mut db = vec![0u8; db_len];
     if let Some(base) = base_db {
         let copy_len = base.len().min(db.len());
         db[..copy_len].copy_from_slice(&base[..copy_len]);
@@ -168,16 +187,25 @@ pub fn unpack_and_apply_ltx(
 
     let mut cursor = HEADER_LEN;
     for _ in 0..changed_pages {
-        if cursor + 4 + ps > payload_end {
+        let record_end = cursor
+            .checked_add(4)
+            .and_then(|v| v.checked_add(ps))
+            .ok_or_else(|| anyhow::anyhow!("LTX cursor overflow"))?;
+        if record_end > payload_end {
             bail!("LTX page record out of bounds");
         }
         let page_no = u32::from_le_bytes(read_arr4(ltx_bytes, cursor)?);
         cursor += 4;
-        let dst_start = (page_no as usize) * ps;
-        if dst_start + ps > db.len() {
+        let dst_start = (page_no as usize)
+            .checked_mul(ps)
+            .ok_or_else(|| anyhow::anyhow!("LTX page offset overflow"))?;
+        let dst_end = dst_start
+            .checked_add(ps)
+            .ok_or_else(|| anyhow::anyhow!("LTX page end overflow"))?;
+        if dst_end > db.len() {
             bail!("LTX page index {page_no} exceeds total_pages {total_pages}");
         }
-        db[dst_start..dst_start + ps].copy_from_slice(&ltx_bytes[cursor..cursor + ps]);
+        db[dst_start..dst_end].copy_from_slice(&ltx_bytes[cursor..cursor + ps]);
         cursor += ps;
     }
 
@@ -262,12 +290,24 @@ pub fn create_encrypted_sqlite_snapshot(
     let page_size: u32 = conn
         .pragma_query_value(None, "page_size", |r| r.get(0))
         .unwrap_or(4096);
-    // Controlled checkpoint after pinning so the main DB file reflects committed WAL frames.
-    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+
+    if let Some(parent) = out_vault_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let snap_tmp = append_suffix(out_vault_path, ".vacuum.tmp");
+    if snap_tmp.exists() {
+        let _ = fs::remove_file(&snap_tmp);
+    }
+    let escaped = snap_tmp.display().to_string().replace('\'', "''");
+    conn.execute(&format!("VACUUM INTO '{escaped}'"), [])?;
     drop(conn);
 
-    let db_bytes = fs::read(db_path)
-        .with_context(|| format!("failed to read SQLite DB `{}`", db_path.display()))?;
+    let db_bytes = fs::read(&snap_tmp)
+        .with_context(|| format!("failed to read SQLite snapshot `{}`", snap_tmp.display()))?;
+    let _ = fs::remove_file(&snap_tmp);
+
     let prev_manifest: Option<LtxPageManifest> = manifest_path
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok());
@@ -280,11 +320,6 @@ pub fn create_encrypted_sqlite_snapshot(
         pack_ltx_container(&db_bytes, page_size, txid_min, txid, prev_manifest.as_ref())?;
     let container_sha256 = hex_sha256(&ltx);
     let encrypted = encrypt_vault_aead(&ltx, passphrase)?;
-    if let Some(parent) = out_vault_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
     fs::write(out_vault_path, &encrypted)
         .with_context(|| format!("failed to write vault `{}`", out_vault_path.display()))?;
     if let Some(mp) = manifest_path {
@@ -319,7 +354,22 @@ pub fn restore_encrypted_sqlite_snapshot(
             fs::create_dir_all(parent)?;
         }
     }
-    fs::write(out_db_path, &restored)
+    let tmp = append_suffix(out_db_path, ".restore.tmp");
+    {
+        let mut f = fs::File::create(&tmp)
+            .with_context(|| format!("failed to create temp restored DB `{}`", tmp.display()))?;
+        f.write_all(&restored)?;
+        f.sync_all()?;
+    }
+    let wal_path = append_suffix(out_db_path, "-wal");
+    let shm_path = append_suffix(out_db_path, "-shm");
+    if wal_path.exists() {
+        let _ = fs::remove_file(&wal_path);
+    }
+    if shm_path.exists() {
+        let _ = fs::remove_file(&shm_path);
+    }
+    fs::rename(&tmp, out_db_path)
         .with_context(|| format!("failed to write restored DB `{}`", out_db_path.display()))?;
     Ok(report)
 }
@@ -351,8 +401,11 @@ fn hex_sha256(bytes: &[u8]) -> String {
 }
 
 fn read_arr4(bytes: &[u8], off: usize) -> Result<[u8; 4]> {
+    let end = off
+        .checked_add(4)
+        .ok_or_else(|| anyhow::anyhow!("offset overflow reading u32"))?;
     let slice = bytes
-        .get(off..off + 4)
+        .get(off..end)
         .ok_or_else(|| anyhow::anyhow!("unexpected EOF reading u32"))?;
     let mut arr = [0u8; 4];
     arr.copy_from_slice(slice);
@@ -360,8 +413,11 @@ fn read_arr4(bytes: &[u8], off: usize) -> Result<[u8; 4]> {
 }
 
 fn read_arr8(bytes: &[u8], off: usize) -> Result<[u8; 8]> {
+    let end = off
+        .checked_add(8)
+        .ok_or_else(|| anyhow::anyhow!("offset overflow reading u64"))?;
     let slice = bytes
-        .get(off..off + 8)
+        .get(off..end)
         .ok_or_else(|| anyhow::anyhow!("unexpected EOF reading u64"))?;
     let mut arr = [0u8; 8];
     arr.copy_from_slice(slice);

@@ -129,15 +129,24 @@ pub fn render_email_html_safely(html: &str, allow_remote_images: bool) -> SafeRe
                         }
                     }
                     "a" if !is_closing => {
-                        if let Some(href) = extract_attr(tag_trim, "href") {
-                            if !href.to_ascii_lowercase().starts_with("javascript:") {
+                        if let Some(raw_href) = extract_attr(tag_trim, "href") {
+                            let href: String = raw_href
+                                .trim()
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .collect();
+                            let href_low = href.to_ascii_lowercase();
+                            if href_low.starts_with("http://")
+                                || href_low.starts_with("https://")
+                                || href_low.starts_with("mailto:")
+                            {
                                 flush_block(&mut blocks, &current_kind, &mut current_text);
                                 blocks.push(RenderedBlock {
                                     kind: RenderedBlockKind::Link,
                                     text: href.clone(),
                                     href: Some(href),
                                 });
-                            } else {
+                            } else if !href.is_empty() {
                                 stripped_scripts += 1;
                             }
                         }
@@ -146,6 +155,10 @@ pub fn render_email_html_safely(html: &str, allow_remote_images: bool) -> SafeRe
                 }
                 i += rel_end + 1;
                 continue;
+            } else {
+                let chunk = decode_html_entities(&cleaned[i..]);
+                current_text.push_str(&chunk);
+                break;
             }
         }
         let next_lt = cleaned[i..].find('<').map(|p| i + p).unwrap_or(bytes.len());
@@ -262,5 +275,27 @@ mod tests {
         assert!(!rendered.plain_preview.contains("alert"));
         assert!(rendered.plain_preview.contains("Invoice Ready"));
         assert!(rendered.plain_preview.contains("Your & team invoice is ready."));
+    }
+
+    #[test]
+    fn unclosed_angle_bracket_terminates_and_href_allows_only_safe_schemes() {
+        let html = "<p>Price &lt; 100 <unclosed_tag_without_end &amp; trailing";
+        let rendered = render_email_html_safely(html, false);
+        assert!(rendered.plain_preview.contains("Price < 100"));
+        assert!(rendered.plain_preview.contains("& trailing"));
+
+        let links_html = r#"
+            <a href="  java&#x09;script:alert(1)">obfuscated</a>
+            <a href="data:text/html,<script>alert(1)</script>">data</a>
+            <a href="  https://safe.example.com/ok ">ok</a>
+            <a href="mailto:team@example.com">mail</a>
+        "#;
+        let rendered_links = render_email_html_safely(links_html, false);
+        let hrefs: Vec<&str> = rendered_links
+            .blocks
+            .iter()
+            .filter_map(|b| b.href.as_deref())
+            .collect();
+        assert_eq!(hrefs, vec!["https://safe.example.com/ok", "mailto:team@example.com"]);
     }
 }

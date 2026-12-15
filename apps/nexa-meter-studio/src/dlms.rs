@@ -157,6 +157,9 @@ pub fn decode_hdlc_frame(raw: &[u8]) -> anyhow::Result<HdlcFrame> {
     if declared_len != body.len() {
         bail!("HDLC length mismatch: header declares {declared_len}, actual {}", body.len());
     }
+    if body.len() != 7 && body.len() < 9 {
+        bail!("invalid HDLC body length {}: expected 7 (no info) or >= 9 (with HCS+FCS)", body.len());
+    }
 
     let dest_addr = body[2];
     let src_addr = body[3];
@@ -177,7 +180,10 @@ pub fn decode_hdlc_frame(raw: &[u8]) -> anyhow::Result<HdlcFrame> {
         if expected_hcs != actual_hcs {
             bail!("HDLC HCS mismatch: expected 0x{expected_hcs:04X}, computed 0x{actual_hcs:04X}");
         }
-        (true, &body[7..fcs_offset])
+        let info_slice = body
+            .get(7..fcs_offset)
+            .ok_or_else(|| anyhow::anyhow!("HDLC info field slice out of bounds"))?;
+        (true, info_slice)
     } else {
         (true, &[][..])
     };
@@ -233,5 +239,18 @@ mod tests {
         let mut corrupted = wire.clone();
         corrupted[10] ^= 0xFF;
         assert!(decode_hdlc_frame(&corrupted).is_err());
+    }
+
+    #[test]
+    fn rejects_10_byte_hdlc_frame_without_slice_panic() {
+        // 10-byte raw frame -> 8-byte body (impossible: 7 bytes without HCS/info, >=9 with HCS+FCS)
+        let mut inner = vec![0xA0, 0x08, 0x03, 0x21, 0x10, 0x00];
+        let fcs = crc16_x25(&inner);
+        inner.extend_from_slice(&fcs.to_le_bytes());
+        let mut raw = vec![0x7E];
+        raw.extend_from_slice(&inner);
+        raw.push(0x7E);
+        assert_eq!(raw.len(), 10);
+        assert!(decode_hdlc_frame(&raw).is_err());
     }
 }

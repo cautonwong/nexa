@@ -66,6 +66,17 @@ pub struct PluginSignature {
     pub signature_hex: String,
 }
 
+#[derive(Serialize)]
+struct CanonicalManifestPayload<'a> {
+    domain: &'static str,
+    id: &'a str,
+    version: &'a str,
+    wit_contract: &'a str,
+    wasm_file: &'a str,
+    wasm_sha256: &'a str,
+    capabilities: &'a [Capability],
+}
+
 /// Multi-key publisher trust store supporting key rotation by `key_id`.
 #[derive(Debug, Default)]
 pub struct PublisherKeyring {
@@ -81,11 +92,18 @@ impl PublisherKeyring {
         self.keys.insert(key_id.into(), secret.into());
     }
 
-    fn canonical_payload(manifest: &PluginPackageManifest) -> String {
-        format!(
-            "nexa-plugin-sig-v1|{}|{}|{}|{}",
-            manifest.id, manifest.version, manifest.wit_contract, manifest.wasm_sha256
-        )
+    fn canonical_payload(manifest: &PluginPackageManifest) -> Result<Vec<u8>, PluginError> {
+        let payload = CanonicalManifestPayload {
+            domain: "nexa-plugin-sig-v2",
+            id: &manifest.id,
+            version: &manifest.version,
+            wit_contract: &manifest.wit_contract,
+            wasm_file: &manifest.wasm_file,
+            wasm_sha256: &manifest.wasm_sha256,
+            capabilities: &manifest.capabilities,
+        };
+        serde_json::to_vec(&payload)
+            .map_err(|e| PluginError::InvalidManifest(format!("failed to encode canonical payload: {e}")))
     }
 
     pub fn sign_manifest(
@@ -97,11 +115,11 @@ impl PublisherKeyring {
             .keys
             .get(key_id)
             .ok_or_else(|| PluginError::InvalidManifest(format!("unknown signing key `{key_id}`")))?;
-        let payload = Self::canonical_payload(manifest);
+        let payload = Self::canonical_payload(manifest)?;
         Ok(PluginSignature {
             key_id: key_id.to_string(),
             algorithm: "HMAC-SHA256".into(),
-            signature_hex: hmac_sha256_hex(key, payload.as_bytes()),
+            signature_hex: hmac_sha256_hex(key, &payload),
         })
     }
 
@@ -120,8 +138,8 @@ impl PublisherKeyring {
             .keys
             .get(&sig.key_id)
             .ok_or_else(|| PluginError::InvalidManifest(format!("untrusted key_id `{}`", sig.key_id)))?;
-        let payload = Self::canonical_payload(manifest);
-        if !verify_hmac_sha256_hex(key, payload.as_bytes(), &sig.signature_hex) {
+        let payload = Self::canonical_payload(manifest)?;
+        if !verify_hmac_sha256_hex(key, &payload, &sig.signature_hex) {
             return Err(PluginError::InvalidManifest(format!(
                 "signature verification failed for plugin `{}`",
                 manifest.id
@@ -240,5 +258,33 @@ mod tests {
             &[Capability::DockPanelMount, Capability::ClipboardWrite],
         );
         assert_eq!(escalated, vec![Capability::ClipboardWrite]);
+    }
+
+    #[test]
+    fn tampering_with_capabilities_or_wasm_file_invalidates_signature() {
+        let mut keyring = PublisherKeyring::new();
+        keyring.add_key("pub-2026-v2", b"signing-key-material-for-tests".to_vec());
+
+        let manifest = PluginPackageManifest {
+            id: "meter-plugin".into(),
+            name: "Meter Plugin".into(),
+            version: "1.0.0".into(),
+            wit_contract: REQUIRED_WIT_CONTRACT.into(),
+            wasm_file: "meter-plugin.wasm".into(),
+            wasm_sha256: "0123456789abcdef".into(),
+            license: "Apache-2.0".into(),
+            capabilities: vec![Capability::DockPanelMount],
+        };
+
+        let sig = keyring.sign_manifest("pub-2026-v2", &manifest).unwrap();
+        assert!(keyring.verify_manifest(&manifest, &sig).is_ok());
+
+        let mut cap_tampered = manifest.clone();
+        cap_tampered.capabilities.push(Capability::ClipboardWrite);
+        assert!(keyring.verify_manifest(&cap_tampered, &sig).is_err());
+
+        let mut file_tampered = manifest.clone();
+        file_tampered.wasm_file = "other.wasm".into();
+        assert!(keyring.verify_manifest(&file_tampered, &sig).is_err());
     }
 }

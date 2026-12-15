@@ -28,6 +28,7 @@ pub struct ControlPlaneSnapshot {
 pub struct ControlPlaneClient {
     pub endpoint: String,
     pub timeout: Duration,
+    pub bearer_token: Option<String>,
 }
 
 impl ControlPlaneClient {
@@ -35,7 +36,25 @@ impl ControlPlaneClient {
         Self {
             endpoint: endpoint.into(),
             timeout: Duration::from_millis(800),
+            bearer_token: std::env::var("NEXA_MC_TOKEN").ok().filter(|t| !t.is_empty()),
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn login(&mut self, username: &str, password: &str) -> anyhow::Result<String> {
+        let payload = json!({ "username": username, "password": password }).to_string();
+        let (status, body) = self.raw_request("POST", "/auth/login", Some(&payload))?;
+        if status != 200 {
+            bail!("POST /auth/login failed (HTTP {status}): {body}");
+        }
+        let val: Value = serde_json::from_str(&body)?;
+        let token = val
+            .get("token")
+            .and_then(Value::as_str)
+            .context("missing token in /auth/login response")?
+            .to_string();
+        self.bearer_token = Some(token.clone());
+        Ok(token)
     }
 
     fn host_port(&self) -> String {
@@ -59,15 +78,20 @@ impl ControlPlaneClient {
         stream.set_read_timeout(Some(self.timeout))?;
         stream.set_write_timeout(Some(self.timeout))?;
 
+        let auth_hdr = self
+            .bearer_token
+            .as_deref()
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
         let payload = body.unwrap_or("");
         let req = if body.is_some() {
             format!(
-                "{method} {path} HTTP/1.1\r\nHost: {addr_str}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                "{method} {path} HTTP/1.1\r\nHost: {addr_str}\r\n{auth_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                 payload.len()
             )
         } else {
             format!(
-                "{method} {path} HTTP/1.1\r\nHost: {addr_str}\r\nAccept: text/event-stream, application/json\r\nConnection: close\r\n\r\n"
+                "{method} {path} HTTP/1.1\r\nHost: {addr_str}\r\n{auth_hdr}Accept: text/event-stream, application/json\r\nConnection: close\r\n\r\n"
             )
         };
         stream.write_all(req.as_bytes())?;
@@ -163,7 +187,8 @@ mod tests {
         });
 
         thread::sleep(Duration::from_millis(60));
-        let client = ControlPlaneClient::new(format!("http://{addr}"));
+        let mut client = ControlPlaneClient::new(format!("http://{addr}"));
+        client.login("admin", "Admin!2026").unwrap();
         let snap = client.fetch_sse_snapshot().unwrap();
         assert!(snap.sha256_chain_intact);
         assert_eq!(snap.pending.len(), 1);

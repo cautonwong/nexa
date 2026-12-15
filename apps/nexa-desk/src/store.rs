@@ -4,11 +4,37 @@
 //! SLA evaluation, Macros, Help Center Knowledge Base, CSAT, Webhooks, and Audit Logs.
 
 use std::collections::BTreeMap;
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+
+fn generate_visitor_token() -> String {
+    let mut bytes = [0u8; 32];
+    #[cfg(unix)]
+    let filled = fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+        .is_ok();
+    #[cfg(not(unix))]
+    let filled = false;
+    if !filled {
+        let mut h = Sha256::new();
+        h.update(b"nexa-desk-visitor-v1:");
+        h.update(std::process::id().to_le_bytes());
+        h.update(now_unix().to_le_bytes());
+        for i in 0..4u64 {
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_u64(i);
+            h.update(hasher.finish().to_le_bytes());
+        }
+        bytes.copy_from_slice(&h.finalize());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 use crate::models::{
     ActivityLogEntry, Agent, AgentLoadSummary, AgentStatus, ChannelKind, Conversation,
@@ -89,7 +115,8 @@ impl DeskStore {
                 resolved_at INTEGER,
                 sla_clock_start INTEGER NOT NULL,
                 csat_score INTEGER,
-                csat_comment TEXT
+                csat_comment TEXT,
+                visitor_token TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -144,7 +171,56 @@ impl DeskStore {
                 created_at INTEGER NOT NULL
             );",
         )?;
+        // Schema migration for existing DBs without visitor_token
+        let has_col = self
+            .conn
+            .prepare("PRAGMA table_info(conversations)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .any(|c| c.is_ok_and(|name| name == "visitor_token"));
+        if !has_col {
+            self.conn.execute(
+                "ALTER TABLE conversations ADD COLUMN visitor_token TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let missing: Vec<i64> = self
+            .conn
+            .prepare("SELECT id FROM conversations WHERE visitor_token = ''")?
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .filter_map(std::result::Result::ok)
+            .collect();
+        for id in missing {
+            self.conn.execute(
+                "UPDATE conversations SET visitor_token = ?1 WHERE id = ?2",
+                params![generate_visitor_token(), id],
+            )?;
+        }
         Ok(())
+    }
+
+    pub fn get_visitor_token(&self, conv_id: i64) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT visitor_token FROM conversations WHERE id = ?1",
+                params![conv_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn verify_visitor_token(&self, conv_id: i64, provided: &str) -> Result<bool> {
+        let Some(stored) = self.get_visitor_token(conv_id)? else {
+            return Ok(false);
+        };
+        if stored.is_empty() || provided.len() != stored.len() {
+            return Ok(false);
+        }
+        let mut diff = 0u8;
+        for (a, b) in stored.bytes().zip(provided.bytes()) {
+            diff |= a ^ b;
+        }
+        Ok(diff == 0)
     }
 
     fn seed_if_empty(&self) -> Result<()> {
@@ -642,18 +718,21 @@ impl DeskStore {
         tags: &[String],
     ) -> Result<Conversation> {
         let now = now_unix();
+        let visitor_token = generate_visitor_token();
+        let tx = self.conn.unchecked_transaction()?;
         let contact_id = self.upsert_contact(contact_name, contact_email, contact_phone)?;
         let tags_json = serde_json::to_string(tags).unwrap_or_else(|_| "[]".into());
         self.conn.execute(
-            "INSERT INTO conversations (subject, channel, status, priority, contact_id, team_id, tags, created_at, updated_at, sla_clock_start)
-             VALUES (?1,?2,'open',?3,?4,1,?5,?6,?6,?6)",
+            "INSERT INTO conversations (subject, channel, status, priority, contact_id, team_id, tags, created_at, updated_at, sla_clock_start, visitor_token)
+             VALUES (?1,?2,'open',?3,?4,1,?5,?6,?6,?6,?7)",
             params![
                 subject.trim(),
                 channel.as_str(),
                 priority.as_str(),
                 contact_id,
                 tags_json,
-                now
+                now,
+                visitor_token
             ],
         )?;
         let conv_id = self.conn.last_insert_rowid();
@@ -667,7 +746,8 @@ impl DeskStore {
             "conversation.created",
             &format!("Channel={} Priority={}", channel.as_str(), priority.as_str()),
         )?;
-        let _ = self.auto_assign_conversation(conv_id, Some(1))?;
+        let _ = self.auto_assign_inner(conv_id, Some(1))?;
+        tx.commit()?;
         self.get_conversation(conv_id)?
             .ok_or_else(|| anyhow::anyhow!("created conversation {conv_id} not found"))
     }
@@ -808,19 +888,22 @@ impl DeskStore {
         Ok(tags)
     }
 
-    pub fn record_csat(&self, conv_id: i64, score: i64, comment: &str) -> Result<()> {
+    pub fn record_csat(&self, conv_id: i64, score: i64, comment: &str) -> Result<bool> {
         let clamped = score.clamp(1, 5);
-        self.conn.execute(
+        let updated = self.conn.execute(
             "UPDATE conversations SET csat_score = ?1, csat_comment = ?2, updated_at = ?3 WHERE id = ?4",
             params![clamped, comment.trim(), now_unix(), conv_id],
         )?;
+        if updated == 0 {
+            return Ok(false);
+        }
         self.log_activity(
             Some(conv_id),
             "Customer",
             "csat.submitted",
             &format!("rating={clamped}/5"),
         )?;
-        Ok(())
+        Ok(true)
     }
 
     pub fn list_macros(&self) -> Result<Vec<MacroRule>> {
@@ -848,6 +931,7 @@ impl DeskStore {
 
     /// Execute a macro atomically: interpolate reply, add tags, update status & team.
     pub fn apply_macro(&self, conv_id: i64, macro_id: i64, actor: &str) -> Result<String> {
+        let tx = self.conn.unchecked_transaction()?;
         let conv = self
             .get_conversation(conv_id)?
             .ok_or_else(|| anyhow::anyhow!("conversation #{conv_id} not found"))?;
@@ -883,6 +967,7 @@ impl DeskStore {
             "macro.applied",
             &format!("Applied macro '{}'", rule.name),
         )?;
+        tx.commit()?;
         Ok(rule.name)
     }
 

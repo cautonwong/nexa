@@ -2,14 +2,37 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{Capability, PluginError, WasmSandboxPolicy, validate_wasm_component};
+use crate::wasm_host::validate_wasm_bytes;
+use crate::{Capability, PluginError, WasmSandboxPolicy};
 
 pub const REQUIRED_WIT_CONTRACT: &str = "nexa:plugin@0.5.0";
+
+/// Validates that `name` is a single safe path segment (no `/`, `\`, `..`, `.`, or root/prefix).
+pub fn validate_safe_single_segment(name: &str) -> Result<(), PluginError> {
+    if name.trim().is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name == "."
+        || name == ".."
+    {
+        return Err(PluginError::InvalidManifest(format!(
+            "invalid path segment `{name}`"
+        )));
+    }
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(PluginError::InvalidManifest(format!(
+            "invalid path segment `{name}`"
+        ))),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginPackageManifest {
@@ -52,13 +75,23 @@ pub fn pack_plugin(
             "id, name, and version must be non-empty".into(),
         ));
     }
+    validate_safe_single_segment(id)?;
+    validate_safe_single_segment(version)?;
+    let wasm_file = format!("{id}.wasm");
+    validate_safe_single_segment(&wasm_file)?;
+
     let wasm_bytes = fs::read(wasm_src.as_ref())
         .map_err(|e| PluginError::InvalidManifest(format!("failed to read wasm: {e}")))?;
-    validate_wasm_component(id, wasm_src.as_ref(), &capabilities, &WasmSandboxPolicy::default())
-        .map_err(|e| PluginError::InvalidManifest(e.to_string()))?;
+    validate_wasm_bytes(
+        id,
+        wasm_src.as_ref(),
+        &wasm_bytes,
+        &capabilities,
+        &WasmSandboxPolicy::default(),
+    )
+    .map_err(|e| PluginError::InvalidManifest(e.to_string()))?;
 
     let wasm_sha256 = sha256_bytes_hex(&wasm_bytes);
-    let wasm_file = format!("{id}.wasm");
     let manifest = PluginPackageManifest {
         id: id.to_string(),
         name: name.to_string(),
@@ -83,13 +116,18 @@ pub fn pack_plugin(
     Ok(manifest)
 }
 
-/// Verifies a `.nxpkg` directory: WIT contract version, WASM magic bytes, and SHA-256 digest.
-pub fn verify_plugin_package(pkg_dir: impl AsRef<Path>) -> Result<PluginPackageManifest, PluginError> {
+fn verify_plugin_package_with_bytes(
+    pkg_dir: impl AsRef<Path>,
+) -> Result<(PluginPackageManifest, Vec<u8>), PluginError> {
     let dir = pkg_dir.as_ref();
     let raw = fs::read_to_string(dir.join("nxpkg.json"))
         .map_err(|e| PluginError::InvalidManifest(format!("missing nxpkg.json: {e}")))?;
     let manifest: PluginPackageManifest = serde_json::from_str(&raw)
         .map_err(|e| PluginError::InvalidManifest(format!("invalid nxpkg.json: {e}")))?;
+
+    validate_safe_single_segment(&manifest.id)?;
+    validate_safe_single_segment(&manifest.version)?;
+    validate_safe_single_segment(&manifest.wasm_file)?;
 
     if manifest.wit_contract != REQUIRED_WIT_CONTRACT {
         return Err(PluginError::InvalidManifest(format!(
@@ -98,10 +136,17 @@ pub fn verify_plugin_package(pkg_dir: impl AsRef<Path>) -> Result<PluginPackageM
         )));
     }
 
-    let wasm_bytes = fs::read(dir.join(&manifest.wasm_file))
+    let wasm_path = dir.join(&manifest.wasm_file);
+    let wasm_bytes = fs::read(&wasm_path)
         .map_err(|e| PluginError::InvalidManifest(format!("missing wasm file: {e}")))?;
-    validate_wasm_component(&manifest.id, dir.join(&manifest.wasm_file), &manifest.capabilities, &WasmSandboxPolicy::default())
-        .map_err(|e| PluginError::InvalidManifest(e.to_string()))?;
+    validate_wasm_bytes(
+        &manifest.id,
+        &wasm_path,
+        &wasm_bytes,
+        &manifest.capabilities,
+        &WasmSandboxPolicy::default(),
+    )
+    .map_err(|e| PluginError::InvalidManifest(e.to_string()))?;
 
     let actual_sha = sha256_bytes_hex(&wasm_bytes);
     if actual_sha != manifest.wasm_sha256 {
@@ -111,7 +156,12 @@ pub fn verify_plugin_package(pkg_dir: impl AsRef<Path>) -> Result<PluginPackageM
         )));
     }
 
-    Ok(manifest)
+    Ok((manifest, wasm_bytes))
+}
+
+/// Verifies a `.nxpkg` directory: WIT contract version, WASM magic bytes, and SHA-256 digest.
+pub fn verify_plugin_package(pkg_dir: impl AsRef<Path>) -> Result<PluginPackageManifest, PluginError> {
+    verify_plugin_package_with_bytes(pkg_dir).map(|(manifest, _)| manifest)
 }
 
 /// Verifies and installs a plugin package into the local Nexa plugin registry.
@@ -119,7 +169,7 @@ pub fn install_plugin_package(
     pkg_dir: impl AsRef<Path>,
     registry_root: impl AsRef<Path>,
 ) -> Result<PathBuf, PluginError> {
-    let manifest = verify_plugin_package(&pkg_dir)?;
+    let (manifest, wasm_bytes) = verify_plugin_package_with_bytes(&pkg_dir)?;
     let target = registry_root
         .as_ref()
         .join(&manifest.id)
@@ -127,18 +177,19 @@ pub fn install_plugin_package(
     fs::create_dir_all(&target)
         .map_err(|e| PluginError::InvalidManifest(format!("failed to create target dir: {e}")))?;
 
-    fs::copy(
-        pkg_dir.as_ref().join(&manifest.wasm_file),
-        target.join(&manifest.wasm_file),
-    )
-    .map_err(|e| PluginError::InvalidManifest(format!("failed to copy wasm: {e}")))?;
-    fs::copy(pkg_dir.as_ref().join("nxpkg.json"), target.join("nxpkg.json"))
-        .map_err(|e| PluginError::InvalidManifest(format!("failed to copy manifest: {e}")))?;
+    fs::write(target.join(&manifest.wasm_file), &wasm_bytes)
+        .map_err(|e| PluginError::InvalidManifest(format!("failed to write wasm: {e}")))?;
+    let manifest_json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| PluginError::InvalidManifest(e.to_string()))?;
+    fs::write(target.join("nxpkg.json"), manifest_json)
+        .map_err(|e| PluginError::InvalidManifest(format!("failed to write manifest: {e}")))?;
 
     let index_path = registry_root.as_ref().join("installed.json");
     let mut index: InstalledPluginIndex = if index_path.exists() {
-        let raw = fs::read_to_string(&index_path).unwrap_or_default();
-        serde_json::from_str(&raw).unwrap_or_default()
+        let raw = fs::read_to_string(&index_path)
+            .map_err(|e| PluginError::InvalidManifest(format!("failed to read installed.json: {e}")))?;
+        serde_json::from_str(&raw)
+            .map_err(|e| PluginError::InvalidManifest(format!("corrupt installed.json: {e}")))?
     } else {
         InstalledPluginIndex::default()
     };
@@ -153,7 +204,6 @@ pub fn install_plugin_package(
 
     Ok(target)
 }
-
 
 /// Parses a strict `MAJOR.MINOR.PATCH` semantic version string.
 pub fn parse_semver(version: &str) -> Result<(u64, u64, u64), PluginError> {
@@ -199,6 +249,7 @@ pub fn uninstall_plugin_package(
     plugin_id: &str,
     registry_dir: impl AsRef<Path>,
 ) -> Result<PluginPackageManifest, PluginError> {
+    validate_safe_single_segment(plugin_id)?;
     let reg = registry_dir.as_ref();
     let index_path = reg.join("installed.json");
     if !index_path.exists() {
@@ -301,6 +352,56 @@ mod tests {
         assert!(list_installed_plugins(&reg).unwrap().is_empty());
         assert!(!reg.join("modbus-ext").exists());
         assert!(uninstall_plugin_package("modbus-ext", &reg).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_plugin_path_traversal_and_corrupt_installed_index() {
+        assert!(validate_safe_single_segment("valid-plugin_1.0").is_ok());
+        assert!(validate_safe_single_segment("../escape").is_err());
+        assert!(validate_safe_single_segment("a/b").is_err());
+        assert!(validate_safe_single_segment("a\\b").is_err());
+        assert!(validate_safe_single_segment(".").is_err());
+        assert!(validate_safe_single_segment("..").is_err());
+
+        let base = std::env::temp_dir().join("nexa-plugin-traversal-test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let wasm_bytes = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let wasm_src = base.join("evil.wasm");
+        fs::write(&wasm_src, wasm_bytes).unwrap();
+
+        // pack_plugin rejects traversal in id or version
+        assert!(pack_plugin("../escape", "Evil", "1.0.0", &wasm_src, vec![], base.join("out1")).is_err());
+        assert!(pack_plugin("ok-id", "Evil", "../1.0", &wasm_src, vec![], base.join("out2")).is_err());
+
+        // verify_plugin_package rejects traversal in wasm_file
+        let pkg = base.join("pkg");
+        fs::create_dir_all(&pkg).unwrap();
+        let bad_manifest = PluginPackageManifest {
+            id: "ok-id".into(),
+            name: "Evil".into(),
+            version: "1.0.0".into(),
+            wit_contract: REQUIRED_WIT_CONTRACT.into(),
+            wasm_file: "../evil.wasm".into(),
+            wasm_sha256: sha256_bytes_hex(&wasm_bytes),
+            capabilities: vec![],
+            license: "Apache-2.0".into(),
+        };
+        fs::write(pkg.join("nxpkg.json"), serde_json::to_string(&bad_manifest).unwrap()).unwrap();
+        assert!(verify_plugin_package(&pkg).is_err());
+
+        // uninstall_plugin_package rejects traversal
+        let reg = base.join("reg");
+        fs::create_dir_all(&reg).unwrap();
+        assert!(uninstall_plugin_package("../other", &reg).is_err());
+
+        // install_plugin_package propagates corrupt installed.json error
+        let good_pkg = base.join("good-pkg");
+        pack_plugin("clean-id", "Clean", "1.0.0", &wasm_src, vec![], &good_pkg).unwrap();
+        fs::write(reg.join("installed.json"), "{not-valid-json").unwrap();
+        assert!(install_plugin_package(&good_pkg, &reg).is_err());
 
         let _ = fs::remove_dir_all(&base);
     }

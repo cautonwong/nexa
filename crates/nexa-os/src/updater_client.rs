@@ -4,7 +4,7 @@
 //! directly to `TransactionalUpdater` for atomic, rollback-safe desktop self-updates.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -60,6 +60,14 @@ pub struct UpdatePlan {
     pub download_url: String,
 }
 
+fn is_safe_asset_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!((comps.next(), comps.next()), (Some(Component::Normal(_)), None))
+}
+
 /// Client that evaluates `release-manifest.json`, verifies SHA-256 digests, and
 /// stages atomic updates via `TransactionalUpdater`.
 pub struct ReleaseManifestClient {
@@ -72,6 +80,14 @@ impl ReleaseManifestClient {
             .map_err(|e| UpdaterClientError::ParseError(e.to_string()))?;
         if manifest.schema != RELEASE_MANIFEST_SCHEMA_V1 {
             return Err(UpdaterClientError::UnsupportedSchema(manifest.schema));
+        }
+        for asset in &manifest.assets {
+            if !is_safe_asset_name(&asset.name) {
+                return Err(UpdaterClientError::ParseError(format!(
+                    "unsafe asset name `{}`",
+                    asset.name
+                )));
+            }
         }
         Ok(Self { manifest })
     }
@@ -140,6 +156,12 @@ impl ReleaseManifestClient {
         staging_dir: &Path,
         active_binary_path: &Path,
     ) -> Result<TransactionalUpdater, UpdaterClientError> {
+        if !is_safe_asset_name(&plan.asset_name) {
+            return Err(UpdaterClientError::ApplyFailed(format!(
+                "unsafe asset name `{}`",
+                plan.asset_name
+            )));
+        }
         Self::verify_payload(plan, payload_bytes)?;
         fs::create_dir_all(staging_dir)
             .map_err(|e| UpdaterClientError::ApplyFailed(e.to_string()))?;
@@ -227,5 +249,57 @@ mod tests {
         assert_eq!(fs::read(&active).unwrap(), b"NEXA_V0_1_3_OLD");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_path_traversal_asset_names_in_manifest_and_apply() {
+        let payload = b"evil-payload";
+        let sha = sha256_hex(payload);
+        for bad_name in ["../evil.bin", "sub/evil.bin", "sub\\evil.bin", "/abs.bin", "..", "."] {
+            let manifest_json = serde_json::json!({
+                "schema": "nexa-release-manifest-v1",
+                "tag": "v0.2.0",
+                "version": "0.2.0",
+                "repository": "cautonwong/nexa",
+                "assets": [{
+                    "name": bad_name,
+                    "target": "x86_64-unknown-linux-gnu",
+                    "sha256": sha,
+                    "size_bytes": payload.len()
+                }]
+            })
+            .to_string();
+            assert!(
+                matches!(
+                    ReleaseManifestClient::from_json(&manifest_json),
+                    Err(UpdaterClientError::ParseError(_))
+                ),
+                "from_json must reject `{bad_name}`"
+            );
+
+            let plan = UpdatePlan {
+                current_version: "0.1.0".into(),
+                latest_version: "0.2.0".into(),
+                tag: "v0.2.0".into(),
+                asset_name: bad_name.into(),
+                target: "x86_64-unknown-linux-gnu".into(),
+                expected_sha256: sha.clone(),
+                size_bytes: payload.len() as u64,
+                download_url: "https://example.invalid/evil".into(),
+            };
+            let root = std::env::temp_dir().join("nexa-updater-traversal-test");
+            assert!(
+                matches!(
+                    ReleaseManifestClient::verify_and_apply(
+                        &plan,
+                        payload,
+                        &root.join("staging"),
+                        &root.join("active.bin")
+                    ),
+                    Err(UpdaterClientError::ApplyFailed(_))
+                ),
+                "verify_and_apply must reject `{bad_name}`"
+            );
+        }
     }
 }

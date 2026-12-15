@@ -5,10 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-nexa-core.workspace = true
 nexa-view-model.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

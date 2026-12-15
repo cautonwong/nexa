@@ -106,6 +106,62 @@ fn percent_encode(input: &str) -> String {
     out
 }
 
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn fill_csprng_bytes(buf: &mut [u8], domain: &[u8]) {
+    #[cfg(unix)]
+    let ok = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, buf))
+        .is_ok();
+    #[cfg(not(unix))]
+    let ok = false;
+    if !ok {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut h = Sha256::new();
+        h.update(domain);
+        h.update(std::process::id().to_le_bytes());
+        h.update(nanos.to_le_bytes());
+        for i in 0..4u64 {
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_u64(i);
+            h.update(hasher.finish().to_le_bytes());
+        }
+        let digest = h.finalize();
+        for (dst, src) in buf.iter_mut().zip(digest.iter().cycle()) {
+            *dst = *src;
+        }
+    }
+}
+
 impl PkceChallenge {
     /// Derives a deterministic or entropy-seeded RFC 7636 S256 PKCE challenge.
     pub fn from_seed(seed_bytes: &[u8]) -> Self {
@@ -124,12 +180,20 @@ impl PkceChallenge {
     }
 
     pub fn generate() -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let seed = format!("nexa-pkce-{}-{}", std::process::id(), nanos);
-        Self::from_seed(seed.as_bytes())
+        let mut verifier_entropy = [0u8; 32];
+        let mut state_entropy = [0u8; 18];
+        fill_csprng_bytes(&mut verifier_entropy, b"nexa-pkce-verifier-v2:");
+        fill_csprng_bytes(&mut state_entropy, b"nexa-pkce-state-v2:");
+        let code_verifier = base64url_no_pad(&verifier_entropy);
+        let challenge_hash = Sha256::digest(code_verifier.as_bytes());
+        let code_challenge = base64url_no_pad(&challenge_hash);
+        let state = base64url_no_pad(&state_entropy);
+        Self {
+            code_verifier,
+            code_challenge,
+            method: "S256".into(),
+            state,
+        }
     }
 }
 
@@ -169,10 +233,11 @@ pub fn parse_loopback_callback(http_request_line: &str, expected_state: &str) ->
     let mut state = None;
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
+            let decoded = percent_decode(v);
             match k {
-                "code" => code = Some(v.to_string()),
-                "state" => state = Some(v.to_string()),
-                "error" => return Err(format!("OAuth2 provider returned error: {v}")),
+                "code" => code = Some(decoded),
+                "state" => state = Some(decoded),
+                "error" => return Err(format!("OAuth2 provider returned error: {decoded}")),
                 _ => {}
             }
         }
@@ -267,32 +332,60 @@ pub fn await_loopback_oauth2_code(
     timeout_ms: u64,
 ) -> anyhow::Result<String> {
     use std::io::{BufRead, BufReader, Write};
-    listener.set_nonblocking(false)?;
-    let (mut stream, _) = listener.accept()?;
-    let timeout = std::time::Duration::from_millis(timeout_ms);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
-    let result = parse_loopback_callback(&request_line, expected_state);
-    let (status, body) = match &result {
-        Ok(_) => (
-            "200 OK",
-            "<html><body><h3>Nexa Mail OAuth2 Authorized</h3><p>You may close this tab.</p></body></html>",
-        ),
-        Err(_) => (
-            "400 Bad Request",
-            "<html><body><h3>Nexa Mail OAuth2 Rejected</h3><p>State/code verification failed.</p></body></html>",
-        ),
-    };
-    let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = stream.write_all(resp.as_bytes());
-    let _ = stream.flush();
-    result.map_err(|e| anyhow::anyhow!(e))
+    use std::time::{Duration, Instant};
+
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+
+    loop {
+        if Instant::now() >= deadline {
+            anyhow::bail!("timed out waiting for OAuth2 loopback callback");
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let io_timeout = remaining.max(Duration::from_millis(100));
+                let _ = stream.set_read_timeout(Some(io_timeout));
+                let _ = stream.set_write_timeout(Some(io_timeout));
+                let mut reader = BufReader::new(stream.try_clone()?);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
+                    continue;
+                }
+                let target = request_line.split_whitespace().nth(1).unwrap_or("");
+                let path = target.split_once('?').map(|(p, _)| p).unwrap_or(target);
+                if path != "/callback" {
+                    let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                    continue;
+                }
+                let result = parse_loopback_callback(&request_line, expected_state);
+                let (status, body) = match &result {
+                    Ok(_) => (
+                        "200 OK",
+                        "<html><body><h3>Nexa Mail OAuth2 Authorized</h3><p>You may close this tab.</p></body></html>",
+                    ),
+                    Err(_) => (
+                        "400 Bad Request",
+                        "<html><body><h3>Nexa Mail OAuth2 Rejected</h3><p>State/code verification failed.</p></body></html>",
+                    ),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                return result.map_err(|e| anyhow::anyhow!(e));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 /// Persisted OAuth2 token bundle with expiry tracking for automatic refresh.
@@ -514,5 +607,18 @@ mod tests {
         save_token_bundle(&store, "work", &bundle).unwrap();
         let loaded = load_token_bundle(&store, "work").unwrap();
         assert_eq!(loaded, bundle);
+    }
+
+    #[test]
+    fn percent_decodes_oauth2_code_without_double_encoding() {
+        let code = parse_loopback_callback(
+            "GET /callback?code=4%2F0AfJohX%2Btest&state=st%2F1 HTTP/1.1",
+            "st/1",
+        )
+        .expect("percent-decoded callback");
+        assert_eq!(code, "4/0AfJohX+test");
+        let form = build_token_exchange_form("cid", &code, 43210, "ver");
+        assert!(form.contains("code=4%2F0AfJohX%2Btest"));
+        assert!(!form.contains("%252F"));
     }
 }

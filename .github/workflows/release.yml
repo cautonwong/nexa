@@ -12,7 +12,7 @@ on:
         default: "v18.0.0"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify-catalogue:
@@ -84,10 +84,15 @@ jobs:
         run: |
           cargo build --release --target ${{ matrix.target }} -p nexa-cli
 
-      - name: Package Linux AppImages / AppDirs (All 5 Apps)
+      - name: Package Linux AppImages / AppDirs (All 7 Apps)
         if: matrix.os == 'ubuntu-latest'
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
           VER="${TAG#v}"
           BIN_DIR="target/${{ matrix.target }}/release"
           bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-meter-studio" "$VER" "dist-installers" \
@@ -100,13 +105,25 @@ jobs:
             "nexa-agent-mission-control" "Nexa Agent Mission Control" "MCP 2026-07-28 Approval, SQLite Ledger & SSE Control Plane"
           bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-mail" "$VER" "dist-installers" \
             "nexa-mail" "Nexa Mail" "Zero-WebView Ultra-Low-RAM Native Rust Mail, Calendar & Contacts Client"
+          bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-how-why" "$VER" "dist-installers" \
+            "nexa-how-why" "Nexa How & Why" "Codebase Mental Model & Git Archaeology Explorer"
+          bash packaging/linux/build-appimage.sh "$BIN_DIR/nexa-desk" "$VER" "dist-installers" \
+            "nexa-desk" "Nexa Desk" "Self-Hosted Customer Support Desk with Live Chat & AI Copilot"
 
-      - name: Package macOS .app + .dmg Bundles (All 5 Apps)
+      - name: Package macOS .app + .dmg Bundles (All 7 Apps)
         if: matrix.os == 'macos-latest'
         env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_NOTARY_KEYCHAIN_PROFILE: ${{ secrets.APPLE_NOTARY_KEYCHAIN_PROFILE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
           VER="${TAG#v}"
           BIN_DIR="target/${{ matrix.target }}/release"
           bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-meter-studio" "$VER" "dist-installers" \
@@ -119,16 +136,33 @@ jobs:
             "nexa-agent-mission-control" "Nexa Agent Mission Control" "com.nexa.agent-mission-control"
           bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-mail" "$VER" "dist-installers" \
             "nexa-mail" "Nexa Mail" "com.nexa.mail"
+          bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-how-why" "$VER" "dist-installers" \
+            "nexa-how-why" "Nexa How & Why" "com.nexa.how-why"
+          bash packaging/macos/build-dmg.sh "$BIN_DIR/nexa-desk" "$VER" "dist-installers" \
+            "nexa-desk" "Nexa Desk" "com.nexa.desk"
 
-      - name: Package Windows MSI / Portable ZIP Installers (All 5 Apps)
+      - name: Package Windows MSI / Portable ZIP Installers (All 7 Apps)
         if: matrix.os == 'windows-latest'
         shell: pwsh
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+          AZURE_SIGN_ENDPOINT: ${{ secrets.AZURE_SIGN_ENDPOINT }}
+          AZURE_SIGN_ACCOUNT: ${{ secrets.AZURE_SIGN_ACCOUNT }}
+          AZURE_SIGN_PROFILE: ${{ secrets.AZURE_SIGN_PROFILE }}
+          AZURE_SIGN_DLIB: ${{ secrets.AZURE_SIGN_DLIB }}
+          WINDOWS_SIGN_PFX: ${{ secrets.WINDOWS_SIGN_PFX }}
+          WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
         run: |
-          $Tag = "${{ github.event.inputs.release_tag || github.ref_name }}"
+          $Tag = $env:TAG
+          if ($Tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$') {
+            throw "Invalid release tag: $Tag"
+          }
           $Ver = $Tag.TrimStart('v')
           $BinDir = "target/${{ matrix.target }}/release"
-          dotnet tool install --global wix --version 4.0.5 || true
-          foreach ($appId in @("nexa-meter-studio", "nexa-data-studio", "nexa-binary-inspector", "nexa-agent-mission-control", "nexa-mail")) {
+          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+            dotnet tool install --global wix --version 4.0.5
+          }
+          foreach ($appId in @("nexa-meter-studio", "nexa-data-studio", "nexa-binary-inspector", "nexa-agent-mission-control", "nexa-mail", "nexa-how-why", "nexa-desk")) {
             ./packaging/windows/build-msi.ps1 `
               -BinPath "$BinDir/$appId.exe" `
               -Version "$Ver" `
@@ -138,11 +172,16 @@ jobs:
 
       - name: Package Full Suite Archive & SHA-256 Checksums
         shell: bash
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
           STAGE="nexa-${TAG}-${{ matrix.target }}"
           mkdir -p "$STAGE"
-          for bin in nexa-cli nexa-meter-studio nexa-binary-inspector nexa-data-studio nexa-agent-mission-control nexa-mail; do
+          for bin in nexa-cli nexa-meter-studio nexa-binary-inspector nexa-data-studio nexa-agent-mission-control nexa-mail nexa-how-why nexa-desk; do
             cp "target/${{ matrix.target }}/release/${bin}${{ matrix.ext }}" "$STAGE/"
           done
           cp -r catalogue "$STAGE/"
@@ -168,11 +207,14 @@ jobs:
             dist-installers/*AppDir.tar.gz
             dist-installers/*.dmg
             dist-installers/*.msi
+            dist-installers/*-portable.zip
 
   publish-release:
     name: Generate SHA256SUMS & Publish GitHub Release
     needs: build-release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -195,9 +237,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
-          PREV_TAG=$(gh release list --limit 5 --json tagName --jq "[.[] | select(.tagName != "$TAG")][0].tagName // empty" || true)
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          PREV_TAG=$(gh release list --limit 5 --json tagName | jq -r --arg tag "$TAG" '[.[] | select(.tagName != $tag)][0].tagName // empty' || true)
           if [ -n "$PREV_TAG" ]; then
             echo "Generating .nexadelta patches from $PREV_TAG -> $TAG"
             mkdir -p prev-dist
@@ -216,12 +262,18 @@ jobs:
 
       - name: Generate unified SHA256SUMS.txt & release-manifest.json
         shell: bash
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+          NEXA_SIGNING_KEY_PKCS8_B64: ${{ secrets.NEXA_SIGNING_KEY_PKCS8_B64 }}
         run: |
-          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
           VER="${TAG#v}"
           cargo run --release -p nexa-cli -- release-manifest "$VER" dist
           if [ -n "${NEXA_SIGNING_KEY_PKCS8_B64:-}" ]; then
-            echo "$NEXA_SIGNING_KEY_PKCS8_B64" | base64 -d > /tmp/nexa-release.pkcs8
+            (umask 077 && echo "$NEXA_SIGNING_KEY_PKCS8_B64" | base64 -d > /tmp/nexa-release.pkcs8)
             cargo run --release -p nexa-cli -- sign-file /tmp/nexa-release.pkcs8 dist/SHA256SUMS.txt dist/SHA256SUMS.txt.sig.json
             rm -f /tmp/nexa-release.pkcs8
           fi
@@ -231,13 +283,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
           mapfile -t ASSETS < <(find dist -maxdepth 1 -type f | sort)
-          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
-            gh release upload "${{ github.ref_name }}" "${ASSETS[@]}" --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
-            gh release create "${{ github.ref_name }}" \
+            gh release create "$TAG" \
               "${ASSETS[@]}" \
-              --title "Nexa ${{ github.ref_name }} (5-App Native Desktop Suite)" \
+              --title "Nexa $TAG (7-App Native Desktop Suite)" \
               --generate-notes
           fi

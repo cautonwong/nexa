@@ -11,7 +11,7 @@ use nexa_sdk::gpui_host::{
 use serde_json::json;
 
 use crate::copilot::{
-    AiConfig, CopilotOutput, curated_fallback_models, dispatch_webhooks, draft_reply,
+    AiConfig, CopilotOutput, curated_fallback_models, draft_reply,
     fetch_available_models, load_api_key, save_api_key, summarize_conversation,
 };
 use crate::models::{
@@ -34,6 +34,7 @@ pub struct DeskWorkspace {
     pub widget_url: String,
     pub icon_registry: IconRegistry,
     pub status_note: String,
+    pub pending_webhooks: Vec<(&'static str, serde_json::Value)>,
 }
 
 impl DeskWorkspace {
@@ -65,7 +66,12 @@ impl DeskWorkspace {
             widget_url,
             icon_registry: IconRegistry::with_builtin_icons(),
             status_note: "Nexa Desk ready — Shared Inbox + Embedded Live Chat + SLA + Copilot".into(),
+            pending_webhooks: Vec::new(),
         })
+    }
+
+    pub fn take_pending_webhooks(&mut self) -> Vec<(&'static str, serde_json::Value)> {
+        std::mem::take(&mut self.pending_webhooks)
     }
 
     pub fn set_api_key(&mut self, key: &str) -> Result<String> {
@@ -167,11 +173,10 @@ impl DeskWorkspace {
         };
         let msg = self.store.add_message(cid, kind, "Lin Wei", &body)?;
         if !private_note {
-            dispatch_webhooks(
-                &self.store,
+            self.pending_webhooks.push((
                 "message.created",
-                &json!({"conversation_id": cid, "message": msg}),
-            );
+                json!({"conversation_id": cid, "message": msg}),
+            ));
         }
         self.status_note = if private_note {
             format!("🔒 Added private internal note to Ticket #{cid}")
@@ -238,11 +243,10 @@ impl DeskWorkspace {
         let rule = &macros[self.selected_macro_idx % macros.len()];
         self.selected_macro_idx = (self.selected_macro_idx + 1) % macros.len();
         let name = self.store.apply_macro(cid, rule.id, "Lin Wei")?;
-        dispatch_webhooks(
-            &self.store,
+        self.pending_webhooks.push((
             "macro.applied",
-            &json!({"conversation_id": cid, "macro": name}),
-        );
+            json!({"conversation_id": cid, "macro": name}),
+        ));
         self.status_note = format!("⚡ Applied macro '{name}' to Ticket #{cid}");
         Ok(self.status_note.clone())
     }
@@ -261,11 +265,10 @@ impl DeskWorkspace {
         let cid = self.active_conversation_id()?;
         self.store.set_status(cid, status, "Lin Wei")?;
         if status == ConversationStatus::Resolved {
-            dispatch_webhooks(
-                &self.store,
+            self.pending_webhooks.push((
                 "conversation.resolved",
-                &json!({"conversation_id": cid}),
-            );
+                json!({"conversation_id": cid}),
+            ));
         }
         self.status_note = format!("Ticket #{cid} marked {}", status.badge());
         Ok(self.status_note.clone())
@@ -273,13 +276,13 @@ impl DeskWorkspace {
 
     pub fn record_demo_csat(&mut self, score: i64) -> Result<String> {
         let cid = self.active_conversation_id()?;
-        self.store
+        let _ = self
+            .store
             .record_csat(cid, score, "Rated via Nexa Desk")?;
-        dispatch_webhooks(
-            &self.store,
+        self.pending_webhooks.push((
             "csat.submitted",
-            &json!({"conversation_id": cid, "score": score}),
-        );
+            json!({"conversation_id": cid, "score": score}),
+        ));
         self.status_note = format!("⭐ Recorded CSAT {score}/5 for Ticket #{cid}");
         Ok(self.status_note.clone())
     }
@@ -594,8 +597,36 @@ impl DeskWorkspace {
     }
 }
 
+fn per_user_data_dir(app_name: &str) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library/Application Support"))
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(any(unix, target_os = "windows")))]
+    let base = std::env::temp_dir();
+
+    let dir = base.join(app_name);
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    dir
+}
+
 pub fn default_state_paths() -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join("nexa-desk");
+    let dir = per_user_data_dir("nexa-desk");
     (dir.join("nexa_desk.sqlite"), dir.join("ai_keyring.vault"))
 }
 

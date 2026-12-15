@@ -250,6 +250,9 @@ impl HowWhyWorkspaceState {
                     from_cache: true,
                     ai_enriched: cached.ai_enriched,
                 });
+                if self.dialog_history.len() > 24 {
+                    self.dialog_history.remove(0);
+                }
                 self.last_report = cached;
                 self.status_note = format!(
                     "⚡ Cache hit for {} `{query}` (0 tokens spent · saved {avoided_tokens} tok)",
@@ -267,7 +270,8 @@ impl HowWhyWorkspaceState {
         )?;
 
         let mut tokens_used = 0usize;
-        if self.ai_config.is_ready(self.api_key.is_some()) {
+        let ai_ready = self.ai_config.is_ready(self.api_key.is_some());
+        if ai_ready {
             match enrich_report_with_ai(
                 &self.ai_config,
                 self.api_key.as_deref(),
@@ -300,7 +304,7 @@ impl HowWhyWorkspaceState {
         }
 
         let avoided = report.raw_context_tokens.max(tokens_used).max(120);
-        if self.ledger.budget.enable_sqlite_cache {
+        if self.ledger.budget.enable_sqlite_cache && !(ai_ready && !report.ai_enriched) {
             let _ = self.cache.put(&cache_key, &report, avoided);
         }
 
@@ -1387,5 +1391,40 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir1);
         let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn transient_ai_failure_does_not_poison_model_cache() {
+        let dir = std::env::temp_dir().join(format!("nexa_hw_ai_fail_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("lib.rs"), "pub fn cache_guard_test() {}\n").unwrap();
+
+        let mut ai_cfg = AiProviderConfig::default();
+        ai_cfg.enabled = true;
+        ai_cfg.base_url = "http://127.0.0.1:1/v1".into();
+        ai_cfg.model = "test-model".into();
+
+        let mut ws = HowWhyWorkspaceState::initialize(
+            dir.clone(),
+            &dir.join("cache.sqlite"),
+            dir.join("vault.enc"),
+            ai_cfg,
+            TokenBudgetConfig::default(),
+        )
+        .unwrap();
+        ws.api_key = Some("dummy-key".into());
+
+        // First call fails AI enrichment -> must NOT cache un-enriched report under AI model key
+        ws.ask("/how cache_guard_test", None).unwrap();
+        assert!(!ws.last_report.ai_enriched);
+        assert!(!ws.last_report.from_cache);
+
+        // Second call must also NOT hit cache
+        ws.ask("/how cache_guard_test", None).unwrap();
+        assert!(!ws.last_report.from_cache);
+        assert_eq!(ws.ledger.snapshot.session_cache_hits, 0);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

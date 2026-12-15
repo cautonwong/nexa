@@ -62,13 +62,19 @@ impl EmbeddedDeskServer {
                         if active_workers.load(Ordering::Relaxed) >= 64 {
                             continue;
                         }
+                        struct WorkerGuard(Arc<AtomicUsize>);
+                        impl Drop for WorkerGuard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::Relaxed);
+                            }
+                        }
                         let db = db_path.clone();
                         let tok = Arc::clone(&token_arc);
                         let workers = Arc::clone(&active_workers);
                         workers.fetch_add(1, Ordering::Relaxed);
                         thread::spawn(move || {
-                            let _ = handle_connection(stream, &db, &tok);
-                            workers.fetch_sub(1, Ordering::Relaxed);
+                            let _guard = WorkerGuard(workers);
+                            handle_connection(stream, &db, &tok);
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -167,26 +173,74 @@ fn spawn_webhook_async(db_path: PathBuf, event_type: &'static str, payload: Valu
     });
 }
 
-fn is_admin_authorized(head: &str, expected_token: &str) -> bool {
-    head.lines().any(|line| {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("authorization") {
-                if let Some(tok) = v.trim().strip_prefix("Bearer ").or_else(|| v.trim().strip_prefix("bearer ")) {
-                    return tok.trim() == expected_token;
-                }
-            }
+fn extract_header(head: &str, name: &str) -> Option<String> {
+    head.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(name) {
+            Some(v.trim().to_string())
+        } else {
+            None
         }
-        false
     })
 }
 
-fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str) -> Result<()> {
-    let Some((head, body)) = read_http_request(&mut stream) else {
+fn is_admin_authorized(head: &str, expected_token: &str) -> bool {
+    extract_header(head, "authorization").is_some_and(|v| {
+        v.strip_prefix("Bearer ")
+            .or_else(|| v.strip_prefix("bearer "))
+            .is_some_and(|tok| tok.trim() == expected_token)
+    })
+}
+
+fn is_visitor_or_admin_authorized(
+    head: &str,
+    admin_token: &str,
+    store: &DeskStore,
+    conv_id: i64,
+) -> bool {
+    if is_admin_authorized(head, admin_token) {
+        return true;
+    }
+    extract_header(head, "x-visitor-token")
+        .is_some_and(|tok| store.verify_visitor_token(conv_id, tok.trim()).unwrap_or(false))
+}
+
+fn write_json_response(stream: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str) {
+    if let Err(err) = handle_connection_inner(&mut stream, db_path, admin_token) {
+        let err_body = json!({"error": format!("internal server error: {err}")}).to_string();
+        write_json_response(&mut stream, "500 Internal Server Error", &err_body);
+    }
+}
+
+fn handle_connection_inner(
+    stream: &mut TcpStream,
+    db_path: &PathBuf,
+    admin_token: &str,
+) -> Result<()> {
+    stream.set_nonblocking(false)?;
+    let Some((head, body)) = read_http_request(stream) else {
         return Ok(());
     };
     let mut parts = head.lines().next().unwrap_or("").split_whitespace();
-    let method = parts.next().unwrap_or("GET");
-    let target = parts.next().unwrap_or("/");
+    let Some(method) = parts.next() else {
+        let err_body = json!({"error": "malformed HTTP request"}).to_string();
+        write_json_response(stream, "400 Bad Request", &err_body);
+        return Ok(());
+    };
+    let Some(target) = parts.next() else {
+        let err_body = json!({"error": "malformed HTTP request target"}).to_string();
+        write_json_response(stream, "400 Bad Request", &err_body);
+        return Ok(());
+    };
     let (path, query_str) = target.split_once('?').unwrap_or((target, ""));
 
     let is_admin_route = matches!(
@@ -196,12 +250,7 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str
 
     if is_admin_route && method != "OPTIONS" && !is_admin_authorized(&head, admin_token) {
         let err_body = json!({"error": "unauthorized: valid Bearer admin token required"}).to_string();
-        let resp = format!(
-            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
-            err_body.len()
-        );
-        let _ = stream.write_all(resp.as_bytes());
-        let _ = stream.flush();
+        write_json_response(stream, "401 Unauthorized", &err_body);
         return Ok(());
     }
 
@@ -243,13 +292,21 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str
             ("200 OK", "application/json", serde_json::to_string(&deliveries)?)
         }
         ("POST", p) if p.starts_with("/api/v1/conversations/") && p.ends_with("/handoff") => {
-            let cid = parse_conv_id(p);
-            let assigned = store.handoff_from_ai_to_human(cid)?;
-            (
-                "200 OK",
-                "application/json",
-                json!({"ok": true, "conversation_id": cid, "assigned": assigned.map(|a| a.name)}).to_string(),
-            )
+            match parse_conv_id(p) {
+                None => (
+                    "400 Bad Request",
+                    "application/json",
+                    json!({"error": "invalid conversation id"}).to_string(),
+                ),
+                Some(cid) => {
+                    let assigned = store.handoff_from_ai_to_human(cid)?;
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({"ok": true, "conversation_id": cid, "assigned": assigned.map(|a| a.name)}).to_string(),
+                    )
+                }
+            }
         }
         ("POST", "/api/v1/widget/messages") => {
             let parsed: Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| json!({}));
@@ -270,13 +327,21 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str
                     json!({"error": "message is required"}).to_string(),
                 )
             } else if let Some(cid) = parsed.get("conversation_id").and_then(Value::as_i64) {
-                let m = store.add_message(cid, MessageKind::Customer, name, msg)?;
-                spawn_webhook_async(db_path.clone(), "message.created", json!({"conversation_id": cid, "message": m}));
-                (
-                    "200 OK",
-                    "application/json",
-                    json!({"conversation_id": cid, "message": m}).to_string(),
-                )
+                if !is_visitor_or_admin_authorized(&head, admin_token, &store, cid) {
+                    (
+                        "401 Unauthorized",
+                        "application/json",
+                        json!({"error": "unauthorized: valid X-Visitor-Token or Bearer admin token required"}).to_string(),
+                    )
+                } else {
+                    let m = store.add_message(cid, MessageKind::Customer, name, msg)?;
+                    spawn_webhook_async(db_path.clone(), "message.created", json!({"conversation_id": cid, "message": m}));
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({"conversation_id": cid, "message": m}).to_string(),
+                    )
+                }
             } else {
                 let subject = parsed
                     .get("subject")
@@ -297,6 +362,7 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str
                     msg,
                     &["live-chat".into()],
                 )?;
+                let visitor_token = store.get_visitor_token(conv.id)?.unwrap_or_default();
                 spawn_webhook_async(db_path.clone(), "conversation.created", json!(conv));
                 // Optional instant KB auto-hint when a strong Help Center article matches
                 let kb = store.search_kb(msg, 1)?;
@@ -319,6 +385,7 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str
                     "application/json",
                     json!({
                         "conversation_id": conv.id,
+                        "visitor_token": visitor_token,
                         "assignee": conv.assignee_name,
                         "ai_hint": auto_hint
                     })
@@ -327,31 +394,70 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str
             }
         }
         ("GET", p) if p.starts_with("/api/v1/conversations/") && p.ends_with("/messages") => {
-            let cid = parse_conv_id(p);
-            let msgs = store.list_messages(cid)?;
-            // Exclude internal private notes from public widget API
-            let public_msgs: Vec<_> = msgs
-                .into_iter()
-                .filter(|m| m.kind != MessageKind::PrivateNote)
-                .collect();
-            (
-                "200 OK",
-                "application/json",
-                serde_json::to_string(&public_msgs)?,
-            )
+            match parse_conv_id(p) {
+                None => (
+                    "400 Bad Request",
+                    "application/json",
+                    json!({"error": "invalid conversation id"}).to_string(),
+                ),
+                Some(cid) => {
+                    if !is_visitor_or_admin_authorized(&head, admin_token, &store, cid) {
+                        (
+                            "401 Unauthorized",
+                            "application/json",
+                            json!({"error": "unauthorized: valid X-Visitor-Token or Bearer admin token required"}).to_string(),
+                        )
+                    } else {
+                        let msgs = store.list_messages(cid)?;
+                        // Exclude internal private notes from public widget API
+                        let public_msgs: Vec<_> = msgs
+                            .into_iter()
+                            .filter(|m| m.kind != MessageKind::PrivateNote)
+                            .collect();
+                        (
+                            "200 OK",
+                            "application/json",
+                            serde_json::to_string(&public_msgs)?,
+                        )
+                    }
+                }
+            }
         }
         ("POST", p) if p.starts_with("/api/v1/conversations/") && p.ends_with("/csat") => {
-            let cid = parse_conv_id(p);
-            let parsed: Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| json!({}));
-            let score = parsed.get("score").and_then(Value::as_i64).unwrap_or(5);
-            let comment = parsed.get("comment").and_then(Value::as_str).unwrap_or("");
-            store.record_csat(cid, score, comment)?;
-            spawn_webhook_async(db_path.clone(), "csat.submitted", json!({"conversation_id": cid, "score": score, "comment": comment}));
-            (
-                "200 OK",
-                "application/json",
-                json!({"ok": true, "conversation_id": cid, "score": score}).to_string(),
-            )
+            match parse_conv_id(p) {
+                None => (
+                    "400 Bad Request",
+                    "application/json",
+                    json!({"error": "invalid conversation id"}).to_string(),
+                ),
+                Some(cid) => {
+                    if !is_visitor_or_admin_authorized(&head, admin_token, &store, cid) {
+                        (
+                            "401 Unauthorized",
+                            "application/json",
+                            json!({"error": "unauthorized: valid X-Visitor-Token or Bearer admin token required"}).to_string(),
+                        )
+                    } else {
+                        let parsed: Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| json!({}));
+                        let score = parsed.get("score").and_then(Value::as_i64).unwrap_or(5);
+                        let comment = parsed.get("comment").and_then(Value::as_str).unwrap_or("");
+                        if !store.record_csat(cid, score, comment)? {
+                            (
+                                "404 Not Found",
+                                "application/json",
+                                json!({"error": "conversation not found"}).to_string(),
+                            )
+                        } else {
+                            spawn_webhook_async(db_path.clone(), "csat.submitted", json!({"conversation_id": cid, "score": score, "comment": comment}));
+                            (
+                                "200 OK",
+                                "application/json",
+                                json!({"ok": true, "conversation_id": cid, "score": score}).to_string(),
+                            )
+                        }
+                    }
+                }
+            }
         }
         _ => (
             "404 Not Found",
@@ -360,7 +466,10 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str
         ),
     };
 
-    let cors_headers = if is_admin_route {
+    let is_restricted_cors = is_admin_route
+        || path.starts_with("/api/v1/conversations")
+        || path == "/api/v1/widget/messages";
+    let cors_headers = if is_restricted_cors {
         ""
     } else {
         "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
@@ -374,12 +483,11 @@ fn handle_connection(mut stream: TcpStream, db_path: &PathBuf, admin_token: &str
     Ok(())
 }
 
-fn parse_conv_id(path: &str) -> i64 {
+fn parse_conv_id(path: &str) -> Option<i64> {
     path.trim_start_matches("/api/v1/conversations/")
         .split('/')
         .next()
         .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0)
 }
 
 fn percent_decode(input: &str) -> String {
@@ -483,21 +591,25 @@ button:hover{background:#1d4ed8}
 </div>
 <script>
 let convId = null;
+let visitorToken = null;
 async function sendMsg(){
   const message = document.getElementById('msg').value.trim();
   if(!message) return;
   const payload = {name: document.getElementById('name').value, email: document.getElementById('email').value, message};
+  const headers = {'Content-Type':'application/json'};
   if(convId) payload.conversation_id = convId;
-  const r = await fetch('/api/v1/widget/messages', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  if(visitorToken) headers['X-Visitor-Token'] = visitorToken;
+  const r = await fetch('/api/v1/widget/messages', {method:'POST', headers, body:JSON.stringify(payload)});
   const data = await r.json();
   if(data.conversation_id) convId = data.conversation_id;
+  if(data.visitor_token) visitorToken = data.visitor_token;
   document.getElementById('msg').value = '';
   document.getElementById('status').textContent = convId ? ('Ticket #' + convId) : '';
   await refreshFeed();
 }
 async function refreshFeed(){
-  if(!convId) return;
-  const r = await fetch('/api/v1/conversations/' + convId + '/messages');
+  if(!convId || !visitorToken) return;
+  const r = await fetch('/api/v1/conversations/' + convId + '/messages', {headers:{'X-Visitor-Token': visitorToken}});
   const msgs = await r.json();
   const feed = document.getElementById('feed');
   const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -505,8 +617,8 @@ async function refreshFeed(){
   feed.scrollTop = feed.scrollHeight;
 }
 async function rate(score){
-  if(!convId) return;
-  await fetch('/api/v1/conversations/' + convId + '/csat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({score, comment:'Rated from widget'})});
+  if(!convId || !visitorToken) return;
+  await fetch('/api/v1/conversations/' + convId + '/csat', {method:'POST', headers:{'Content-Type':'application/json','X-Visitor-Token': visitorToken}, body:JSON.stringify({score, comment:'Rated from widget'})});
   document.getElementById('status').textContent = 'Thanks! Rated ' + score + '/5';
 }
 setInterval(refreshFeed, 2500);
@@ -556,10 +668,59 @@ mod tests {
         assert_eq!(code, 201);
         let v: Value = serde_json::from_str(&resp).expect("json");
         let cid = v.get("conversation_id").and_then(Value::as_i64).unwrap_or(0);
+        let visitor_tok = v
+            .get("visitor_token")
+            .and_then(Value::as_str)
+            .expect("visitor_token returned")
+            .to_string();
         assert!(cid > 0);
+        assert!(!visitor_tok.is_empty());
         assert!(v.get("ai_hint").and_then(Value::as_str).is_some());
 
-        // 3. Submit CSAT rating
+        // 3. Visitor-scoped routes reject unauthenticated callers (401) and accept X-Visitor-Token
+        let (code, _) = http_request(
+            "GET",
+            &format!("{base}/api/v1/conversations/{cid}/messages"),
+            &[],
+            None,
+            Duration::from_secs(3),
+        )
+        .expect("unauth GET messages");
+        assert_eq!(code, 401);
+
+        let (code, msgs_body) = http_request(
+            "GET",
+            &format!("{base}/api/v1/conversations/{cid}/messages"),
+            &[("X-Visitor-Token", visitor_tok.clone())],
+            None,
+            Duration::from_secs(3),
+        )
+        .expect("visitor GET messages");
+        assert_eq!(code, 200);
+        assert!(msgs_body.contains("Microsoft OIDC"));
+
+        // Follow-up widget message requires X-Visitor-Token or admin token
+        let followup = json!({"conversation_id": cid, "name": "Widget Tester", "message": "follow up"}).to_string();
+        let (code, _) = http_request(
+            "POST",
+            &format!("{base}/api/v1/widget/messages"),
+            &[("Content-Type", "application/json".into())],
+            Some(&followup),
+            Duration::from_secs(3),
+        )
+        .expect("unauth followup");
+        assert_eq!(code, 401);
+        let (code, _) = http_request(
+            "POST",
+            &format!("{base}/api/v1/widget/messages"),
+            &[("Content-Type", "application/json".into()), ("X-Visitor-Token", visitor_tok.clone())],
+            Some(&followup),
+            Duration::from_secs(3),
+        )
+        .expect("auth followup");
+        assert_eq!(code, 200);
+
+        // Submit CSAT rating with visitor token, reject without, and check invalid/missing IDs
         let (code, _) = http_request(
             "POST",
             &format!("{base}/api/v1/conversations/{cid}/csat"),
@@ -567,8 +728,41 @@ mod tests {
             Some(r#"{"score":5,"comment":"great"}"#),
             Duration::from_secs(3),
         )
+        .expect("unauth POST csat");
+        assert_eq!(code, 401);
+
+        let (code, _) = http_request(
+            "POST",
+            &format!("{base}/api/v1/conversations/{cid}/csat"),
+            &[("Content-Type", "application/json".into()), ("X-Visitor-Token", visitor_tok)],
+            Some(r#"{"score":5,"comment":"great"}"#),
+            Duration::from_secs(3),
+        )
         .expect("POST csat");
         assert_eq!(code, 200);
+
+        let (code, _) = http_request(
+            "GET",
+            &format!("{base}/api/v1/conversations/not-a-number/messages"),
+            &[("Authorization", format!("Bearer {}", srv.admin_token()))],
+            None,
+            Duration::from_secs(3),
+        )
+        .expect("invalid conv id");
+        assert_eq!(code, 400);
+
+        let (code, _) = http_request(
+            "POST",
+            &format!("{base}/api/v1/conversations/999999/csat"),
+            &[
+                ("Content-Type", "application/json".into()),
+                ("Authorization", format!("Bearer {}", srv.admin_token())),
+            ],
+            Some(r#"{"score":4,"comment":"missing"}"#),
+            Duration::from_secs(3),
+        )
+        .expect("missing conv csat");
+        assert_eq!(code, 404);
 
         // 4. Admin PII route must reject unauthenticated callers -> 401, accept Bearer admin token -> 200
         let (code, _) = http_request("GET", &format!("{base}/api/v1/conversations"), &[], None, Duration::from_secs(3))

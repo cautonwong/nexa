@@ -126,7 +126,7 @@ pub fn render_mail_suite_view(
                 .cursor_pointer()
                 .child("×");
             if let Some(cb) = on_cl {
-                x_btn = x_btn.on_click(move |_, window, cx| cb(close_id.clone(), window, cx));
+                x_btn = x_btn.on_click(move |_, window, cx| { cx.stop_propagation(); cb(close_id.clone(), window, cx); });
             }
             tab_el = tab_el.child(x_btn);
         }
@@ -579,12 +579,17 @@ fn render_mail_3pane(
             ),
     );
 
+    let mut thread_counts = std::collections::HashMap::<&str, usize>::new();
+    for m in mail.messages.iter().filter(|m| m.folder != "TRASH") {
+        *thread_counts.entry(m.thread_id.as_str()).or_insert(0) += 1;
+    }
+
     let mut rows_col = v_flex().flex_1().p_2().gap_1().overflow_hidden();
     for msg in &visible {
         let is_sel = selected_id == Some(msg.id);
         let acct_col = crate::parse_hex_rgb(&msg.account_color).unwrap_or(accent);
         let av_col = crate::parse_hex_rgb(&msg.avatar_color).unwrap_or(accent);
-        let t_count = mail.thread_count(&msg.thread_id);
+        let t_count = thread_counts.get(msg.thread_id.as_str()).copied().unwrap_or(0);
         let sel_act = format!("mail:select:{}", msg.id);
         let star_act = format!("mail:star:{}", msg.id);
         let on_sel = on_trigger.clone();
@@ -598,7 +603,7 @@ fn render_mail_3pane(
             .cursor_pointer()
             .child(if msg.starred { "★" } else { "☆" });
         if let Some(cb) = on_star {
-            star_el = star_el.on_click(move |_, window, cx| cb(star_act.clone(), window, cx));
+            star_el = star_el.on_click(move |_, window, cx| { cx.stop_propagation(); cb(star_act.clone(), window, cx); });
         }
 
         let mut badges = h_flex().gap_1().items_center();

@@ -211,7 +211,8 @@ fn generate_release_manifest(version: &str, dist_dir: &Path) -> anyhow::Result<s
             || name.ends_with(".zip")
             || name.ends_with(".msi")
             || name.ends_with(".dmg")
-            || name.ends_with(".AppImage");
+            || name.ends_with(".AppImage")
+            || name.ends_with(".nexadelta");
         if !is_release_asset {
             continue;
         }
@@ -363,10 +364,7 @@ fn validate_catalogue_file(path: &Path) -> anyhow::Result<serde_json::Value> {
     for entry in &manifest.entries {
         parse_semver(&entry.version)
             .map_err(|e| anyhow::anyhow!("invalid version on `{}`: {e}", entry.id))?;
-        let valid_arch = matches!(
-            entry.archetype.as_str(),
-            "workbench" | "ai-workspace" | "hardware-console" | "enterprise-app" | "creative-studio"
-        );
+        let valid_arch = AppArchetype::parse(&entry.archetype).is_some();
         if !valid_arch {
             bail!("unknown archetype `{}` on catalogue entry `{}`", entry.archetype, entry.id);
         }
@@ -632,7 +630,23 @@ fn main() -> anyhow::Result<()> {
             let km = nexa_os::Ed25519KeyMaterial::generate()?;
             let priv_path = out_dir.join("nexa-release.pkcs8");
             let pub_path = out_dir.join("nexa-release.pub.hex");
-            fs::write(&priv_path, &km.pkcs8_der)?;
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                let mut f = fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&priv_path)?;
+                f.write_all(&km.pkcs8_der)?;
+                fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o600))?;
+            }
+            #[cfg(not(unix))]
+            {
+                fs::write(&priv_path, &km.pkcs8_der)?;
+            }
             fs::write(&pub_path, km.public_key_hex())?;
             println!("{}", serde_json::to_string_pretty(&serde_json::json!({
                 "key_id": km.key_id,

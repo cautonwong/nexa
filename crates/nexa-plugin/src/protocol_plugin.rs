@@ -13,10 +13,10 @@ use std::sync::RwLock;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::packaging::sha256_bytes_hex;
+use crate::packaging::{sha256_bytes_hex, validate_safe_single_segment};
 use crate::wasm_host::{
     PureRustWasmExecutor, WasmComponentDescriptor, WasmHostError, WasmSandboxPolicy,
-    validate_wasm_component,
+    validate_wasm_bytes,
 };
 use crate::Capability;
 
@@ -89,6 +89,13 @@ impl WasmProtocolRegistry {
         let manifest: ProtocolPluginManifest = serde_json::from_str(&raw)
             .map_err(|e| ProtocolPluginError::ManifestParse(e.to_string()))?;
 
+        validate_safe_single_segment(&manifest.protocol_id)
+            .map_err(|e| ProtocolPluginError::ManifestParse(e.to_string()))?;
+        validate_safe_single_segment(&manifest.version)
+            .map_err(|e| ProtocolPluginError::ManifestParse(e.to_string()))?;
+        validate_safe_single_segment(&manifest.wasm_file)
+            .map_err(|e| ProtocolPluginError::ManifestParse(e.to_string()))?;
+
         if manifest.wit_contract != PROTOCOL_WIT_CONTRACT {
             return Err(ProtocolPluginError::UnsupportedContract(
                 manifest.wit_contract,
@@ -107,9 +114,10 @@ impl WasmProtocolRegistry {
             });
         }
 
-        let descriptor = validate_wasm_component(
+        let descriptor = validate_wasm_bytes(
             &manifest.protocol_id,
             &wasm_path,
+            &wasm_bytes,
             &manifest.requested_capabilities,
             &self.policy,
         )?;
@@ -327,6 +335,39 @@ mod tests {
         let expected_cs: u8 = frame_body.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
         let actual_cs = reg.invoke_bytes("dlt645.cs8.wasm", None, frame_body).unwrap();
         assert_eq!(actual_cs, expected_cs as i32);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_from_dir_rejects_path_traversal_in_manifest() {
+        let root = std::env::temp_dir().join("nexa-wasm-protocol-traversal-test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let wasm = sample_add_wasm();
+        let sha = sha256_bytes_hex(&wasm);
+        let manifest = ProtocolPluginManifest {
+            protocol_id: "vendor.ok".into(),
+            display_name: "Traversal Attempt".into(),
+            version: "1.0.0".into(),
+            wit_contract: PROTOCOL_WIT_CONTRACT.into(),
+            wasm_file: "../escape.wasm".into(),
+            expected_sha256: sha,
+            entry_export: "frame_cs".into(),
+            requested_capabilities: vec![],
+        };
+        fs::write(
+            root.join("protocol.manifest.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let reg = WasmProtocolRegistry::new(WasmSandboxPolicy::default());
+        assert!(matches!(
+            reg.load_from_dir(&root),
+            Err(ProtocolPluginError::ManifestParse(_))
+        ));
 
         let _ = fs::remove_dir_all(&root);
     }

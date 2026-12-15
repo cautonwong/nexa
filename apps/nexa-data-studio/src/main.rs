@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
-use engine::{DataStudioEngine, classify_sql, export_csv_rfc4180, export_ndjson};
+use engine::{DataStudioEngine, classify_sql, export_ndjson};
 use nexa_sdk::core::AppArchetype;
 use nexa_sdk::gpui_host::LiveShellData;
 use nexa_sdk::NexaAppBuilder;
@@ -206,9 +206,6 @@ fn main() -> anyhow::Result<()> {
     }
 
     let ws = SqlWorkspaceState::new(engine, source_label.clone(), source_path.clone(), query)?;
-    let _plan = ws.engine.explain_query_plan(&ws.active_sql).unwrap_or_default();
-    let _csv_preview = export_csv_rfc4180(&ws.last_page);
-    let _first_page = ws.schema.first().and_then(|t| ws.engine.query_table_page(&t.name, 10, 0).ok());
 
     if out_ndjson {
         println!("{}", export_ndjson(&ws.last_page));
@@ -346,7 +343,7 @@ fn run_data_mcp_stdio(allow_destructive: bool) -> anyhow::Result<()> {
         false,
         |args| {
             let db_path = args.get("db_path").and_then(|v| v.as_str()).ok_or("missing `db_path`")?;
-            let eng = DataStudioEngine::open_file(&PathBuf::from(db_path)).map_err(|e| e.to_string())?;
+            let eng = DataStudioEngine::open_file_read_only(&PathBuf::from(db_path)).map_err(|e| e.to_string())?;
             let tables = eng.introspect_schema().map_err(|e| e.to_string())?;
             serde_json::to_value(tables).map_err(|e| e.to_string())
         },
@@ -374,7 +371,7 @@ fn run_data_mcp_stdio(allow_destructive: bool) -> anyhow::Result<()> {
                     kind
                 ));
             }
-            let eng = DataStudioEngine::open_file(&PathBuf::from(db_path)).map_err(|e| e.to_string())?;
+            let eng = DataStudioEngine::open_file_read_only(&PathBuf::from(db_path)).map_err(|e| e.to_string())?;
             let res = eng.query_read_only(sql).map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         },

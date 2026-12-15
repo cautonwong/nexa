@@ -49,8 +49,10 @@ pub fn extract_elf64_symbol_sizes(elf: &[u8]) -> Result<BTreeMap<String, u64>> {
     let mut dynsym_sec: Option<(usize, usize, usize)> = None;
 
     for i in 0..e_shnum {
-        let off = e_shoff.saturating_add(i.saturating_mul(e_shentsize));
-        if off + 64 > elf.len() {
+        let Some(off) = i.checked_mul(e_shentsize).and_then(|d| e_shoff.checked_add(d)) else {
+            break;
+        };
+        if off.checked_add(64).is_none_or(|end| end > elf.len()) {
             break;
         }
         let sh_type = read_u32(elf, off + 4)?;
@@ -71,14 +73,19 @@ pub fn extract_elf64_symbol_sizes(elf: &[u8]) -> Result<BTreeMap<String, u64>> {
     if strtab_idx >= e_shnum {
         bail!("invalid .strtab sh_link index {strtab_idx}");
     }
-    let str_hdr = e_shoff + strtab_idx * e_shentsize;
-    let str_off = read_u64(elf, str_hdr + 24)? as usize;
-    let str_size = read_u64(elf, str_hdr + 32)? as usize;
+    let str_hdr = strtab_idx
+        .checked_mul(e_shentsize)
+        .and_then(|d| e_shoff.checked_add(d))
+        .ok_or_else(|| anyhow::anyhow!("ELF64 .strtab header offset overflow"))?;
+    let str_off = read_u64(elf, str_hdr.checked_add(24).ok_or_else(|| anyhow::anyhow!("offset overflow"))?)? as usize;
+    let str_size = read_u64(elf, str_hdr.checked_add(32).ok_or_else(|| anyhow::anyhow!("offset overflow"))?)? as usize;
+    let str_end = str_off.checked_add(str_size).ok_or_else(|| anyhow::anyhow!("ELF64 .strtab range overflow"))?;
     let strtab = elf
-        .get(str_off..str_off.saturating_add(str_size))
+        .get(str_off..str_end)
         .ok_or_else(|| anyhow::anyhow!("ELF64 .strtab out of bounds"))?;
+    let sym_end = sym_off.checked_add(sym_size).ok_or_else(|| anyhow::anyhow!("ELF64 .symtab range overflow"))?;
     let symtab = elf
-        .get(sym_off..sym_off.saturating_add(sym_size))
+        .get(sym_off..sym_end)
         .ok_or_else(|| anyhow::anyhow!("ELF64 .symtab out of bounds"))?;
 
     let mut sizes: BTreeMap<String, u64> = BTreeMap::new();

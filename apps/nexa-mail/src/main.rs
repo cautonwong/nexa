@@ -610,9 +610,37 @@ fn run_mail_mcp_stdio(db_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn default_app_data_dir(app_name: &str) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let base = env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library/Application Support"))
+        .unwrap_or_else(env::temp_dir);
+    #[cfg(target_os = "windows")]
+    let base = env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(env::temp_dir);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(env::temp_dir);
+    #[cfg(not(any(unix, target_os = "windows")))]
+    let base = env::temp_dir();
+
+    let dir = base.join(app_name);
+    let _ = fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    dir
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
-    let mut db_path = env::temp_dir().join("nexa-mail-v1.db");
+    let mut db_path = default_app_data_dir("nexa-mail").join("nexa-mail-v1.db");
     let mut headless = false;
     let mut json_out = false;
 
@@ -1148,21 +1176,6 @@ fn main() -> anyhow::Result<()> {
                 refreshed.filter_query = data.filter_query.clone();
                 *data = refreshed;
                 Ok(format!("Switched Nexa Mail view -> {mode}"))
-            }
-            "tray-trim" => {
-                let rep = store.trim_to_tray().map_err(|e| e.to_string())?;
-                data.status_badge = format!(
-                    "TRAY LOW-RAM · CACHE {} KiB · {} ACCOUNTS",
-                    rep.cache_cap_kib, rep.accounts_synced
-                );
-                data.bottom_log_lines.push(format!(
-                    "[tray-trim] PRAGMA shrink_memory + wal_checkpoint(PASSIVE) done ({} msgs)",
-                    rep.total_messages
-                ));
-                Ok(format!(
-                    "Trimmed SQLite cache to {} KiB ({} accounts synced)",
-                    rep.cache_cap_kib, rep.accounts_synced
-                ))
             }
             other if other.starts_with("select-row:") => Ok("Selected mail item".into()),
             other => Err(format!("unknown action `{other}`")),

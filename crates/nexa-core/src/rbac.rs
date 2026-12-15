@@ -1,8 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, hash_map::RandomState};
-use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -28,6 +27,28 @@ pub enum RbacError {
     PermissionDenied { username: String, permission: String },
     #[error("persistence error: {0}")]
     Persistence(String),
+}
+
+fn generate_session_entropy(seq: u64) -> [u8; 32] {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut buf = [0u8; 32];
+        if let Ok(mut f) = fs::File::open("/dev/urandom")
+            && f.read_exact(&mut buf).is_ok()
+        {
+            return buf;
+        }
+    }
+    let mut h = Sha256::new();
+    h.update(b"nexa-session-fallback:");
+    h.update(seq.to_le_bytes());
+    h.update((&seq as *const u64 as usize).to_le_bytes());
+    if let Ok(dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        h.update(dur.as_nanos().to_le_bytes());
+    }
+    h.update(std::time::Instant::now().elapsed().as_nanos().to_le_bytes());
+    h.finalize().into()
 }
 
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
@@ -325,18 +346,13 @@ impl RbacManager {
 
         static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
         let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let entropy = generate_session_entropy(seq);
         let mut h = Sha256::new();
         h.update(b"nexa-session-v2:");
         h.update(username.as_bytes());
         h.update(now_ms.to_le_bytes());
         h.update(seq.to_le_bytes());
-        // Pull per-call OS entropy via RandomState (backed by OS CSPRNG on Unix & Windows)
-        for _ in 0..4 {
-            let rs = RandomState::new();
-            let mut hasher = rs.build_hasher();
-            hasher.write_u64(seq);
-            h.update(hasher.finish().to_le_bytes());
-        }
+        h.update(entropy);
         let tok_hex = to_hex(&h.finalize());
         let session = SessionToken {
             token: tok_hex.clone(),

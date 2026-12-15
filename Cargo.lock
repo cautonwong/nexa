@@ -4389,10 +4389,8 @@ dependencies = [
 name = "nexa-feature-mail-view"
 version = "18.0.0"
 dependencies = [
- "nexa-core",
  "nexa-view-model",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4467,7 +4465,6 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-native-certs",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",

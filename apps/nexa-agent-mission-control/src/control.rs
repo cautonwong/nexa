@@ -22,6 +22,11 @@ pub struct AuditEntry {
     pub entry_hash: String,
 }
 
+fn update_len_prefixed(h: &mut Sha256, bytes: &[u8]) {
+    h.update((bytes.len() as u64).to_le_bytes());
+    h.update(bytes);
+}
+
 impl AuditEntry {
     fn compute_hash(
         seq: u64,
@@ -32,9 +37,12 @@ impl AuditEntry {
         prev_hash: &str,
     ) -> String {
         let mut h = Sha256::new();
-        h.update(format!(
-            "{seq}|{timestamp_ms}|{caller_id}|{tool_name}|{decision}|{prev_hash}"
-        ));
+        h.update(seq.to_le_bytes());
+        h.update(timestamp_ms.to_le_bytes());
+        update_len_prefixed(&mut h, caller_id.as_bytes());
+        update_len_prefixed(&mut h, tool_name.as_bytes());
+        update_len_prefixed(&mut h, decision.as_bytes());
+        update_len_prefixed(&mut h, prev_hash.as_bytes());
         h.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
 }
@@ -78,7 +86,7 @@ impl AuditChain {
             prev_hash,
             entry_hash,
         });
-        self.entries.last().unwrap()
+        &self.entries[self.entries.len() - 1]
     }
 
     pub fn verify_integrity(&self) -> bool {
@@ -203,6 +211,11 @@ impl MissionControl {
             Some(a) => a,
             None => bail!("pending task `{task_id}` not found"),
         };
+        if action.remaining_ttl_ms() == 0 {
+            self.audit
+                .append(&action.caller_id, &action.tool_name, "EXPIRED");
+            bail!("pending task `{task_id}` has expired");
+        }
         let decision = if approved { "APPROVED" } else { "DENIED" };
         self.audit
             .append(&action.caller_id, &action.tool_name, decision);
@@ -263,5 +276,18 @@ mod tests {
         // Retroactively tampering with an audit entry breaks SHA-256 chain integrity
         mc.audit.entries[1].decision = "DENIED".into();
         assert!(!mc.audit.verify_integrity());
+    }
+
+    #[test]
+    fn rejects_expired_pending_task_and_audits_expired() {
+        let mut mc = MissionControl::new(McpTaskPolicy::default());
+        let tid = mc
+            .submit_destructive_action("agent-exp", "modbus/write", "Expired test", 1_000)
+            .unwrap();
+        mc.pending.get_mut(&tid).unwrap().expires_at_ms = 0;
+        let err = mc.resolve_action(&tid, true).unwrap_err();
+        assert!(err.to_string().contains("expired"));
+        assert_eq!(mc.audit.entries().last().unwrap().decision, "EXPIRED");
+        assert!(mc.audit.verify_integrity());
     }
 }

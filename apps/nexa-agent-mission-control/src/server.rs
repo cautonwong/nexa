@@ -85,18 +85,57 @@ fn extract_bearer_token(headers: &[(String, String)]) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
+fn lock_unpoisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn resolve_credential(env_key: &str, test_default: &str) -> String {
+    if let Ok(val) = std::env::var(env_key) {
+        if !val.trim().is_empty() {
+            return val;
+        }
+    }
+    #[cfg(test)]
+    {
+        test_default.to_string()
+    }
+    #[cfg(not(test))]
+    {
+        let _ = test_default;
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        format!("nexa-{env_key}-{}-{nanos:x}", std::process::id())
+    }
+}
+
+fn require_rbac(
+    headers: &[(String, String)],
+    permission: &str,
+    resource: &str,
+) -> Result<String, (u16, &'static str, Value)> {
+    let Some(token) = extract_bearer_token(headers) else {
+        return Err((401, "Unauthorized", json!({ "error": "missing Bearer token" })));
+    };
+    let mut sec = lock_unpoisoned(security_context());
+    let ControlPlaneSecurity { ref rbac, ref mut audit } = *sec;
+    match authorize_and_audit(rbac, audit, token, permission, resource, now_epoch_ms()) {
+        Ok(actor) => Ok(actor),
+        Err(RbacError::InvalidSession) => Err((401, "Unauthorized", json!({ "error": "invalid or expired session token" }))),
+        Err(e) => Err((403, "Forbidden", json!({ "error": e.to_string() }))),
+    }
+}
+
 fn security_context() -> &'static Mutex<ControlPlaneSecurity> {
     static SEC: OnceLock<Mutex<ControlPlaneSecurity>> = OnceLock::new();
     SEC.get_or_init(|| {
         let mut rbac = RbacManager::with_builtin_roles();
-        rbac.pbkdf2_iterations = 2_000;
-        let _ = rbac.create_user("admin", "Administrator", "Admin!2026", b"nexa-salt-admin", ["admin"]);
-        let _ = rbac.create_user("operator", "Field Operator", "Ops!2026", b"nexa-salt-ops", ["operator"]);
-        let _ = rbac.create_user("viewer", "Read-Only Viewer", "View!2026", b"nexa-salt-view", ["viewer"]);
-        Mutex::new(ControlPlaneSecurity {
-            rbac,
-            audit: AuditLog::new(),
-        })
+        rbac.pbkdf2_iterations = if cfg!(test) { 1_000 } else { 100_000 };
+        let admin_pw = resolve_credential("NEXA_MC_ADMIN_PASSWORD", "Admin!2026");
+        let ops_pw = resolve_credential("NEXA_MC_OPERATOR_PASSWORD", "Ops!2026");
+        let view_pw = resolve_credential("NEXA_MC_VIEWER_PASSWORD", "View!2026");
+        let _ = rbac.create_user("admin", "Administrator", &admin_pw, b"nexa-salt-admin", ["admin"]);
+        let _ = rbac.create_user("operator", "Field Operator", &ops_pw, b"nexa-salt-ops", ["operator"]);
+        let _ = rbac.create_user("viewer", "Read-Only Viewer", &view_pw, b"nexa-salt-view", ["viewer"]);
+        Mutex::new(ControlPlaneSecurity { rbac, audit: AuditLog::new() })
     })
 }
 
@@ -184,6 +223,12 @@ pub fn serve_http(addr: &str, state: Arc<Mutex<MissionControl>>) -> anyhow::Resu
     let listener = TcpListener::bind(addr)
         .with_context(|| format!("failed to bind mission-control HTTP listener on {addr}"))?;
     eprintln!("nexa-agent-mission-control listening on http://{addr}");
+    struct ActiveConnGuard(Arc<AtomicUsize>);
+    impl Drop for ActiveConnGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
     let active = Arc::new(AtomicUsize::new(0));
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
@@ -191,24 +236,52 @@ pub fn serve_http(addr: &str, state: Arc<Mutex<MissionControl>>) -> anyhow::Resu
             continue;
         }
         let st = Arc::clone(&state);
-        let act = Arc::clone(&active);
-        act.fetch_add(1, Ordering::Relaxed);
+        active.fetch_add(1, Ordering::Relaxed);
+        let guard = ActiveConnGuard(Arc::clone(&active));
         std::thread::spawn(move || {
+            let _guard = guard;
             let _ = handle_connection(stream, &st);
-            act.fetch_sub(1, Ordering::Relaxed);
         });
     }
     Ok(())
 }
 
+struct MetricsOpGuard {
+    started: Instant,
+    ok: bool,
+}
+impl MetricsOpGuard {
+    fn start() -> Self {
+        server_metrics().op_started();
+        Self { started: Instant::now(), ok: false }
+    }
+    fn mark_status(&mut self, status: u16) {
+        self.ok = status < 400;
+    }
+}
+impl Drop for MetricsOpGuard {
+    fn drop(&mut self) {
+        let dur_us = self.started.elapsed().as_micros() as u64;
+        server_metrics().op_finished(dur_us, self.ok);
+    }
+}
+
 /// Handles a single HTTP/1.1 request over `TcpStream`.
 pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl>>) -> anyhow::Result<()> {
+    const MAX_HEADER_BYTES: usize = 64 * 1024;
+    const MAX_HEADERS: usize = 128;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(stream.try_clone()?);
+    let mut header_bytes: usize = 0;
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
+    let req_n = (&mut reader).take((MAX_HEADER_BYTES + 1) as u64).read_line(&mut request_line)?;
+    if req_n == 0 {
         return Ok(());
+    }
+    header_bytes += req_n;
+    if header_bytes > MAX_HEADER_BYTES || !request_line.ends_with('\n') {
+        return write_json_response(&mut stream, 431, "Request Header Fields Too Large", &json!({ "error": "request line exceeds 64 KiB limit" }));
     }
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -217,15 +290,19 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
     let method = parts[0];
     let path = parts[1].split('?').next().unwrap_or(parts[1]);
 
-    let started = Instant::now();
-    server_metrics().op_started();
+    let mut op_guard = MetricsOpGuard::start();
     let mut content_length: usize = 0;
     let mut headers: Vec<(String, String)> = Vec::new();
     loop {
         let mut header_line = String::new();
-        let n = reader.read_line(&mut header_line)?;
+        let rem = MAX_HEADER_BYTES.saturating_sub(header_bytes) + 1;
+        let n = (&mut reader).take(rem as u64).read_line(&mut header_line)?;
         if n == 0 || header_line == "\r\n" || header_line == "\n" {
             break;
+        }
+        header_bytes += n;
+        if header_bytes > MAX_HEADER_BYTES || !header_line.ends_with('\n') || headers.len() >= MAX_HEADERS {
+            return write_json_response(&mut stream, 431, "Request Header Fields Too Large", &json!({ "error": "request headers exceed 64 KiB or 128 header limit" }));
         }
         if let Some((k, v)) = header_line.split_once(':') {
             let kt = k.trim().to_string();
@@ -265,6 +342,10 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
     };
 
     if method == "POST" && path == "/mcp" {
+        if let Err((st, rsn, err_body)) = require_rbac(&headers, "mcp:invoke", "/mcp") {
+            op_guard.mark_status(st);
+            return write_json_response_with_trace(&mut stream, st, rsn, &err_body, Some(&span_ctx.to_traceparent()));
+        }
         let session_id = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id"))
@@ -277,8 +358,7 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
             .map(|(_, v)| v.clone())
             .unwrap_or_else(|| "mcp-streamable-client".into());
         let (status, reason, payload) = handle_streamable_mcp_rpc(&body, &caller_id, state);
-        let dur_us = started.elapsed().as_micros() as u64;
-        server_metrics().op_finished(dur_us, status < 400);
+        op_guard.mark_status(status);
         let body_str = serde_json::to_string(&payload)?;
         let resp = format!(
             "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nMcp-Session-Id: {session_id}\r\nMCP-Protocol-Version: 2026-07-28\r\ntraceparent: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -292,7 +372,11 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
     }
 
     if method == "GET" && path == "/events" {
-        let mc = state.lock().unwrap();
+        if let Err((st, rsn, err_body)) = require_rbac(&headers, "events:read", "/events") {
+            op_guard.mark_status(st);
+            return write_json_response_with_trace(&mut stream, st, rsn, &err_body, Some(&span_ctx.to_traceparent()));
+        }
+        let mc = lock_unpoisoned(state);
         let pending_list: Vec<Value> = mc
             .pending
             .values()
@@ -312,6 +396,7 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
             "pending": pending_list,
             "latest_audit": mc.audit.entries().last(),
         });
+        op_guard.mark_status(200);
         let sse_body = format!("event: snapshot\ndata: {snapshot}\n\n");
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -324,8 +409,8 @@ pub fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<MissionControl
     }
 
     let (status, reason, payload) = dispatch_route(method, path, &headers, &body, state);
-    let dur_us = started.elapsed().as_micros() as u64;
-    server_metrics().op_finished(dur_us, status < 400);
+    op_guard.mark_status(status);
+    let dur_us = op_guard.started.elapsed().as_micros() as u64;
 
     let mut attrs = BTreeMap::new();
     attrs.insert("http.method".into(), method.to_string());
@@ -355,42 +440,21 @@ fn handle_streamable_mcp_rpc(
 ) -> (u16, &'static str, Value) {
     let req: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
-        Err(e) => {
-            return (
-                400,
-                "Bad Request",
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32700, "message": format!("parse error: {e}") }
-                }),
-            )
-        }
+        Err(e) => return (400, "Bad Request", json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32700, "message": format!("parse error: {e}") } })),
     };
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
     match method {
-        "initialize" => (
-            200,
-            "OK",
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": "2026-07-28",
-                    "serverInfo": {
-                        "name": "nexa-agent-mission-control",
-                        "version": "0.3.0"
-                    },
-                    "capabilities": {
-                        "tools": { "listChanged": false },
-                        "tasks": { "approvalRequiredForDestructive": true }
-                    }
-                }
-            }),
-        ),
+        "initialize" => (200, "OK", json!({
+            "jsonrpc": "2.0", "id": id,
+            "result": {
+                "protocolVersion": "2026-07-28",
+                "serverInfo": { "name": "nexa-agent-mission-control", "version": "0.3.0" },
+                "capabilities": { "tools": { "listChanged": false }, "tasks": { "approvalRequiredForDestructive": true } }
+            }
+        })),
         "ping" => (200, "OK", json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
         "tools/list" => (
             200,
@@ -439,19 +503,7 @@ fn handle_streamable_mcp_rpc(
                         "audit_entries": mc.audit.len(),
                         "sha256_chain_intact": mc.audit.verify_integrity(),
                     });
-                    (
-                        200,
-                        "OK",
-                        json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "isError": false,
-                                "content": [{ "type": "text", "text": out.to_string() }],
-                                "structuredContent": out,
-                            }
-                        }),
-                    )
+                    (200, "OK", json!({ "jsonrpc": "2.0", "id": id, "result": { "isError": false, "content": [{ "type": "text", "text": out.to_string() }], "structuredContent": out } }))
                 }
                 "mission/list_pending" => {
                     let mc = state.lock().unwrap();
@@ -461,19 +513,7 @@ fn handle_streamable_mcp_rpc(
                         .map(|p| json!({ "task_id": p.task_id, "caller_id": p.caller_id, "tool_name": p.tool_name, "rationale": p.rationale }))
                         .collect();
                     let out = json!({ "count": pending.len(), "pending": pending });
-                    (
-                        200,
-                        "OK",
-                        json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "isError": false,
-                                "content": [{ "type": "text", "text": out.to_string() }],
-                                "structuredContent": out,
-                            }
-                        }),
-                    )
+                    (200, "OK", json!({ "jsonrpc": "2.0", "id": id, "result": { "isError": false, "content": [{ "type": "text", "text": out.to_string() }], "structuredContent": out } }))
                 }
                 other if !other.is_empty() => {
                     // Any mutating/hardware tool call is queued for explicit human approval + WAL audit.
@@ -491,54 +531,15 @@ fn handle_streamable_mcp_rpc(
                                 "tool_name": other,
                                 "pending_tasks": mc.pending.len(),
                             });
-                            (
-                                200,
-                                "OK",
-                                json!({
-                                    "jsonrpc": "2.0",
-                                    "id": id,
-                                    "result": {
-                                        "isError": false,
-                                        "content": [{ "type": "text", "text": format!("Queued `{other}` for human approval as task `{task_id}`") }],
-                                        "structuredContent": out,
-                                    }
-                                }),
-                            )
+                            (200, "OK", json!({ "jsonrpc": "2.0", "id": id, "result": { "isError": false, "content": [{ "type": "text", "text": format!("Queued `{other}` for human approval as task `{task_id}`") }], "structuredContent": out } }))
                         }
-                        Err(e) => (
-                            200,
-                            "OK",
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
-                                    "isError": true,
-                                    "content": [{ "type": "text", "text": e.to_string() }]
-                                }
-                            }),
-                        ),
+                        Err(e) => (200, "OK", json!({ "jsonrpc": "2.0", "id": id, "result": { "isError": true, "content": [{ "type": "text", "text": e.to_string() }] } })),
                     }
                 }
-                _ => (
-                    400,
-                    "Bad Request",
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32602, "message": "missing tool `name`" }
-                    }),
-                ),
+                _ => (400, "Bad Request", json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "missing tool `name`" } })),
             }
         }
-        other => (
-            200,
-            "OK",
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": -32601, "message": format!("method not found: `{other}`") }
-            }),
-        ),
+        other => (200, "OK", json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("method not found: `{other}`") } })),
     }
 }
 
@@ -674,21 +675,16 @@ fn dispatch_route(
 ) -> (u16, &'static str, Value) {
     match (method, path) {
         ("GET", "/traces") => {
+            if let Err(err) = require_rbac(headers, "traces:read", "/traces") { return err; }
             let spans = span_collector().snapshot();
-            (
-                200,
-                "OK",
-                json!({
-                    "count": spans.len(),
-                    "spans": spans,
-                }),
-            )
+            (200, "OK", json!({ "count": spans.len(), "spans": spans }))
         }
         ("GET", "/.well-known/agent-card.json") => {
             let card = AgentCard::nexa_suite_default("http://127.0.0.1:8787");
             (200, "OK", serde_json::to_value(card).unwrap_or_else(|_| json!({})))
         }
         ("POST", "/a2a") => {
+            if let Err(err) = require_rbac(headers, "a2a:invoke", "/a2a") { return err; }
             let caller = headers
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("x-agent-id"))
@@ -936,18 +932,12 @@ fn dispatch_route(
             )
         }
         ("GET", "/audit") => {
-            let mc = state.lock().unwrap();
-            (
-                200,
-                "OK",
-                json!({
-                    "entries": mc.audit.entries(),
-                    "count": mc.audit.len(),
-                    "sha256_chain_intact": mc.audit.verify_integrity(),
-                }),
-            )
+            if let Err(err) = require_rbac(headers, "audit:read", "/audit") { return err; }
+            let mc = lock_unpoisoned(state);
+            (200, "OK", json!({ "entries": mc.audit.entries(), "count": mc.audit.len(), "sha256_chain_intact": mc.audit.verify_integrity() }))
         }
         ("POST", "/tasks/submit") => {
+            if let Err(err) = require_rbac(headers, "agent:submit", "/tasks/submit") { return err; }
             let req: SubmitTaskPayload = match serde_json::from_slice(body) {
                 Ok(v) => v,
                 Err(e) => return (400, "Bad Request", json!({ "error": format!("invalid JSON: {e}") })),
@@ -967,6 +957,7 @@ fn dispatch_route(
             }
         }
         ("POST", "/tasks/resolve") => {
+            if let Err(err) = require_rbac(headers, "agent:resolve", "/tasks/resolve") { return err; }
             let req: ResolveTaskPayload = match serde_json::from_slice(body) {
                 Ok(v) => v,
                 Err(e) => return (400, "Bad Request", json!({ "error": format!("invalid JSON: {e}") })),
@@ -1066,13 +1057,17 @@ mod tests {
             }
         });
 
-        // 1. GET /health
+        // 1. GET /health (open) + login as admin for Bearer RBAC
         let (code, body) = send_http(addr, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert_eq!(code, 200);
         assert_eq!(body["protocol"], "mcp-2026-07-28");
         assert_eq!(body["sha256_chain_intact"], true);
+        let ab = r#"{"username":"admin","password":"Admin!2026"}"#;
+        let (code, adm) = send_http(addr, &format!("POST /auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{ab}", ab.len()));
+        assert_eq!(code, 200);
+        let adm_tok = adm["token"].as_str().unwrap();
 
-        // 2. POST /tasks/submit
+        // 2. POST /tasks/submit (authenticated)
         let submit_body = serde_json::to_string(&json!({
             "caller_id": "agent-ci-01",
             "tool_name": "sqlite/vacuum_backup",
@@ -1083,7 +1078,7 @@ mod tests {
         let (code, body) = send_http(
             addr,
             &format!(
-                "POST /tasks/submit HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                "POST /tasks/submit HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {adm_tok}\r\nContent-Length: {}\r\n\r\n{}",
                 submit_body.len(),
                 submit_body
             ),
@@ -1091,12 +1086,12 @@ mod tests {
         assert_eq!(code, 201);
         let task_id = body["task_id"].as_str().unwrap().to_string();
 
-        // 3. POST /tasks/resolve
+        // 3. POST /tasks/resolve (authenticated)
         let resolve_body = serde_json::to_string(&json!({ "task_id": task_id, "approved": true })).unwrap();
         let (code, body) = send_http(
             addr,
             &format!(
-                "POST /tasks/resolve HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+                "POST /tasks/resolve HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {adm_tok}\r\nContent-Length: {}\r\n\r\n{}",
                 resolve_body.len(),
                 resolve_body
             ),
@@ -1154,8 +1149,8 @@ mod tests {
         assert_eq!(code, 403);
         assert_eq!(body["accepted"], false);
 
-        // 6. GET /audit
-        let (code, body) = send_http(addr, "GET /audit HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        // 6. GET /audit (authenticated)
+        let (code, body) = send_http(addr, &format!("GET /audit HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {adm_tok}\r\n\r\n"));
         assert_eq!(code, 200);
         assert_eq!(body["sha256_chain_intact"], true);
         assert!(body["count"].as_u64().unwrap() >= 3);
@@ -1165,8 +1160,6 @@ mod tests {
         assert_eq!(code, 401);
         assert_eq!(body["authorized"], false);
         // 8-9. Authenticate as admin (allowed) and viewer (forbidden) via RBAC
-        let ab = r#"{"username":"admin","password":"Admin!2026"}"#; let (_, adm) = send_http(addr, &format!("POST /auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{ab}", ab.len()));
-        let adm_tok = adm["token"].as_str().unwrap();
         let (code, body) = send_http(addr, &format!("POST /mcp/gateway HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {adm_tok}\r\nMcp-Method: tools/call\r\nMcp-Name: meter_read\r\nContent-Length: 0\r\n\r\n"));
         assert_eq!(code, 200);
         assert_eq!(body["authorized"], true);
@@ -1269,7 +1262,7 @@ mod tests {
         let st = Arc::clone(&state);
 
         let handle = thread::spawn(move || {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (stream, _) = listener.accept().unwrap();
                 handle_connection(stream, &st).unwrap();
             }
@@ -1292,7 +1285,10 @@ mod tests {
         assert_eq!(parsed.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
         assert_ne!(parsed.span_id, "00f067aa0ba902b7");
 
-        let (code, body) = send_http(addr, "GET /traces HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let lb = r#"{"username":"viewer","password":"View!2026"}"#;
+        let (_, lbody) = send_http(addr, &format!("POST /auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{lb}", lb.len()));
+        let vtok = lbody["token"].as_str().unwrap();
+        let (code, body) = send_http(addr, &format!("GET /traces HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {vtok}\r\n\r\n"));
         assert_eq!(code, 200);
         assert!(body["count"].as_u64().unwrap() >= 1);
         let spans = body["spans"].as_array().unwrap();

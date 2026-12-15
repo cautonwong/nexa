@@ -47,50 +47,14 @@ pub fn parse_eml(raw: &str) -> ParsedEmail {
     let mut attachments = Vec::new();
 
     if let Some(boundary) = extract_param(&content_type, "boundary") {
-        let delimiter = format!("--{boundary}");
-        for part in body_block.split(&delimiter).skip(1) {
-            let trimmed = part.trim_start_matches('\n');
-            if trimmed.starts_with("--") || trimmed.trim().is_empty() {
-                continue;
-            }
-            let (p_hdr_raw, p_body_raw) = trimmed.split_once("\n\n").unwrap_or(("", trimmed));
-            let p_hdr = parse_headers(p_hdr_raw);
-            let p_ct = p_hdr
-                .get("content-type")
-                .cloned()
-                .unwrap_or_else(|| "text/plain".into());
-            let p_ct_low = p_ct.to_ascii_lowercase();
-            let p_cte = p_hdr
-                .get("content-transfer-encoding")
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            let p_disp = p_hdr
-                .get("content-disposition")
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-
-            let decoded_bytes = decode_transfer_encoding(p_body_raw.trim_end_matches('\n'), &p_cte);
-            let filename = p_hdr
-                .get("content-disposition")
-                .and_then(|d| extract_param(d, "filename"))
-                .or_else(|| extract_param(&p_ct, "name"));
-
-            if p_disp.contains("attachment") || filename.is_some() {
-                let mut h = Sha256::new();
-                h.update(&decoded_bytes);
-                let digest = format!("{:x}", h.finalize());
-                attachments.push(MailAttachment {
-                    filename: filename.unwrap_or_else(|| "attachment.bin".into()),
-                    content_type: p_ct.split(';').next().unwrap_or("application/octet-stream").trim().into(),
-                    size_bytes: decoded_bytes.len(),
-                    sha256: digest,
-                });
-            } else if p_ct_low.starts_with("text/html") {
-                html_body = Some(String::from_utf8_lossy(&decoded_bytes).into_owned());
-            } else if p_ct_low.starts_with("text/plain") {
-                text_body = String::from_utf8_lossy(&decoded_bytes).into_owned();
-            }
-        }
+        parse_multipart_parts(
+            body_block,
+            &boundary,
+            0,
+            &mut text_body,
+            &mut html_body,
+            &mut attachments,
+        );
     } else {
         let bytes = decode_transfer_encoding(body_block, &cte);
         let decoded = String::from_utf8_lossy(&bytes).into_owned();
@@ -118,6 +82,87 @@ pub fn parse_eml(raw: &str) -> ParsedEmail {
         html_body,
         attachments,
         headers,
+    }
+}
+
+const MAX_MULTIPART_DEPTH: usize = 8;
+
+fn parse_multipart_parts(
+    body_block: &str,
+    boundary: &str,
+    depth: usize,
+    text_body: &mut String,
+    html_body: &mut Option<String>,
+    attachments: &mut Vec<MailAttachment>,
+) {
+    if depth >= MAX_MULTIPART_DEPTH {
+        return;
+    }
+    let delimiter = format!("--{boundary}");
+    for part in body_block.split(&delimiter).skip(1) {
+        let trimmed = part.trim_start_matches('\n');
+        if trimmed.starts_with("--") || trimmed.trim().is_empty() {
+            continue;
+        }
+        let (p_hdr_raw, p_body_raw) = trimmed.split_once("\n\n").unwrap_or(("", trimmed));
+        let p_hdr = parse_headers(p_hdr_raw);
+        let p_ct = p_hdr
+            .get("content-type")
+            .cloned()
+            .unwrap_or_else(|| "text/plain".into());
+        let p_ct_low = p_ct.to_ascii_lowercase();
+
+        if p_ct_low.starts_with("multipart/") {
+            if let Some(sub_boundary) = extract_param(&p_ct, "boundary") {
+                parse_multipart_parts(
+                    p_body_raw,
+                    &sub_boundary,
+                    depth + 1,
+                    text_body,
+                    html_body,
+                    attachments,
+                );
+                continue;
+            }
+        }
+
+        let p_cte = p_hdr
+            .get("content-transfer-encoding")
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let p_disp = p_hdr
+            .get("content-disposition")
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        let decoded_bytes = decode_transfer_encoding(p_body_raw.trim_end_matches('\n'), &p_cte);
+        let filename = p_hdr
+            .get("content-disposition")
+            .and_then(|d| extract_param(d, "filename"))
+            .or_else(|| extract_param(&p_ct, "name"));
+
+        if p_disp.contains("attachment") || filename.is_some() {
+            let mut h = Sha256::new();
+            h.update(&decoded_bytes);
+            let digest = format!("{:x}", h.finalize());
+            attachments.push(MailAttachment {
+                filename: filename.unwrap_or_else(|| "attachment.bin".into()),
+                content_type: p_ct
+                    .split(';')
+                    .next()
+                    .unwrap_or("application/octet-stream")
+                    .trim()
+                    .into(),
+                size_bytes: decoded_bytes.len(),
+                sha256: digest,
+            });
+        } else if p_ct_low.starts_with("text/html") {
+            if html_body.is_none() {
+                *html_body = Some(String::from_utf8_lossy(&decoded_bytes).into_owned());
+            }
+        } else if p_ct_low.starts_with("text/plain") && text_body.is_empty() {
+            *text_body = String::from_utf8_lossy(&decoded_bytes).into_owned();
+        }
     }
 }
 
@@ -259,5 +304,41 @@ mod tests {
         assert_eq!(parsed.attachments.len(), 1);
         assert_eq!(parsed.attachments[0].filename, "checksum.txt");
         assert_eq!(parsed.attachments[0].size_bytes, 9);
+    }
+
+    #[test]
+    fn parses_nested_multipart_mixed_wrapping_multipart_alternative() {
+        let raw = concat!(
+            "From: Alice <alice@corp.io>\r\n",
+            "To: Bob <bob@nexa.dev>\r\n",
+            "Subject: Nested MIME\r\n",
+            "Message-ID: <nested-001@corp.io>\r\n",
+            "Content-Type: multipart/mixed; boundary=\"OUTER\"\r\n",
+            "\r\n",
+            "--OUTER\r\n",
+            "Content-Type: multipart/alternative; boundary=\"INNER\"\r\n",
+            "\r\n",
+            "--INNER\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "Plain fallback body\r\n",
+            "--INNER\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "\r\n",
+            "<p>Rich HTML body</p>\r\n",
+            "--INNER--\r\n",
+            "--OUTER\r\n",
+            "Content-Type: application/pdf; name=\"spec.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"spec.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQ=\r\n",
+            "--OUTER--\r\n"
+        );
+        let parsed = parse_eml(raw);
+        assert_eq!(parsed.text_body, "Plain fallback body");
+        assert_eq!(parsed.html_body.as_deref(), Some("<p>Rich HTML body</p>"));
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(parsed.attachments[0].filename, "spec.pdf");
     }
 }

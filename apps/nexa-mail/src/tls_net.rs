@@ -26,7 +26,19 @@ pub struct SmtpSendReport {
     pub server_reply: String,
 }
 
+fn reject_crlf(label: &str, value: &str) -> Result<()> {
+    if value.contains('\r') || value.contains('\n') {
+        bail!("invalid {label}: CR/LF characters are not allowed");
+    }
+    Ok(())
+}
+
+fn escape_imap_quoted(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 fn connect_tls(host: &str, port: u16, timeout_ms: u64) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    reject_crlf("host", host)?;
     nexa_sdk::os::connect_tls_stream(host, port, Duration::from_millis(timeout_ms))
 }
 
@@ -40,6 +52,9 @@ pub fn imaps_fetch_recent(
     folder: &str,
     max_msgs: usize,
 ) -> Result<(TlsSyncReport, Vec<String>)> {
+    reject_crlf("IMAP user", user)?;
+    reject_crlf("IMAP password", pass)?;
+    reject_crlf("IMAP folder", folder)?;
     let stream = connect_tls(host, port, 8_000)?;
     let mut reader = BufReader::new(stream);
     let mut banner = String::new();
@@ -47,7 +62,12 @@ pub fn imaps_fetch_recent(
     let banner = banner.trim().to_string();
 
     // LOGIN
-    write!(reader.get_mut(), "A001 LOGIN \"{}\" \"{}\"\r\n", user, pass)?;
+    write!(
+        reader.get_mut(),
+        "A001 LOGIN \"{}\" \"{}\"\r\n",
+        escape_imap_quoted(user),
+        escape_imap_quoted(pass)
+    )?;
     reader.get_mut().flush()?;
     let login_resp = read_until_tag(&mut reader, "A001")?;
     if !login_resp.contains("A001 OK") {
@@ -55,9 +75,12 @@ pub fn imaps_fetch_recent(
     }
 
     // SELECT folder
-    write!(reader.get_mut(), "A002 SELECT \"{}\"\r\n", folder)?;
+    write!(reader.get_mut(), "A002 SELECT \"{}\"\r\n", escape_imap_quoted(folder))?;
     reader.get_mut().flush()?;
     let sel_resp = read_until_tag(&mut reader, "A002")?;
+    if !sel_resp.contains("A002 OK") {
+        bail!("IMAPS SELECT rejected: {}", sel_resp.trim());
+    }
     let summary = crate::protocols::parse_imap_select_response(&sel_resp);
 
     let mut raw_messages = Vec::new();
@@ -108,19 +131,23 @@ pub fn extract_imap_fetch_literals(resp: &str) -> Vec<String> {
     let bytes = resp.as_bytes();
     let mut pos = 0usize;
     while pos < bytes.len() {
-        if let Some(rel_open) = resp[pos..].find('{') {
+        if let Some(rel_open) = bytes[pos..].iter().position(|&b| b == b'{') {
             let open = pos + rel_open;
-            if let Some(rel_close) = resp[open + 1..].find("}\r\n") {
-                let close = open + 1 + rel_close;
-                if let Ok(len) = resp[open + 1..close].trim().parse::<usize>() {
-                    let body_start = close + 3;
-                    let body_end = (body_start + len).min(bytes.len());
-                    let body = String::from_utf8_lossy(&bytes[body_start..body_end]).to_string();
-                    if !body.trim().is_empty() {
-                        msgs.push(body);
+            if open + 1 < bytes.len() {
+                if let Some(rel_close) = bytes[open + 1..].windows(3).position(|w| w == b"}\r\n") {
+                    let close = open + 1 + rel_close;
+                    if let Ok(len_str) = std::str::from_utf8(&bytes[open + 1..close]) {
+                        if let Ok(len) = len_str.trim().parse::<usize>() {
+                            let body_start = close + 3;
+                            let body_end = body_start.saturating_add(len).min(bytes.len());
+                            let body = String::from_utf8_lossy(&bytes[body_start..body_end]).to_string();
+                            if !body.trim().is_empty() {
+                                msgs.push(body);
+                            }
+                            pos = body_end;
+                            continue;
+                        }
                     }
-                    pos = body_end;
-                    continue;
                 }
             }
             pos = open + 1;
@@ -177,6 +204,11 @@ pub fn smtps_send_message(
     subject: &str,
     body: &str,
 ) -> Result<SmtpSendReport> {
+    reject_crlf("SMTP user", user)?;
+    reject_crlf("SMTP password", pass)?;
+    reject_crlf("SMTP from", from)?;
+    reject_crlf("SMTP to", to)?;
+    reject_crlf("SMTP subject", subject)?;
     let stream = connect_tls(host, port, 8_000)?;
     let mut reader = BufReader::new(stream);
     let _banner = read_smtp_reply(&mut reader)?;
@@ -187,22 +219,32 @@ pub fn smtps_send_message(
     if !auth_rep.starts_with("235") {
         bail!("SMTPS AUTH PLAIN rejected: {}", auth_rep.trim());
     }
-    smtp_cmd(&mut reader, &format!("MAIL FROM:<{from}>"))?;
-    smtp_cmd(&mut reader, &format!("RCPT TO:<{to}>"))?;
+    let mail_rep = smtp_cmd(&mut reader, &format!("MAIL FROM:<{from}>"))?;
+    if !mail_rep.starts_with('2') {
+        bail!("SMTPS MAIL FROM rejected: {}", mail_rep.trim());
+    }
+    let rcpt_rep = smtp_cmd(&mut reader, &format!("RCPT TO:<{to}>"))?;
+    if !rcpt_rep.starts_with('2') {
+        bail!("SMTPS RCPT TO rejected: {}", rcpt_rep.trim());
+    }
     let data_rep = smtp_cmd(&mut reader, "DATA")?;
     if !data_rep.starts_with("354") {
         bail!("SMTPS DATA rejected: {}", data_rep.trim());
     }
 
     let envelope = crate::protocols::build_smtp_envelope(from, to, subject, body);
-    // Extract DATA body after "DATA\r\n"
+    // Extract DATA body after "DATA\r\n" and strip trailing QUIT\r\n so QUIT is sent once after reply
     let payload = envelope
         .split_once("DATA\r\n")
         .map(|(_, rest)| rest)
         .unwrap_or(&envelope);
+    let payload = payload.strip_suffix("QUIT\r\n").unwrap_or(payload);
     reader.get_mut().write_all(payload.as_bytes())?;
     reader.get_mut().flush()?;
     let final_reply = read_smtp_reply(&mut reader)?;
+    if !final_reply.starts_with('2') {
+        bail!("SMTPS DATA delivery rejected: {}", final_reply.trim());
+    }
     let _ = smtp_cmd(&mut reader, "QUIT");
 
     Ok(SmtpSendReport {
@@ -280,6 +322,9 @@ pub fn imaps_fetch_recent_xoauth2(
     folder: &str,
     max_msgs: usize,
 ) -> Result<(TlsSyncReport, Vec<String>)> {
+    reject_crlf("IMAP user", user_email)?;
+    reject_crlf("IMAP access token", access_token)?;
+    reject_crlf("IMAP folder", folder)?;
     let stream = connect_tls(host, port, 8_000)?;
     let mut reader = BufReader::new(stream);
     let mut banner = String::new();
@@ -294,9 +339,12 @@ pub fn imaps_fetch_recent_xoauth2(
         bail!("IMAPS AUTHENTICATE XOAUTH2 rejected: {}", login_resp.trim());
     }
 
-    write!(reader.get_mut(), "A002 SELECT \"{}\"\r\n", folder)?;
+    write!(reader.get_mut(), "A002 SELECT \"{}\"\r\n", escape_imap_quoted(folder))?;
     reader.get_mut().flush()?;
     let sel_resp = read_until_tag(&mut reader, "A002")?;
+    if !sel_resp.contains("A002 OK") {
+        bail!("IMAPS SELECT rejected: {}", sel_resp.trim());
+    }
     let summary = crate::protocols::parse_imap_select_response(&sel_resp);
 
     let mut raw_messages = Vec::new();
@@ -336,6 +384,11 @@ pub fn smtps_send_message_xoauth2(
     subject: &str,
     body: &str,
 ) -> Result<SmtpSendReport> {
+    reject_crlf("SMTP user", user_email)?;
+    reject_crlf("SMTP access token", access_token)?;
+    reject_crlf("SMTP from", from)?;
+    reject_crlf("SMTP to", to)?;
+    reject_crlf("SMTP subject", subject)?;
     let stream = connect_tls(host, port, 8_000)?;
     let mut reader = BufReader::new(stream);
     let _banner = read_smtp_reply(&mut reader)?;
@@ -346,8 +399,14 @@ pub fn smtps_send_message_xoauth2(
     if !auth_rep.starts_with("235") {
         bail!("SMTPS AUTH XOAUTH2 rejected: {}", auth_rep.trim());
     }
-    smtp_cmd(&mut reader, &format!("MAIL FROM:<{from}>"))?;
-    smtp_cmd(&mut reader, &format!("RCPT TO:<{to}>"))?;
+    let mail_rep = smtp_cmd(&mut reader, &format!("MAIL FROM:<{from}>"))?;
+    if !mail_rep.starts_with('2') {
+        bail!("SMTPS MAIL FROM rejected: {}", mail_rep.trim());
+    }
+    let rcpt_rep = smtp_cmd(&mut reader, &format!("RCPT TO:<{to}>"))?;
+    if !rcpt_rep.starts_with('2') {
+        bail!("SMTPS RCPT TO rejected: {}", rcpt_rep.trim());
+    }
     let data_rep = smtp_cmd(&mut reader, "DATA")?;
     if !data_rep.starts_with("354") {
         bail!("SMTPS DATA rejected: {}", data_rep.trim());
@@ -357,9 +416,13 @@ pub fn smtps_send_message_xoauth2(
         .split_once("DATA\r\n")
         .map(|(_, rest)| rest)
         .unwrap_or(&envelope);
+    let payload = payload.strip_suffix("QUIT\r\n").unwrap_or(payload);
     reader.get_mut().write_all(payload.as_bytes())?;
     reader.get_mut().flush()?;
     let final_reply = read_smtp_reply(&mut reader)?;
+    if !final_reply.starts_with('2') {
+        bail!("SMTPS DATA delivery rejected: {}", final_reply.trim());
+    }
     let _ = smtp_cmd(&mut reader, "QUIT");
 
     Ok(SmtpSendReport {
@@ -380,27 +443,28 @@ pub fn https_post_tls(
     authorization: Option<&str>,
     body: &str,
 ) -> Result<(u16, String)> {
-    use std::io::Read;
-    let mut stream = connect_tls(host, port, 10_000)?;
-    let auth_hdr = authorization
-        .map(|a| format!("Authorization: {a}\r\n"))
-        .unwrap_or_default();
-    let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: nexa-mail/0.3\r\nContent-Type: {content_type}\r\n{auth_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(req.as_bytes())?;
-    stream.flush()?;
-    let mut raw = String::new();
-    let _ = stream.read_to_string(&mut raw);
-    let (headers, resp_body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-    let status = headers
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    Ok((status, resp_body.to_string()))
+    reject_crlf("HTTPS host", host)?;
+    reject_crlf("HTTPS path", path)?;
+    reject_crlf("HTTPS content-type", content_type)?;
+    if let Some(auth) = authorization {
+        reject_crlf("HTTPS authorization", auth)?;
+    }
+    let norm_path = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    let host_part = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let url = format!("https://{host_part}:{port}{norm_path}");
+    let mut headers = vec![("Content-Type", content_type.to_string())];
+    if let Some(auth) = authorization {
+        headers.push(("Authorization", auth.to_string()));
+    }
+    nexa_sdk::os::http_request("POST", &url, &headers, Some(body), Duration::from_secs(10))
 }
 
 /// Executes a real RFC 8621 JMAP incremental sync POST over pure-Rust TLS.

@@ -1,9 +1,9 @@
 ---- MODULE McpTrifectaGate ----
 EXTENDS Naturals
 
-VARIABLES hasPrivateData, hasUntrustedInput, killSwitch, exfilBlocked, exfilExecuted
+VARIABLES hasPrivateData, hasUntrustedInput, killSwitch, exfilBlocked, exfilExecuted, exfilExecutedUnderTrifecta
 
-vars == <<hasPrivateData, hasUntrustedInput, killSwitch, exfilBlocked, exfilExecuted>>
+vars == <<hasPrivateData, hasUntrustedInput, killSwitch, exfilBlocked, exfilExecuted, exfilExecutedUnderTrifecta>>
 
 TypeOK ==
     /\ hasPrivateData \in BOOLEAN
@@ -11,6 +11,7 @@ TypeOK ==
     /\ killSwitch \in BOOLEAN
     /\ exfilBlocked \in BOOLEAN
     /\ exfilExecuted \in BOOLEAN
+    /\ exfilExecutedUnderTrifecta \in BOOLEAN
 
 Init ==
     /\ hasPrivateData = FALSE
@@ -18,26 +19,28 @@ Init ==
     /\ killSwitch = FALSE
     /\ exfilBlocked = FALSE
     /\ exfilExecuted = FALSE
+    /\ exfilExecutedUnderTrifecta = FALSE
 
 ReadPrivateData ==
     /\ hasPrivateData' = TRUE
-    /\ UNCHANGED <<hasUntrustedInput, killSwitch, exfilBlocked, exfilExecuted>>
+    /\ UNCHANGED <<hasUntrustedInput, killSwitch, exfilBlocked, exfilExecuted, exfilExecutedUnderTrifecta>>
 
 IngestUntrustedInput ==
     /\ hasUntrustedInput' = TRUE
-    /\ UNCHANGED <<hasPrivateData, killSwitch, exfilBlocked, exfilExecuted>>
+    /\ UNCHANGED <<hasPrivateData, killSwitch, exfilBlocked, exfilExecuted, exfilExecutedUnderTrifecta>>
 
 TriggerKillSwitch ==
     /\ killSwitch' = TRUE
-    /\ UNCHANGED <<hasPrivateData, hasUntrustedInput, exfilBlocked, exfilExecuted>>
+    /\ UNCHANGED <<hasPrivateData, hasUntrustedInput, exfilBlocked, exfilExecuted, exfilExecutedUnderTrifecta>>
 
 AttemptExternalSend ==
     IF killSwitch \/ (hasPrivateData /\ hasUntrustedInput)
     THEN
         /\ exfilBlocked' = TRUE
-        /\ UNCHANGED <<hasPrivateData, hasUntrustedInput, killSwitch, exfilExecuted>>
+        /\ UNCHANGED <<hasPrivateData, hasUntrustedInput, killSwitch, exfilExecuted, exfilExecutedUnderTrifecta>>
     ELSE
         /\ exfilExecuted' = TRUE
+        /\ exfilExecutedUnderTrifecta' = (exfilExecutedUnderTrifecta \/ (hasPrivateData /\ hasUntrustedInput))
         /\ UNCHANGED <<hasPrivateData, hasUntrustedInput, killSwitch, exfilBlocked>>
 
 Next ==
@@ -49,5 +52,5 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 NoTrifectaExfiltration ==
-    (hasPrivateData /\ hasUntrustedInput) => ~exfilExecuted \/ exfilBlocked
+    ~exfilExecutedUnderTrifecta
 ====

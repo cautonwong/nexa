@@ -7,8 +7,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::Path;
 
+use ring::{hmac, pbkdf2};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -27,46 +29,25 @@ pub enum SnapshotIoError {
 }
 
 fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut k = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; BLOCK];
-    let mut opad = [0x5Cu8; BLOCK];
-    for i in 0..BLOCK {
-        ipad[i] ^= k[i];
-        opad[i] ^= k[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(msg);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
+    let signing_key = hmac::Key::new(hmac::HMAC_SHA256, key);
+    let tag = hmac::sign(&signing_key, msg);
     let mut out = [0u8; 32];
-    out.copy_from_slice(&outer.finalize());
+    out.copy_from_slice(tag.as_ref());
     out
 }
 
 const SNAPSHOT_PBKDF2_ITERS: u32 = 100_000;
 
 fn pbkdf2_hmac_sha256(passphrase: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
-    let mut salt_block = Vec::with_capacity(salt.len() + 4);
-    salt_block.extend_from_slice(salt);
-    salt_block.extend_from_slice(&1u32.to_be_bytes());
-    let mut u = hmac_sha256(passphrase, &salt_block);
-    let mut out = u;
-    for _ in 1..iterations.max(1) {
-        u = hmac_sha256(passphrase, &u);
-        for (dst, src) in out.iter_mut().zip(u.iter()) {
-            *dst ^= *src;
-        }
-    }
+    let mut out = [0u8; 32];
+    let iters = NonZeroU32::new(iterations.max(1)).unwrap_or(NonZeroU32::MIN);
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        iters,
+        salt,
+        passphrase,
+        &mut out,
+    );
     out
 }
 

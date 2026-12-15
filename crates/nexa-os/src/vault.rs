@@ -7,8 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-use serde::{Deserialize, Serialize};
+use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{OsError, SecretStore};
@@ -18,8 +19,29 @@ struct VaultFile {
     entries: BTreeMap<String, String>,
 }
 
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(hex.len() / 2);
+    for chunk in hex.as_bytes().chunks_exact(2) {
+        let s = std::str::from_utf8(chunk).ok()?;
+        raw.push(u8::from_str_radix(s, 16).ok()?);
+    }
+    Some(raw)
+}
+
 /// File-backed credential vault with owner-only `0600` permissions on Unix and
-/// SHA-256 keyed stream obfuscation (used when OS keyring daemon is unavailable).
+/// ChaCha20-Poly1305 AEAD encryption (used when OS keyring daemon is unavailable).
 pub struct EncryptedFileSecretStore {
     path: PathBuf,
     master_key: [u8; 32],
@@ -71,7 +93,7 @@ impl EncryptedFileSecretStore {
 
         let vault = if path.exists() {
             let raw = fs::read_to_string(&path)?;
-            serde_json::from_str(&raw).unwrap_or_default()
+            serde_json::from_str(&raw)?
         } else {
             VaultFile::default()
         };
@@ -98,24 +120,47 @@ impl EncryptedFileSecretStore {
         out
     }
 
-    fn seal(&self, label: &str, plaintext: &str) -> String {
-        let bytes = plaintext.as_bytes();
-        let mask = self.keystream(label, bytes.len());
-        bytes
-            .iter()
-            .zip(mask.iter())
-            .map(|(b, m)| format!("{:02x}", b ^ m))
-            .collect()
+    fn seal(&self, label: &str, plaintext: &str) -> anyhow::Result<String> {
+        let rng = SystemRandom::new();
+        let mut nonce_bytes = [0u8; 12];
+        rng.fill(&mut nonce_bytes)
+            .map_err(|_| anyhow::anyhow!("OS CSPRNG failed to generate vault nonce"))?;
+        let unbound = UnboundKey::new(&CHACHA20_POLY1305, &self.master_key)
+            .map_err(|_| anyhow::anyhow!("failed to construct vault AEAD key"))?;
+        let key = LessSafeKey::new(unbound);
+        let mut in_out = plaintext.as_bytes().to_vec();
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::from(label.as_bytes()),
+            &mut in_out,
+        )
+        .map_err(|_| anyhow::anyhow!("vault AEAD seal failed"))?;
+        Ok(format!(
+            "{}:{}",
+            encode_hex(&nonce_bytes),
+            encode_hex(&in_out)
+        ))
     }
 
-    fn unseal(&self, label: &str, hex_cipher: &str) -> Option<String> {
-        if hex_cipher.len() % 2 != 0 {
-            return None;
+    fn unseal(&self, label: &str, stored: &str) -> Option<String> {
+        if let Some((nonce_hex, cipher_hex)) = stored.split_once(':') {
+            let nonce_vec = decode_hex(nonce_hex)?;
+            let nonce_bytes: [u8; 12] = nonce_vec.try_into().ok()?;
+            let mut cipher = decode_hex(cipher_hex)?;
+            let unbound = UnboundKey::new(&CHACHA20_POLY1305, &self.master_key).ok()?;
+            let key = LessSafeKey::new(unbound);
+            let plain = key
+                .open_in_place(
+                    Nonce::assume_unique_for_key(nonce_bytes),
+                    Aad::from(label.as_bytes()),
+                    &mut cipher,
+                )
+                .ok()?;
+            return String::from_utf8(plain.to_vec()).ok();
         }
-        let mut raw = Vec::with_capacity(hex_cipher.len() / 2);
-        for i in (0..hex_cipher.len()).step_by(2) {
-            raw.push(u8::from_str_radix(&hex_cipher[i..i + 2], 16).ok()?);
-        }
+
+        // Legacy fallback for pre-AEAD hex-encoded stream entries without `nonce:cipher`.
+        let raw = decode_hex(stored)?;
         let mask = self.keystream(label, raw.len());
         let plain: Vec<u8> = raw.iter().zip(mask.iter()).map(|(b, m)| b ^ m).collect();
         String::from_utf8(plain).ok()
@@ -133,7 +178,7 @@ impl EncryptedFileSecretStore {
 impl SecretStore for EncryptedFileSecretStore {
     fn set_secret(&self, service: &str, account: &str, secret: &str) -> anyhow::Result<()> {
         let key = format!("{service}::{account}");
-        let sealed = self.seal(&key, secret);
+        let sealed = self.seal(&key, secret)?;
         let mut guard = self.cache.write().expect("vault lock poisoned");
         guard.entries.insert(key, sealed);
         self.persist(&guard)
@@ -359,12 +404,10 @@ impl DesktopBridge for SystemDesktopBridge {
         }
         #[cfg(target_os = "windows")]
         {
-            let ps = format!(
-                "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = {:?}; if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}",
-                spec.title
-            );
+            let ps = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = $env:NEXA_DIALOG_TITLE; if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
             if let Ok(out) = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", &ps])
+                .env("NEXA_DIALOG_TITLE", &spec.title)
+                .args(["-NoProfile", "-Command", ps])
                 .output()
                 && out.status.success()
             {

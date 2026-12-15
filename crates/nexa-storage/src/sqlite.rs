@@ -13,6 +13,14 @@ pub struct FtsSearchHit {
     pub snippet: String,
 }
 
+fn sanitize_fts5_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .map(|tok| format!("\"{}\"", tok.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Thread-safe SQLite document store with FTS5 full-text search and transactional migrations.
 pub struct SqliteDocumentStore {
     conn: Mutex<Connection>,
@@ -63,8 +71,9 @@ impl SqliteDocumentStore {
 
     pub fn put(&self, collection: &str, key: &str, value: &Value) -> anyhow::Result<()> {
         let payload = serde_json::to_string(value)?;
-        let conn = self.conn.lock().expect("sqlite lock poisoned");
-        conn.execute(
+        let mut conn = self.conn.lock().expect("sqlite lock poisoned");
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO documents (collection, doc_key, payload)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(collection, doc_key) DO UPDATE SET
@@ -72,14 +81,15 @@ impl SqliteDocumentStore {
                updated_at = CURRENT_TIMESTAMP",
             params![collection, key, payload],
         )?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM documents_fts WHERE collection = ?1 AND doc_key = ?2",
             params![collection, key],
         )?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO documents_fts (collection, doc_key, body) VALUES (?1, ?2, ?3)",
             params![collection, key, payload],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -97,20 +107,26 @@ impl SqliteDocumentStore {
     }
 
     pub fn delete(&self, collection: &str, key: &str) -> anyhow::Result<bool> {
-        let conn = self.conn.lock().expect("sqlite lock poisoned");
-        let changed = conn.execute(
+        let mut conn = self.conn.lock().expect("sqlite lock poisoned");
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
             "DELETE FROM documents WHERE collection = ?1 AND doc_key = ?2",
             params![collection, key],
         )?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM documents_fts WHERE collection = ?1 AND doc_key = ?2",
             params![collection, key],
         )?;
+        tx.commit()?;
         Ok(changed > 0)
     }
 
     /// Full-text search across all stored documents using SQLite FTS5 `MATCH`.
     pub fn search_fts(&self, query: &str, limit: usize) -> anyhow::Result<Vec<FtsSearchHit>> {
+        let sanitized = sanitize_fts5_query(query);
+        if sanitized.is_empty() {
+            return Ok(Vec::new());
+        }
         let conn = self.conn.lock().expect("sqlite lock poisoned");
         let mut stmt = conn.prepare(
             "SELECT collection, doc_key, snippet(documents_fts, 2, '[', ']', '...', 12)
@@ -119,7 +135,7 @@ impl SqliteDocumentStore {
              ORDER BY rank
              LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![query, limit as i64], |row| {
+        let rows = stmt.query_map(params![sanitized, limit as i64], |row| {
             Ok(FtsSearchHit {
                 collection: row.get(0)?,
                 key: row.get(1)?,
@@ -184,6 +200,9 @@ mod tests {
         let hits = store.search_fts("Lavapipe", 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].key, "s1");
+
+        // Punctuation like `-`, `:`, `@` must not cause FTS5 syntax errors.
+        assert!(store.search_fts("foo-bar:baz@qux", 10).is_ok());
 
         assert!(store
             .apply_sql_migration(

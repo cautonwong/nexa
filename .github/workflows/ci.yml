@@ -36,6 +36,9 @@ jobs:
       - name: Run deterministic architecture & resource gates (xtask)
         run: cargo xtask check-all
 
+      - name: Run workspace clippy lints (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run full workspace tests (default features)
         run: cargo test --workspace
 

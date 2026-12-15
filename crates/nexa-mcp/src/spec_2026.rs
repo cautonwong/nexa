@@ -11,6 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::http::{is_strict_https_url, is_strict_loopback_http_url};
+
 pub const MCP_PROTOCOL_VERSION_2026_07_28: &str = "2026-07-28";
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -19,6 +21,8 @@ pub enum McpSecurityError {
     TaskTtlExceeded { requested: u64, max: u64 },
     #[error("task `{0}` not found")]
     TaskNotFound(String),
+    #[error("task `{0}` already exists")]
+    TaskAlreadyExists(String),
     #[error("caller `{caller}` is not authorized to access task `{task_id}`")]
     TaskCallerMismatch { task_id: String, caller: String },
     #[error("elicitation field `{0}` blocked by anti-phishing policy (credentials prohibited)")]
@@ -63,6 +67,10 @@ impl Default for McpTaskPolicy {
     }
 }
 
+fn is_task_expired(task: &McpTaskHandle, now: u64) -> bool {
+    now.saturating_sub(task.created_at_ms) >= task.ttl_ms
+}
+
 /// Caller-bound registry for MCP `2026-07-28` stateless async background tasks.
 pub struct McpTaskRegistry {
     policy: McpTaskPolicy,
@@ -91,19 +99,22 @@ impl McpTaskRegistry {
                 max: self.policy.max_ttl_ms,
             });
         }
+        let now = now_ms();
         let handle = McpTaskHandle {
             task_id: task_id.into(),
             server_id: server_id.into(),
             caller_id: caller_id.into(),
             tool_name: tool_name.into(),
             ttl_ms,
-            created_at_ms: now_ms(),
+            created_at_ms: now,
             status: TaskStatus::Working,
         };
-        self.tasks
-            .write()
-            .expect("task registry lock poisoned")
-            .insert(handle.task_id.clone(), handle.clone());
+        let mut guard = self.tasks.write().expect("task registry lock poisoned");
+        guard.retain(|_, t| !is_task_expired(t, now));
+        if guard.contains_key(&handle.task_id) {
+            return Err(McpSecurityError::TaskAlreadyExists(handle.task_id));
+        }
+        guard.insert(handle.task_id.clone(), handle.clone());
         Ok(handle)
     }
 
@@ -112,7 +123,9 @@ impl McpTaskRegistry {
         task_id: &str,
         caller_id: &str,
     ) -> Result<McpTaskHandle, McpSecurityError> {
-        let guard = self.tasks.read().expect("task registry lock poisoned");
+        let now = now_ms();
+        let mut guard = self.tasks.write().expect("task registry lock poisoned");
+        guard.retain(|_, t| !is_task_expired(t, now));
         let task = guard
             .get(task_id)
             .ok_or_else(|| McpSecurityError::TaskNotFound(task_id.into()))?;
@@ -130,7 +143,9 @@ impl McpTaskRegistry {
         task_id: &str,
         caller_id: &str,
     ) -> Result<McpTaskHandle, McpSecurityError> {
+        let now = now_ms();
         let mut guard = self.tasks.write().expect("task registry lock poisoned");
+        guard.retain(|_, t| !is_task_expired(t, now));
         let task = guard
             .get_mut(task_id)
             .ok_or_else(|| McpSecurityError::TaskNotFound(task_id.into()))?;
@@ -207,9 +222,8 @@ impl OAuth2PkceConfig {
             ("authorization_endpoint", &self.authorization_endpoint),
             ("token_endpoint", &self.token_endpoint),
         ] {
-            let is_https = url.starts_with("https://");
-            let is_loopback =
-                url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+            let is_https = is_strict_https_url(url);
+            let is_loopback = is_strict_loopback_http_url(url);
             if !is_https && !is_loopback {
                 return Err(McpSecurityError::InvalidOAuthConfig(format!(
                     "{name} must use https:// (or loopback for local dev)"
@@ -243,7 +257,6 @@ fn now_ms() -> u64 {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
-
 
 /// Encodes bytes using RFC 4648 Section 5 Base64URL alphabet without `=` padding.
 pub fn base64url_encode_nopad(input: &[u8]) -> String {
@@ -341,7 +354,6 @@ impl ScopeGuard {
     }
 }
 
-
 /// Official MCP `2026-07-28` GA HTTP header carrying the JSON-RPC method for gateway routing.
 pub const MCP_HEADER_METHOD: &str = "Mcp-Method";
 /// Official MCP `2026-07-28` GA HTTP header carrying the tool/resource name for header-level auth.
@@ -374,6 +386,11 @@ impl McpRoutingHeaders {
         let method = method.ok_or_else(|| {
             McpSecurityError::InvalidOAuthConfig("missing required `Mcp-Method` HTTP routing header".into())
         })?;
+        if method == "tools/call" && name.is_none() {
+            return Err(McpSecurityError::InvalidOAuthConfig(
+                "missing required `Mcp-Name` HTTP routing header for `tools/call`".into(),
+            ));
+        }
         Ok(Self { method, name })
     }
 
@@ -381,6 +398,7 @@ impl McpRoutingHeaders {
     pub fn required_scope(&self) -> String {
         match (self.method.as_str(), self.name.as_deref()) {
             ("tools/call", Some(tool)) => format!("tool:{tool}"),
+            ("tools/call", None) => String::new(),
             ("tasks/get", _) => "tasks:read".into(),
             ("tasks/update", _) => "tasks:write".into(),
             (m, _) => format!("mcp:{m}"),
@@ -389,6 +407,11 @@ impl McpRoutingHeaders {
 
     /// Authorizes the request purely from HTTP headers before deserializing the JSON-RPC body.
     pub fn authorize_gateway(&self, guard: &ScopeGuard) -> Result<(), McpSecurityError> {
+        if self.method == "tools/call" && self.name.is_none() {
+            return Err(McpSecurityError::InvalidOAuthConfig(
+                "missing required `Mcp-Name` HTTP routing header for `tools/call`".into(),
+            ));
+        }
         let scope = self.required_scope();
         guard.authorize(&scope)
     }
@@ -406,7 +429,7 @@ pub struct ClientIdMetadataDocument {
 
 impl ClientIdMetadataDocument {
     pub fn validate(&self) -> Result<(), McpSecurityError> {
-        if !self.client_id.starts_with("https://") {
+        if !is_strict_https_url(&self.client_id) {
             return Err(McpSecurityError::InvalidOAuthConfig(
                 "Client ID Metadata Document `client_id` must be an HTTPS URL".into(),
             ));
@@ -417,9 +440,7 @@ impl ClientIdMetadataDocument {
             ));
         }
         for uri in &self.redirect_uris {
-            let ok = uri.starts_with("https://")
-                || uri.starts_with("http://127.0.0.1")
-                || uri.starts_with("http://localhost");
+            let ok = is_strict_https_url(uri) || is_strict_loopback_http_url(uri);
             if !ok {
                 return Err(McpSecurityError::InvalidOAuthConfig(format!(
                     "insecure redirect_uri `{uri}`: must be HTTPS or loopback"
@@ -502,12 +523,26 @@ mod tests {
             .unwrap();
         assert_eq!(task.status, TaskStatus::Working);
 
+        // Duplicate active task_id is rejected.
+        let dup = reg
+            .register_task("t-1", "srv", "mallory", "calibrate", 15_000)
+            .unwrap_err();
+        assert!(matches!(dup, McpSecurityError::TaskAlreadyExists(_)));
+
         // Another caller `mallory` cannot read or cancel `alice`'s task.
         let hijack = reg.get_task("t-1", "mallory").unwrap_err();
         assert!(matches!(hijack, McpSecurityError::TaskCallerMismatch { .. }));
 
         let cancelled = reg.cancel_task("t-1", "alice").unwrap();
         assert_eq!(cancelled.status, TaskStatus::Cancelled);
+
+        // Expired task is pruned and not found.
+        reg.register_task("t-short", "srv", "alice", "ping", 1).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(matches!(
+            reg.get_task("t-short", "alice"),
+            Err(McpSecurityError::TaskNotFound(_))
+        ));
     }
 
     #[test]
@@ -553,6 +588,19 @@ mod tests {
             ..bad_oauth
         };
         assert!(good_oauth.validate().is_ok());
+
+        // Authority-boundary bypass attempts must fail.
+        let evil_oauth = OAuth2PkceConfig {
+            authorization_endpoint: "http://localhost.evil.com/authorize".into(),
+            ..good_oauth.clone()
+        };
+        assert!(evil_oauth.validate().is_err());
+
+        let userinfo_oauth = OAuth2PkceConfig {
+            token_endpoint: "http://127.0.0.1:80@evil.com/token".into(),
+            ..good_oauth
+        };
+        assert!(userinfo_oauth.validate().is_err());
     }
 
     #[test]
@@ -585,6 +633,9 @@ mod tests {
         let guard = ScopeGuard::new(["tool:dlt645_read", "tasks:read"]);
         assert!(headers.authorize_gateway(&guard).is_ok());
 
+        // `tools/call` without `Mcp-Name` must be rejected.
+        assert!(McpRoutingHeaders::from_headers([("Mcp-Method", "tools/call")]).is_err());
+
         let write_headers = McpRoutingHeaders::from_headers([
             ("Mcp-Method", "tools/call"),
             ("Mcp-Name", "dlt645_write_calib"),
@@ -600,6 +651,12 @@ mod tests {
             token_endpoint_auth_method: "none".into(),
         };
         assert!(doc.validate().is_ok());
+
+        let bad_redirect = ClientIdMetadataDocument {
+            redirect_uris: vec!["http://localhost.evil.com/callback".into()],
+            ..doc.clone()
+        };
+        assert!(bad_redirect.validate().is_err());
 
         let bad_doc = ClientIdMetadataDocument {
             client_id: "http://insecure.example/client.json".into(),

@@ -13,14 +13,14 @@ use nexa_sdk::gpui_host::{
     SelectionTarget, StatusBarJobCapsule, build_contextual_inspector,
 };
 
-use crate::analysis::compute_entropy_blocks;
+use crate::analysis::{EntropyBlock, compute_entropy_blocks};
 use crate::cortex_m::analyze_cortex_m_firmware;
-use crate::mem_map::analyze_elf64_memory_map;
+use crate::mem_map::{FirmwareMemoryMapReport, analyze_elf64_memory_map};
 use crate::parsers::{
-    parse_elf64, parse_elf64_sections, parse_intel_hex, parse_macho_header, parse_pcap,
+    Elf64Section, parse_elf64, parse_elf64_sections, parse_intel_hex, parse_macho_header, parse_pcap,
     parse_pcapng, parse_pe_header,
 };
-use crate::symbols::{disassemble_x86_64, parse_elf64_symbols, search_symbols};
+use crate::symbols::{ElfSymbol, disassemble_x86_64, parse_elf64_symbols, search_symbols};
 
 /// Zero-copy memory-mapped binary file handle capable of paging 2GB+ firmware/PCAP files.
 pub struct MappedBinary {
@@ -213,9 +213,39 @@ pub struct BinaryWorkspaceState {
     pub flash_kb: u64,
     pub sram_kb: u64,
     pub target_query: String,
+    pub cached_entropy: Vec<EntropyBlock>,
+    pub cached_sections: Vec<Elf64Section>,
+    pub cached_mem_map: Option<FirmwareMemoryMapReport>,
+    pub cached_symbols: Option<Vec<ElfSymbol>>,
 }
 
 impl BinaryWorkspaceState {
+    fn compute_caches(
+        raw: &[u8],
+        flash_kb: u64,
+        sram_kb: u64,
+    ) -> (Vec<EntropyBlock>, Vec<Elf64Section>, Option<FirmwareMemoryMapReport>, Option<Vec<ElfSymbol>>) {
+        let block_size = (raw.len() / 64).max(4096);
+        let entropy = compute_entropy_blocks(raw, block_size);
+        let is_elf64 = raw.len() >= 5 && &raw[0..4] == b"\x7FELF" && raw[4] == 2;
+        let sections = if is_elf64 {
+            parse_elf64_sections(raw).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mem_map = if is_elf64 {
+            analyze_elf64_memory_map(raw, flash_kb, sram_kb, 32).ok()
+        } else {
+            None
+        };
+        let symbols = if is_elf64 {
+            parse_elf64_symbols(raw).ok()
+        } else {
+            None
+        };
+        (entropy, sections, mem_map, symbols)
+    }
+
     pub fn open(path: impl AsRef<Path>, offset: usize, max_rows: usize) -> anyhow::Result<Self> {
         let mapped = MappedBinary::open(path)?;
         let raw = mapped.as_slice();
@@ -224,15 +254,23 @@ impl BinaryWorkspaceState {
         } else {
             InspectorViewMode::HexAscii
         };
+        let flash_kb = 512;
+        let sram_kb = 128;
+        let (cached_entropy, cached_sections, cached_mem_map, cached_symbols) =
+            Self::compute_caches(raw, flash_kb, sram_kb);
         Ok(Self {
             mapped,
             offset,
             max_rows: max_rows.max(16),
             view_mode: initial_mode,
             last_hit_offset: None,
-            flash_kb: 512,
-            sram_kb: 128,
+            flash_kb,
+            sram_kb,
             target_query: format!("0x{offset:08X}"),
+            cached_entropy,
+            cached_sections,
+            cached_mem_map,
+            cached_symbols,
         })
     }
 
@@ -241,6 +279,8 @@ impl BinaryWorkspaceState {
         let size = mapped.len();
         let name = mapped.path.display().to_string();
         let is_pkt = is_pcap_or_pcapng(mapped.as_slice());
+        let (cached_entropy, cached_sections, cached_mem_map, cached_symbols) =
+            Self::compute_caches(mapped.as_slice(), self.flash_kb, self.sram_kb);
         self.mapped = mapped;
         self.offset = 0;
         self.last_hit_offset = None;
@@ -250,6 +290,10 @@ impl BinaryWorkspaceState {
             InspectorViewMode::HexAscii
         };
         self.target_query = "0x00000000".into();
+        self.cached_entropy = cached_entropy;
+        self.cached_sections = cached_sections;
+        self.cached_mem_map = cached_mem_map;
+        self.cached_symbols = cached_symbols;
         Ok(format!("Mapped `{name}` ({size} bytes via zero-copy mmap)"))
     }
 
@@ -311,7 +355,7 @@ impl BinaryWorkspaceState {
 
         if raw.len() >= 4 && &raw[0..4] == b"\x7FELF" && raw.get(4) == Some(&2) {
             let hdr = parse_elf64(raw)?;
-            let sections = parse_elf64_sections(raw).unwrap_or_default();
+            let sections = &self.cached_sections;
             format_kind = format!("ELF64 · {}", hdr.machine);
             cards.push(InspectorCardData {
                 id: "elf64".into(),
@@ -335,7 +379,7 @@ impl BinaryWorkspaceState {
                     ("File Size (mmap)".into(), format!("{} bytes", raw.len())),
                 ],
             });
-            if let Ok(mm) = analyze_elf64_memory_map(raw, self.flash_kb, self.sram_kb, 6) {
+            if let Some(ref mm) = self.cached_mem_map {
                 let mut mm_rows = vec![
                     (
                         "Flash".into(),
@@ -512,8 +556,8 @@ impl BinaryWorkspaceState {
                 let win = self.mapped.read_window(self.offset, self.max_rows * 16);
                 format_hex_ascii_rows(win, self.offset, self.max_rows, self.last_hit_offset)
             }
-            InspectorViewMode::Symbols => match parse_elf64_symbols(raw) {
-                Ok(syms) => search_symbols(&syms, None, 200)
+            InspectorViewMode::Symbols => match self.cached_symbols.as_deref() {
+                Some(syms) => search_symbols(syms, None, 200)
                     .into_iter()
                     .map(|s| LiveDataRow {
                         key: format!("0x{:08X}", s.address),
@@ -523,7 +567,7 @@ impl BinaryWorkspaceState {
                         highlight: s.size >= 1024,
                     })
                     .collect(),
-                Err(_) => vec![LiveDataRow {
+                None => vec![LiveDataRow {
                     key: "INFO".into(),
                     label: "No ELF64 symbol table in current file".into(),
                     value: "Switch to Hex + ASCII or open an ELF64 binary".into(),
@@ -531,19 +575,19 @@ impl BinaryWorkspaceState {
                     highlight: false,
                 }],
             },
-            InspectorViewMode::MemoryMap => match analyze_elf64_memory_map(raw, self.flash_kb, self.sram_kb, 32) {
-                Ok(mm) => mm
+            InspectorViewMode::MemoryMap => match self.cached_mem_map.as_ref() {
+                Some(mm) => mm
                     .top_sections
-                    .into_iter()
+                    .iter()
                     .map(|s| LiveDataRow {
                         key: format!("0x{:08X}", s.vaddr),
-                        label: s.name,
+                        label: s.name.clone(),
                         value: format!("{} bytes", s.size_bytes),
                         tag: Some(format!("{:?}", s.region)),
                         highlight: s.size_bytes >= 8192,
                     })
                     .collect(),
-                Err(_) => vec![LiveDataRow {
+                None => vec![LiveDataRow {
                     key: "INFO".into(),
                     label: "Flash/SRAM memory map requires ELF64 section headers".into(),
                     value: format!("Total file size: {} bytes", raw.len()),
@@ -633,9 +677,8 @@ impl BinaryWorkspaceState {
             }
         };
 
-        // Shannon entropy chart (sampled up to 64 blocks for 120Hz LineChart)
-        let block_size = (raw.len() / 64).max(4096);
-        let entropy_blocks = compute_entropy_blocks(raw, block_size);
+        // Shannon entropy chart (cached on open/hot_open for 120Hz paging)
+        let entropy_blocks = &self.cached_entropy;
         let chart_points: Vec<LiveChartPoint> = entropy_blocks
             .iter()
             .take(64)
@@ -656,7 +699,7 @@ impl BinaryWorkspaceState {
         );
 
         let mut linked_entries: Vec<LinkedSectionEntry> = Vec::new();
-        if let Ok(syms) = crate::symbols::parse_elf64_symbols(self.mapped.as_slice()) {
+        if let Some(syms) = self.cached_symbols.as_deref() {
             for sym in syms.iter().filter(|s| !s.name.is_empty()).take(8) {
                 let Some(off) = crate::symbols::elf64_vaddr_to_file_offset(self.mapped.as_slice(), sym.address) else {
                     continue;

@@ -2,8 +2,13 @@
 //! and AI SQL Safety Policy Gate (read-only vs destructive approval).
 
 use anyhow::bail;
-use rusqlite::{Connection, types::ValueRef};
+use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde::{Deserialize, Serialize};
+
+/// Safely quotes a SQLite identifier by escaping embedded double quotes.
+pub fn quote_ident(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SqlRiskClass {
@@ -81,6 +86,11 @@ impl DataStudioEngine {
         Ok(Self { conn })
     }
 
+    pub fn open_file_read_only(path: impl AsRef<std::path::Path>) -> anyhow::Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self { conn })
+    }
+
     /// Exposes the underlying SQLite connection for live EXPLAIN QUERY PLAN analysis.
     pub fn conn(&self) -> &Connection {
         &self.conn
@@ -102,13 +112,14 @@ impl DataStudioEngine {
 
         let mut tables = Vec::new();
         for name in names {
-            let mut col_stmt = self.conn.prepare(&format!("PRAGMA table_info(\"{name}\")"))?;
+            let quoted = quote_ident(&name);
+            let mut col_stmt = self.conn.prepare(&format!("PRAGMA table_info({quoted})"))?;
             let columns: Vec<String> = col_stmt
                 .query_map([], |row| row.get(1))?
                 .collect::<Result<_, _>>()?;
             let row_count: i64 =
                 self.conn
-                    .query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |r| r.get(0))?;
+                    .query_row(&format!("SELECT COUNT(*) FROM {quoted}"), [], |r| r.get(0))?;
             tables.push(TableSchema {
                 name,
                 columns,
@@ -130,6 +141,7 @@ impl DataStudioEngine {
         let columns: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
         let col_count = columns.len();
 
+        const MAX_ROWS: usize = 10_000;
         let rows = stmt
             .query_map([], |row| {
                 let mut vals = Vec::with_capacity(col_count);
@@ -145,6 +157,7 @@ impl DataStudioEngine {
                 }
                 Ok(vals)
             })?
+            .take(MAX_ROWS)
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(QueryPage { columns, rows })
@@ -152,6 +165,7 @@ impl DataStudioEngine {
 
 
     /// Returns SQLite's `EXPLAIN QUERY PLAN` lines for a safe read-only query.
+    #[allow(dead_code)]
     pub fn explain_query_plan(&self, sql: &str) -> anyhow::Result<Vec<String>> {
         if classify_sql(sql) != SqlRiskClass::ReadOnly {
             bail!("EXPLAIN blocked on non-read-only SQL");
@@ -164,9 +178,10 @@ impl DataStudioEngine {
     }
 
     /// Paginated read-only table query with LIMIT / OFFSET cursor.
+    #[allow(dead_code)]
     pub fn query_table_page(&self, table: &str, limit: usize, offset: usize) -> anyhow::Result<QueryPage> {
-        let safe_tbl = table.replace('"', "");
-        let sql = format!("SELECT * FROM \"{safe_tbl}\" LIMIT {limit} OFFSET {offset}");
+        let quoted_tbl = quote_ident(table);
+        let sql = format!("SELECT * FROM {quoted_tbl} LIMIT {limit} OFFSET {offset}");
         self.query_read_only(&sql)
     }
 
@@ -177,19 +192,20 @@ impl DataStudioEngine {
             bail!("CSV input is empty");
         }
         let headers = &parsed[0];
+        let quoted_table = quote_ident(table_name);
         let cols_ddl = headers
             .iter()
-            .map(|h| format!("\"{}\" TEXT", h.replace('"', "")))
+            .map(|h| format!("{} TEXT", quote_ident(h)))
             .collect::<Vec<_>>()
             .join(", ");
         let placeholders = vec!["?"; headers.len()].join(", ");
 
         let tx = self.conn.transaction()?;
         tx.execute(
-            &format!("CREATE TABLE IF NOT EXISTS \"{table_name}\" ({cols_ddl})"),
+            &format!("CREATE TABLE IF NOT EXISTS {quoted_table} ({cols_ddl})"),
             [],
         )?;
-        let insert_sql = format!("INSERT INTO \"{table_name}\" VALUES ({placeholders})");
+        let insert_sql = format!("INSERT INTO {quoted_table} VALUES ({placeholders})");
         let mut inserted = 0usize;
         {
             let mut stmt = tx.prepare(&insert_sql)?;
@@ -298,10 +314,10 @@ impl DataStudioEngine {
     pub fn query_table_stats(&self) -> anyhow::Result<Vec<TableStats>> {
         let mut out = Vec::new();
         for tbl in self.introspect_schema()? {
-            let safe = tbl.name.replace('"', "\"\"");
+            let quoted = quote_ident(&tbl.name);
             let row_count: i64 = self
                 .conn
-                .query_row(&format!("SELECT COUNT(*) FROM \"{safe}\""), [], |r| r.get(0))?;
+                .query_row(&format!("SELECT COUNT(*) FROM {quoted}"), [], |r| r.get(0))?;
             let index_count: i64 = self.conn.query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = ?1",
                 [&tbl.name],
@@ -396,5 +412,21 @@ mod tests {
         assert!(engine.query_read_only("PRAGMA user_version = 999").is_err());
         assert!(engine.query_read_only("SELECT 1; DROP TABLE meters").is_err());
         assert!(engine.query_read_only("PRAGMA table_list").is_ok());
+    }
+
+    #[test]
+    fn quotes_identifiers_with_embedded_double_quotes_safely() {
+        let mut engine = DataStudioEngine::open_in_memory().unwrap();
+        let weird_table = r#"evil"table_quotes"#;
+        let csv = "\"col\"\"a\",val\n1,ok\n";
+        let inserted = engine.import_csv(weird_table, csv).unwrap();
+        assert_eq!(inserted, 1);
+        let schema = engine.introspect_schema().unwrap();
+        assert_eq!(schema.len(), 1);
+        assert_eq!(schema[0].name, weird_table);
+        assert_eq!(schema[0].row_count, 1);
+        let page = engine.query_table_page(weird_table, 10, 0).unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.columns[0], r#"col"a"#);
     }
 }

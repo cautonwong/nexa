@@ -394,6 +394,18 @@ fn main() -> Result<()> {
             };
 
             *live = guard.build_live_shell_data();
+            let db_path_bg = guard.db_path.clone();
+            let pending_webhooks = guard.take_pending_webhooks();
+            drop(guard);
+            if !pending_webhooks.is_empty() {
+                std::thread::spawn(move || {
+                    if let Ok(store) = crate::store::DeskStore::open(&db_path_bg) {
+                        for (event_type, payload) in pending_webhooks {
+                            crate::copilot::dispatch_webhooks(&store, event_type, &payload);
+                        }
+                    }
+                });
+            }
             Ok(msg)
         },
     );
@@ -457,7 +469,19 @@ fn run_mcp_stdio_loop(ws: &mut DeskWorkspace) -> Result<()> {
                         let body = req.pointer("/params/arguments/body").and_then(|v| v.as_str()).unwrap_or("");
                         let note = req.pointer("/params/arguments/private_note").and_then(|v| v.as_bool()).unwrap_or(false);
                         ws.selected_conv_id = Some(cid);
-                        ws.send_reply(body, note).map(|msg| json!({"status": msg}))
+                        let res = ws.send_reply(body, note).map(|msg| json!({"status": msg}));
+                        let pending = ws.take_pending_webhooks();
+                        if !pending.is_empty() {
+                            let db_bg = ws.db_path.clone();
+                            std::thread::spawn(move || {
+                                if let Ok(store) = crate::store::DeskStore::open(&db_bg) {
+                                    for (ev, payload) in pending {
+                                        crate::copilot::dispatch_webhooks(&store, ev, &payload);
+                                    }
+                                }
+                            });
+                        }
+                        res
                     }
                     _ => {
                         let q = req.pointer("/params/arguments/query").and_then(|v| v.as_str()).unwrap_or("");

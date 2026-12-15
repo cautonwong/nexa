@@ -256,6 +256,7 @@ pub fn export_shareable_html_report(
 ) -> String {
     let scope_json = oscilloscope
         .and_then(|s| serde_json::to_string(s).ok())
+        .map(|s| s.replace('<', "\\u003c"))
         .unwrap_or_else(|| "null".into());
     let cursor_summary = oscilloscope
         .map(|s| escape_html(&s.summary_line()))
@@ -557,5 +558,13 @@ mod tests {
         assert!(html.contains("<!DOCTYPE html>"));
         assert!(html.contains("DLT645_TABLE"));
         assert!(html.contains("Reset_Handler"));
+    }
+
+    #[test]
+    fn export_shareable_html_report_escapes_script_closing_tag_in_scope_json() {
+        let scope = MultiChannelOscilloscope::new("</script><script>alert(1)</script>", (0.0, 10.0));
+        let html = export_shareable_html_report("Report", "Sub", Some(&scope), None, &[]);
+        assert!(!html.contains("</script><script>"));
+        assert!(html.contains("\\u003c/script>"));
     }
 }

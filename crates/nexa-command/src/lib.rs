@@ -153,6 +153,7 @@ struct UndoInner {
 
 /// Thread-safe, bounded Undo/Redo transaction stack.
 pub struct UndoStack {
+    op_lock: Mutex<()>,
     inner: Mutex<UndoInner>,
 }
 
@@ -169,6 +170,7 @@ impl UndoStack {
 
     pub fn with_max_depth(max_depth: usize) -> Self {
         Self {
+            op_lock: Mutex::new(()),
             inner: Mutex::new(UndoInner {
                 undo_stack: Vec::new(),
                 redo_stack: Vec::new(),
@@ -178,6 +180,7 @@ impl UndoStack {
     }
 
     pub fn execute<A: UndoableAction>(&self, action: A) -> anyhow::Result<()> {
+        let _op = self.op_lock.lock().expect("undo op lock poisoned");
         let action = Arc::new(action);
         action.apply()?;
         let mut guard = self.inner.lock().expect("undo stack lock poisoned");
@@ -191,6 +194,7 @@ impl UndoStack {
     }
 
     pub fn undo(&self) -> anyhow::Result<Option<String>> {
+        let _op = self.op_lock.lock().expect("undo op lock poisoned");
         let action = {
             let mut guard = self.inner.lock().expect("undo stack lock poisoned");
             guard.undo_stack.pop()
@@ -198,7 +202,14 @@ impl UndoStack {
         let Some(action) = action else {
             return Ok(None);
         };
-        action.revert()?;
+        if let Err(err) = action.revert() {
+            self.inner
+                .lock()
+                .expect("undo stack lock poisoned")
+                .undo_stack
+                .push(action);
+            return Err(err);
+        }
         let label = action.label().to_string();
         self.inner
             .lock()
@@ -209,6 +220,7 @@ impl UndoStack {
     }
 
     pub fn redo(&self) -> anyhow::Result<Option<String>> {
+        let _op = self.op_lock.lock().expect("undo op lock poisoned");
         let action = {
             let mut guard = self.inner.lock().expect("undo stack lock poisoned");
             guard.redo_stack.pop()
@@ -216,7 +228,14 @@ impl UndoStack {
         let Some(action) = action else {
             return Ok(None);
         };
-        action.apply()?;
+        if let Err(err) = action.apply() {
+            self.inner
+                .lock()
+                .expect("undo stack lock poisoned")
+                .redo_stack
+                .push(action);
+            return Err(err);
+        }
         let label = action.label().to_string();
         self.inner
             .lock()
@@ -245,6 +264,7 @@ impl UndoStack {
     }
 
     pub fn clear(&self) {
+        let _op = self.op_lock.lock().expect("undo op lock poisoned");
         let mut guard = self.inner.lock().expect("undo stack lock poisoned");
         guard.undo_stack.clear();
         guard.redo_stack.clear();
@@ -255,7 +275,7 @@ impl UndoStack {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
     struct AddDelta {
         target: Arc<AtomicI64>,
@@ -274,6 +294,31 @@ mod tests {
 
         fn revert(&self) -> anyhow::Result<()> {
             self.target.fetch_sub(self.delta, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct FlakyAction {
+        fail_apply: Arc<AtomicBool>,
+        fail_revert: Arc<AtomicBool>,
+    }
+
+    impl UndoableAction for FlakyAction {
+        fn label(&self) -> &str {
+            "flaky-action"
+        }
+
+        fn apply(&self) -> anyhow::Result<()> {
+            if self.fail_apply.load(Ordering::SeqCst) {
+                return Err(anyhow::anyhow!("transient apply failure"));
+            }
+            Ok(())
+        }
+
+        fn revert(&self) -> anyhow::Result<()> {
+            if self.fail_revert.load(Ordering::SeqCst) {
+                return Err(anyhow::anyhow!("transient revert failure"));
+            }
             Ok(())
         }
     }
@@ -357,5 +402,37 @@ mod tests {
         assert_eq!(value.load(Ordering::SeqCst), 15);
         assert_eq!(stack.redo().unwrap().as_deref(), Some("add-delta"));
         assert_eq!(value.load(Ordering::SeqCst), 35);
+    }
+
+    #[test]
+    fn undo_and_redo_preserve_action_on_failure() {
+        let fail_apply = Arc::new(AtomicBool::new(false));
+        let fail_revert = Arc::new(AtomicBool::new(true));
+        let stack = UndoStack::with_max_depth(10);
+
+        stack
+            .execute(FlakyAction {
+                fail_apply: Arc::clone(&fail_apply),
+                fail_revert: Arc::clone(&fail_revert),
+            })
+            .unwrap();
+        assert!(stack.can_undo());
+
+        // Failing revert must preserve the action on the undo stack.
+        assert!(stack.undo().is_err());
+        assert!(stack.can_undo());
+        assert!(!stack.can_redo());
+
+        // Once revert succeeds, action moves to redo stack.
+        fail_revert.store(false, Ordering::SeqCst);
+        assert_eq!(stack.undo().unwrap().as_deref(), Some("flaky-action"));
+        assert!(!stack.can_undo());
+        assert!(stack.can_redo());
+
+        // Failing redo must preserve the action on the redo stack.
+        fail_apply.store(true, Ordering::SeqCst);
+        assert!(stack.redo().is_err());
+        assert!(!stack.can_undo());
+        assert!(stack.can_redo());
     }
 }

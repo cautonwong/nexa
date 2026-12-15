@@ -145,7 +145,7 @@ impl MailStore {
             None => (parsed.text_body.clone(), 0, 0),
         };
 
-        self.conn.execute(
+        let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO messages
              (account_id, folder, message_id, sender, subject, date, preview, unread, blocked_trackers, stripped_scripts)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)",
@@ -161,13 +161,16 @@ impl MailStore {
                 stripped_scripts as i64
             ],
         )?;
-        let row_id = self.conn.last_insert_rowid();
-        if row_id > 0 {
+        let row_id = if inserted > 0 {
+            let id = self.conn.last_insert_rowid();
             self.conn.execute(
                 "INSERT INTO messages_fts(rowid, subject, sender, preview) VALUES (?1, ?2, ?3, ?4)",
-                params![row_id, parsed.subject, parsed.from, preview],
+                params![id, parsed.subject, parsed.from, preview],
             )?;
-        }
+            id
+        } else {
+            0
+        };
         Ok(row_id)
     }
 
@@ -218,7 +221,20 @@ impl MailStore {
         Ok(rows)
     }
 
+    fn sanitize_fts5_query(query: &str) -> String {
+        query
+            .split_whitespace()
+            .filter(|t| !t.is_empty())
+            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     pub fn search_fts(&self, query: &str, limit: usize) -> Result<Vec<StoredMailRecord>> {
+        let safe_query = Self::sanitize_fts5_query(query);
+        if safe_query.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.account_id, COALESCE(a.color_hex, '#3B82F6'), m.folder, m.sender,
                     m.subject, m.date, m.preview, m.unread, m.blocked_trackers, m.stripped_scripts
@@ -229,7 +245,7 @@ impl MailStore {
              LIMIT ?2",
         )?;
         let rows = stmt
-            .query_map(params![query, limit as i64], |r| {
+            .query_map(params![safe_query, limit as i64], |r| {
                 Ok(StoredMailRecord {
                     id: r.get(0)?,
                     account_id: r.get(1)?,
@@ -311,14 +327,15 @@ impl MailStore {
         Ok(())
     }
 
-    pub fn backup_snapshot(&self, src_path: &Path, dst_path: &Path) -> Result<u64> {
-        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
-        if src_path.exists() {
-            let bytes = std::fs::copy(src_path, dst_path)?;
-            Ok(bytes)
-        } else {
-            Ok(0)
+    pub fn backup_snapshot(&self, _src_path: &Path, dst_path: &Path) -> Result<u64> {
+        if dst_path.exists() {
+            let _ = std::fs::remove_file(dst_path);
         }
+        let dst_str = dst_path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("backup destination path is not valid UTF-8"))?;
+        self.conn.execute("VACUUM INTO ?1", params![dst_str])?;
+        Ok(std::fs::metadata(dst_path).map(|m| m.len()).unwrap_or(0))
     }
 
     pub fn mark_read(&self, id: i64) -> Result<()> {
@@ -407,5 +424,28 @@ mod tests {
         assert_eq!(trim.status, "tray-low-ram-active");
         assert_eq!(trim.cache_cap_kib, 1024);
         assert_eq!(trim.total_messages, 1);
+    }
+
+    #[test]
+    fn duplicate_message_id_does_not_corrupt_fts5_and_special_chars_search_safely() {
+        let store = MailStore::open_in_memory().unwrap();
+        let eml = concat!(
+            "From: Release Bot <ci-bot@github.com>\r\n",
+            "To: eng@nexa.dev\r\n",
+            "Subject: build:v0.3.0-rc1 status\r\n",
+            "Message-ID: <dup-001@github.com>\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+            "Contact ci-bot@github.com for logs.\r\n"
+        );
+        let first_id = store.ingest_raw_eml("work", "INBOX", eml).unwrap();
+        assert!(first_id > 0);
+        // Re-ingesting the same Message-ID must be a no-op (no duplicate FTS5 row or error)
+        let dup_id = store.ingest_raw_eml("work", "INBOX", eml).unwrap();
+        assert_eq!(dup_id, 0);
+
+        let hits_email = store.search_fts("ci-bot@github.com", 10).unwrap();
+        assert_eq!(hits_email.len(), 1);
+        let hits_colon = store.search_fts("build:v0.3.0-rc1", 10).unwrap();
+        assert_eq!(hits_colon.len(), 1);
     }
 }

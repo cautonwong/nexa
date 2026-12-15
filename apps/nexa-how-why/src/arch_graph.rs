@@ -856,9 +856,12 @@ fn collect_cpp_files(
         {
             continue;
         }
-        if path.is_dir() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
             collect_cpp_files(root, &path, out, depth + 1, max_files);
-        } else if is_cpp_file(&name_str) {
+        } else if ft.is_file() && is_cpp_file(&name_str) {
             if let Ok(rel) = path.strip_prefix(root) {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }

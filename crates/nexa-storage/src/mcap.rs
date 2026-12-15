@@ -103,16 +103,18 @@ fn push_bytes(buf: &mut Vec<u8>, b: &[u8]) {
 }
 
 fn read_u16(bytes: &[u8], pos: &mut usize) -> Result<u16, McapError> {
-    if *pos + 2 > bytes.len() {
+    let end = pos.checked_add(2).ok_or(McapError::Truncated(*pos))?;
+    if end > bytes.len() {
         return Err(McapError::Truncated(*pos));
     }
     let v = u16::from_le_bytes([bytes[*pos], bytes[*pos + 1]]);
-    *pos += 2;
+    *pos = end;
     Ok(v)
 }
 
 fn read_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, McapError> {
-    if *pos + 4 > bytes.len() {
+    let end = pos.checked_add(4).ok_or(McapError::Truncated(*pos))?;
+    if end > bytes.len() {
         return Err(McapError::Truncated(*pos));
     }
     let v = u32::from_le_bytes([
@@ -121,39 +123,42 @@ fn read_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, McapError> {
         bytes[*pos + 2],
         bytes[*pos + 3],
     ]);
-    *pos += 4;
+    *pos = end;
     Ok(v)
 }
 
 fn read_u64(bytes: &[u8], pos: &mut usize) -> Result<u64, McapError> {
-    if *pos + 8 > bytes.len() {
+    let end = pos.checked_add(8).ok_or(McapError::Truncated(*pos))?;
+    if end > bytes.len() {
         return Err(McapError::Truncated(*pos));
     }
     let mut arr = [0u8; 8];
-    arr.copy_from_slice(&bytes[*pos..*pos + 8]);
-    *pos += 8;
+    arr.copy_from_slice(&bytes[*pos..end]);
+    *pos = end;
     Ok(u64::from_le_bytes(arr))
 }
 
 fn read_str(bytes: &[u8], pos: &mut usize) -> Result<String, McapError> {
     let len = read_u32(bytes, pos)? as usize;
-    if *pos + len > bytes.len() {
+    let end = pos.checked_add(len).ok_or(McapError::Truncated(*pos))?;
+    if end > bytes.len() {
         return Err(McapError::Truncated(*pos));
     }
-    let s = std::str::from_utf8(&bytes[*pos..*pos + len])
+    let s = std::str::from_utf8(&bytes[*pos..end])
         .map_err(|_| McapError::InvalidUtf8)?
         .to_string();
-    *pos += len;
+    *pos = end;
     Ok(s)
 }
 
 fn read_vec(bytes: &[u8], pos: &mut usize) -> Result<Vec<u8>, McapError> {
     let len = read_u32(bytes, pos)? as usize;
-    if *pos + len > bytes.len() {
+    let end = pos.checked_add(len).ok_or(McapError::Truncated(*pos))?;
+    if end > bytes.len() {
         return Err(McapError::Truncated(*pos));
     }
-    let v = bytes[*pos..*pos + len].to_vec();
-    *pos += len;
+    let v = bytes[*pos..end].to_vec();
+    *pos = end;
     Ok(v)
 }
 
@@ -299,12 +304,14 @@ impl McapCapture {
         while pos < end {
             let opcode = bytes[pos];
             pos += 1;
-            let len = read_u64(bytes, &mut pos)? as usize;
-            if pos + len > end {
+            let raw_len = read_u64(bytes, &mut pos)?;
+            let len = usize::try_from(raw_len).map_err(|_| McapError::Truncated(pos))?;
+            let rec_end = pos.checked_add(len).ok_or(McapError::Truncated(pos))?;
+            if rec_end > end {
                 return Err(McapError::Truncated(pos));
             }
-            let rec = &bytes[pos..pos + len];
-            pos += len;
+            let rec = &bytes[pos..rec_end];
+            pos = rec_end;
 
             let mut rpos = 0usize;
             match opcode {
@@ -443,5 +450,18 @@ mod tests {
         assert_eq!(sum.start_time_ns, Some(1_000_000));
         assert_eq!(sum.end_time_ns, Some(5_000_000));
         assert_eq!(cap.query_time_range(2_000_000, 4_000_000).len(), 3);
+    }
+
+    #[test]
+    fn mcap_rejects_u64_max_record_length_without_panic() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&MCAP_MAGIC);
+        buf.push(OP_HEADER);
+        buf.extend_from_slice(&u64::MAX.to_le_bytes());
+        buf.extend_from_slice(&MCAP_MAGIC);
+        assert!(matches!(
+            McapCapture::from_bytes(&buf),
+            Err(McapError::Truncated(_))
+        ));
     }
 }

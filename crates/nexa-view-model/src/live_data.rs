@@ -108,6 +108,10 @@ impl LiveShellData {
 
     /// Sorts `self.rows` by key, label, or natural numeric-first value ordering (e.g. `220.4 V` < `1280.0 V`).
     pub fn sort_rows_by(&mut self, field: LiveSortField, ascending: bool) {
+        let selected_key = self
+            .selected_row
+            .and_then(|idx| self.rows.get(idx))
+            .map(|r| (r.key.clone(), r.label.clone(), r.value.clone()));
         self.rows.sort_by(|a, b| {
             let ord = match field {
                 LiveSortField::Key => a.key.cmp(&b.key),
@@ -118,12 +122,21 @@ impl LiveShellData {
                 LiveSortField::ValueNumericOrText => {
                     match (leading_number(&a.value), leading_number(&b.value)) {
                         (Some(na), Some(nb)) => na.total_cmp(&nb),
-                        _ => a.value.cmp(&b.value),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => a.value.cmp(&b.value),
                     }
                 }
             };
             if ascending { ord } else { ord.reverse() }
         });
+        if self.selected_row.is_some() {
+            self.selected_row = selected_key.and_then(|(k, l, v)| {
+                self.rows
+                    .iter()
+                    .position(|r| r.key == k && r.label == l && r.value == v)
+            });
+        }
     }
 
     /// Case-insensitive fuzzy lookup of a toolbar action by ID or label for command-palette routing.
@@ -157,7 +170,10 @@ impl LiveShellData {
             }
             let clamped_scroll = scroll_row.min(total.saturating_sub(1));
             let start = clamped_scroll.saturating_sub(overscan);
-            let end = (clamped_scroll + viewport_rows + overscan).min(total);
+            let end = clamped_scroll
+                .saturating_add(viewport_rows)
+                .saturating_add(overscan)
+                .min(total);
             let rows = self.rows[start..end]
                 .iter()
                 .enumerate()
@@ -182,7 +198,10 @@ impl LiveShellData {
             }
             let clamped_scroll = scroll_row.min(total.saturating_sub(1));
             let start = clamped_scroll.saturating_sub(overscan);
-            let end = (clamped_scroll + viewport_rows + overscan).min(total);
+            let end = clamped_scroll
+                .saturating_add(viewport_rows)
+                .saturating_add(overscan)
+                .min(total);
             VirtualWindowSlice {
                 total_filtered: total,
                 start_idx: start,
@@ -346,5 +365,43 @@ mod tests {
         assert_eq!(win.rows.len(), 40);
         assert_eq!(win.rows[0].0, 49_995);
         assert_eq!(win.rows[0].1.key, "0x00C34B");
+    }
+
+    #[test]
+    fn sort_rows_by_mixed_numeric_and_text_is_strict_weak_order_and_remaps_selection() {
+        let mut data = LiveShellData {
+            rows: vec![
+                LiveDataRow {
+                    key: "k15".into(),
+                    label: "NonNumeric".into(),
+                    value: "15x".into(),
+                    tag: None,
+                    highlight: false,
+                },
+                LiveDataRow {
+                    key: "k10".into(),
+                    label: "Ten".into(),
+                    value: "10".into(),
+                    tag: None,
+                    highlight: false,
+                },
+                LiveDataRow {
+                    key: "k2".into(),
+                    label: "Two".into(),
+                    value: "2".into(),
+                    tag: None,
+                    highlight: false,
+                },
+            ],
+            selected_row: Some(0),
+            ..Default::default()
+        };
+        data.sort_rows_by(LiveSortField::ValueNumericOrText, true);
+        let values: Vec<&str> = data.rows.iter().map(|r| r.value.as_str()).collect();
+        assert_eq!(values, vec!["2", "10", "15x"]);
+        assert_eq!(data.selected_row, Some(2));
+
+        let win = data.virtual_window(0, usize::MAX, usize::MAX);
+        assert_eq!(win.end_idx, 3);
     }
 }

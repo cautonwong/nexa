@@ -51,17 +51,6 @@ pub fn render_archetype_body(
     cx: &App,
 ) -> AnyElement {
     if let Some(data) = live_data {
-        if let Some(ref mail) = data.mail_suite {
-            return crate::mail_view::render_mail_suite_view(
-                mail,
-                &data.filter_query,
-                is_dark,
-                on_trigger_action,
-                None,
-                cx,
-            )
-            .into_any_element();
-        }
         if data.is_populated() {
             return render_live_data_view(
                 data,

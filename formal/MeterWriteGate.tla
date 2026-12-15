@@ -1,5 +1,5 @@
 ---- MODULE MeterWriteGate ----
-EXTENDS Naturals
+EXTENDS Naturals, FiniteSets
 
 CONSTANTS MaxReqId
 VARIABLES conn, pendingReq, approvedReq, executedCount, consumedReqs

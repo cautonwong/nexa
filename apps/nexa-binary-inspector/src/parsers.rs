@@ -263,7 +263,7 @@ pub fn parse_intel_hex(text: &str) -> Result<Vec<IntelHexSegment>, InspectError>
             .iter()
             .fold(0u8, |acc, &b| acc.wrapping_add(b));
         let expected_cs = (!sum).wrapping_add(1);
-        let actual_cs = *bytes.last().unwrap();
+        let actual_cs = bytes[bytes.len() - 1];
         if expected_cs != actual_cs {
             return Err(InspectError::IntelHexChecksum {
                 line: line_no,
@@ -353,26 +353,26 @@ pub fn parse_elf64_sections(data: &[u8]) -> Result<Vec<Elf64Section>, InspectErr
     }
 
     let strtab_slice: &[u8] = if shstrndx < sh_num {
-        let entry_off = sh_off + shstrndx * sh_entsize;
-        if entry_off + 64 <= data.len() {
-            let str_off = r64(entry_off + 24) as usize;
-            let str_size = r64(entry_off + 32) as usize;
-            if str_off + str_size <= data.len() {
-                &data[str_off..str_off + str_size]
-            } else {
-                &[]
-            }
-        } else {
-            &[]
-        }
+        shstrndx
+            .checked_mul(sh_entsize)
+            .and_then(|delta| sh_off.checked_add(delta))
+            .filter(|&entry_off| entry_off.checked_add(64).is_some_and(|end| end <= data.len()))
+            .and_then(|entry_off| {
+                let str_off = r64(entry_off + 24) as usize;
+                let str_size = r64(entry_off + 32) as usize;
+                str_off.checked_add(str_size).and_then(|end| data.get(str_off..end))
+            })
+            .unwrap_or(&[])
     } else {
         &[]
     };
 
     let mut sections = Vec::new();
     for i in 0..sh_num {
-        let off = sh_off + i * sh_entsize;
-        if off + 64 > data.len() {
+        let Some(off) = i.checked_mul(sh_entsize).and_then(|d| sh_off.checked_add(d)) else {
+            break;
+        };
+        if off.checked_add(64).is_none_or(|end| end > data.len()) {
             break;
         }
         let name_off = r32(off) as usize;
@@ -686,5 +686,19 @@ mod tests {
         assert_eq!(parsed_macho.kind, "Mach-O 64-bit");
         assert_eq!(parsed_macho.cpu_arch, "ARM64 (Apple Silicon)");
         assert_eq!(parsed_macho.ncmds, 14);
+    }
+
+    #[test]
+    fn elf64_section_parser_handles_overflowed_header_offsets_without_panicking() {
+        let mut elf = vec![0u8; 64];
+        elf[0..4].copy_from_slice(b"\x7FELF");
+        elf[4] = 2; // 64-bit
+        elf[5] = 1; // little-endian
+        elf[40..48].copy_from_slice(&(u64::MAX - 16).to_le_bytes()); // e_shoff overflow
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+        elf[60..62].copy_from_slice(&4u16.to_le_bytes()); // e_shnum
+        elf[62..64].copy_from_slice(&1u16.to_le_bytes()); // e_shstrndx
+        let secs = parse_elf64_sections(&elf).unwrap();
+        assert!(secs.is_empty());
     }
 }

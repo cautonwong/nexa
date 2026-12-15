@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::Context;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -249,7 +249,7 @@ pub fn diff_sqlite_schemas(
 }
 
 pub fn advise_file_query(db_path: impl AsRef<Path>, sql: &str) -> anyhow::Result<IndexAdviceReport> {
-    let conn = Connection::open(db_path.as_ref())
+    let conn = Connection::open_with_flags(db_path.as_ref(), OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("failed to open SQLite DB {}", db_path.as_ref().display()))?;
     advise_query_indexes(&conn, sql)
 }
@@ -258,9 +258,9 @@ pub fn diff_file_schemas(
     db_a: impl AsRef<Path>,
     db_b: impl AsRef<Path>,
 ) -> anyhow::Result<SchemaDiffReport> {
-    let conn_a = Connection::open(db_a.as_ref())
+    let conn_a = Connection::open_with_flags(db_a.as_ref(), OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("failed to open SQLite DB {}", db_a.as_ref().display()))?;
-    let conn_b = Connection::open(db_b.as_ref())
+    let conn_b = Connection::open_with_flags(db_b.as_ref(), OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("failed to open SQLite DB {}", db_b.as_ref().display()))?;
     diff_sqlite_schemas(&conn_a, &conn_b)
 }

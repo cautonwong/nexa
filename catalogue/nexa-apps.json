@@ -86,6 +86,21 @@
         "sqlite-wal"
       ],
       "requires_mcp_consent": false
+    },
+    {
+      "id": "nexa-desk",
+      "kind": "app",
+      "title": "Nexa Desk (Self-Hosted Customer Support Desk & AI Copilot)",
+      "version": "18.0.0",
+      "archetype": "ai-workspace",
+      "protocols": [
+        "mcp-2026-07-28",
+        "http-json-rpc",
+        "openai-chat-completions",
+        "anthropic-messages",
+        "sqlite-wal"
+      ],
+      "requires_mcp_consent": false
     }
   ]
 }

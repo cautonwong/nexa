@@ -34,6 +34,11 @@ pub enum VerifyError {
         act_w: u32,
         act_h: u32,
     },
+    #[error("frame buffer truncated: expected at least {expected_bytes} bytes, got {actual_bytes}")]
+    TruncatedFrameBuffer {
+        expected_bytes: usize,
+        actual_bytes: usize,
+    },
 }
 
 /// Axis-aligned UI bounding rectangle in logical pixels.
@@ -183,7 +188,30 @@ impl PixelParityOracle {
                 act_h: actual.height,
             });
         }
-        let total_pixels = (expected.width as usize) * (expected.height as usize);
+        let total_pixels = (expected.width as usize)
+            .checked_mul(expected.height as usize)
+            .ok_or(VerifyError::TruncatedFrameBuffer {
+                expected_bytes: usize::MAX,
+                actual_bytes: expected.pixels.len().min(actual.pixels.len()),
+            })?;
+        let expected_bytes = total_pixels
+            .checked_mul(4)
+            .ok_or(VerifyError::TruncatedFrameBuffer {
+                expected_bytes: usize::MAX,
+                actual_bytes: expected.pixels.len().min(actual.pixels.len()),
+            })?;
+        if expected.pixels.len() < expected_bytes {
+            return Err(VerifyError::TruncatedFrameBuffer {
+                expected_bytes,
+                actual_bytes: expected.pixels.len(),
+            });
+        }
+        if actual.pixels.len() < expected_bytes {
+            return Err(VerifyError::TruncatedFrameBuffer {
+                expected_bytes,
+                actual_bytes: actual.pixels.len(),
+            });
+        }
         let mut differing_pixels = 0usize;
         let mut max_channel_diff = 0u8;
         let mut total_abs_diff = 0u64;
@@ -392,6 +420,16 @@ mod tests {
         let report_bad = PixelParityOracle::compare(&cpu, &gpu_bad, 1).unwrap();
         assert!(!report_bad.passed);
         assert_eq!(report_bad.differing_pixels, 1);
+
+        let truncated = RgbaFrame {
+            width: 16,
+            height: 16,
+            pixels: vec![0u8; 10],
+        };
+        assert!(matches!(
+            PixelParityOracle::compare(&cpu, &truncated, 1),
+            Err(VerifyError::TruncatedFrameBuffer { .. })
+        ));
     }
 
     #[test]

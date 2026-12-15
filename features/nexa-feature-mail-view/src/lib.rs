@@ -93,7 +93,7 @@ impl EmbeddableMailStream {
             return None;
         }
         let prev = match self.selected_index {
-            Some(idx) => idx.saturating_sub(1),
+            Some(idx) => idx.saturating_sub(1).min(total_items - 1),
             None => 0,
         };
         self.selected_index = Some(prev);

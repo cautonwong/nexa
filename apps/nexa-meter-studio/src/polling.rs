@@ -161,9 +161,28 @@ pub fn execute_tcp_poll_template(
     template: &RegisterPollTemplate,
     timeout_ms: u64,
 ) -> anyhow::Result<PollExecutionReport> {
-    let min_reg = template.points.iter().map(|p| p.register_addr).min().unwrap();
-    let max_reg = template.points.iter().map(|p| p.register_addr).max().unwrap();
-    let qty = (max_reg - min_reg) + 1;
+    if template.points.is_empty() {
+        bail!("poll template `{}` has no points", template.template_name);
+    }
+    let min_reg = template
+        .points
+        .iter()
+        .map(|p| p.register_addr)
+        .min()
+        .context("poll template has no registers")?;
+    let max_reg = template
+        .points
+        .iter()
+        .map(|p| p.register_addr)
+        .max()
+        .context("poll template has no registers")?;
+    let span: u32 = (max_reg as u32) - (min_reg as u32) + 1;
+    if span > 125 {
+        bail!(
+            "Modbus FC03 coalesced register span {span} (0x{min_reg:04X}..=0x{max_reg:04X}) exceeds 125-register protocol limit"
+        );
+    }
+    let qty = span as u16;
     let probe = probe_modbus_tcp(endpoint, 0x0101, template.unit_id, min_reg, qty, timeout_ms)?;
     evaluate_poll_points(template, min_reg, &probe.registers, endpoint)
 }
@@ -292,5 +311,36 @@ mod tests {
 
         scanner.cancel();
         assert!(scanner.snapshot(13_000).cancelled);
+    }
+
+    #[test]
+    fn rejects_full_u16_register_span_without_overflow() {
+        let tpl = RegisterPollTemplate {
+            template_name: "Overflow Guard".into(),
+            unit_id: 1,
+            serial: None,
+            points: vec![
+                PollPointSpec {
+                    id: "low".into(),
+                    name: "Low".into(),
+                    register_addr: 0x0000,
+                    scale: 1.0,
+                    unit: "V".into(),
+                    min_alarm: None,
+                    max_alarm: None,
+                },
+                PollPointSpec {
+                    id: "high".into(),
+                    name: "High".into(),
+                    register_addr: 0xFFFF,
+                    scale: 1.0,
+                    unit: "V".into(),
+                    min_alarm: None,
+                    max_alarm: None,
+                },
+            ],
+        };
+        let err = execute_tcp_poll_template("127.0.0.1:1", &tpl, 50).unwrap_err();
+        assert!(err.to_string().contains("125"));
     }
 }

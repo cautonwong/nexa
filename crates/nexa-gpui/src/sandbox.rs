@@ -83,7 +83,12 @@ impl ExtensionSandbox {
         allowed: bool,
         reason: impl Into<String>,
     ) -> Result<(), String> {
+        const MAX_AUDIT: usize = 2048;
         let reason_str = reason.into();
+        if self.audit.len() >= MAX_AUDIT {
+            let excess = self.audit.len() + 1 - MAX_AUDIT;
+            self.audit.drain(..excess);
+        }
         self.audit.push(SandboxAuditEvent {
             extension_id: extension_id.to_string(),
             capability,
@@ -169,10 +174,15 @@ impl ExtensionSandbox {
         }
 
         let normalized = path.replace('\\', "/");
-        let prefix_ok = grant
-            .allowed_path_prefixes
-            .iter()
-            .any(|prefix| normalized.starts_with(&prefix.replace('\\', "/")));
+        let prefix_ok = grant.allowed_path_prefixes.iter().any(|prefix| {
+            let p_owned = prefix.replace('\\', "/");
+            let p = p_owned.trim_end_matches('/');
+            !p.is_empty()
+                && (normalized == p
+                    || normalized
+                        .strip_prefix(p)
+                        .is_some_and(|r| r.starts_with('/')))
+        });
         if !prefix_ok {
             return self.record(
                 extension_id,
@@ -288,5 +298,13 @@ mod tests {
             .is_err());
 
         assert_eq!(sb.audit_log().len(), 6);
+
+        // Segment-boundary prefix check rejects sibling paths like workspace/logs_secret.
+        assert!(sb
+            .check_file_access("meter-chart-plugin", false, "workspace/logs_secret")
+            .is_err());
+        assert!(sb
+            .check_file_access("meter-chart-plugin", false, "workspace/logs_secret/token.txt")
+            .is_err());
     }
 }

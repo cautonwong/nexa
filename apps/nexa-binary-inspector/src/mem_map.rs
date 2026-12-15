@@ -44,15 +44,15 @@ pub struct FirmwareMemoryMapReport {
 }
 
 fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(off..off + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(bytes.get(off..off.checked_add(2)?)?.try_into().ok()?))
 }
 
 fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(bytes.get(off..off.checked_add(4)?)?.try_into().ok()?))
 }
 
 fn read_u64_le(bytes: &[u8], off: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(bytes.get(off..off + 8)?.try_into().ok()?))
+    Some(u64::from_le_bytes(bytes.get(off..off.checked_add(8)?)?.try_into().ok()?))
 }
 
 fn read_cstr(table: &[u8], off: usize) -> String {
@@ -89,11 +89,23 @@ pub fn analyze_elf64_memory_map(
     }
 
     // Locate .shstrtab
-    let strtab_hdr_off = shoff + shstrndx * shentsize;
-    let strtab_off = read_u64_le(bytes, strtab_hdr_off + 24).context("bad shstrtab offset")? as usize;
-    let strtab_size = read_u64_le(bytes, strtab_hdr_off + 32).context("bad shstrtab size")? as usize;
+    let strtab_hdr_off = shstrndx
+        .checked_mul(shentsize)
+        .and_then(|d| shoff.checked_add(d))
+        .context("shstrtab header offset overflow")?;
+    let strtab_off = strtab_hdr_off
+        .checked_add(24)
+        .and_then(|o| read_u64_le(bytes, o))
+        .context("bad shstrtab offset")? as usize;
+    let strtab_size = strtab_hdr_off
+        .checked_add(32)
+        .and_then(|o| read_u64_le(bytes, o))
+        .context("bad shstrtab size")? as usize;
+    let strtab_end = strtab_off
+        .checked_add(strtab_size)
+        .context("shstrtab range overflow")?;
     let strtab = bytes
-        .get(strtab_off..strtab_off.saturating_add(strtab_size))
+        .get(strtab_off..strtab_end)
         .context("shstrtab out of bounds")?;
 
     let mut flash_used: u64 = 0;
@@ -101,7 +113,12 @@ pub fn analyze_elf64_memory_map(
     let mut entries: Vec<SectionMemoryEntry> = Vec::new();
 
     for i in 0..shnum {
-        let base = shoff + i * shentsize;
+        let Some(base) = i.checked_mul(shentsize).and_then(|d| shoff.checked_add(d)) else {
+            break;
+        };
+        if base.checked_add(64).is_none_or(|end| end > bytes.len()) {
+            break;
+        }
         let Some(name_off) = read_u32_le(bytes, base) else {
             break;
         };

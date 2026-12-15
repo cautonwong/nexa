@@ -215,11 +215,31 @@ impl SecretStore for OsKeyringBridge {
     fn set_secret(&self, service: &str, account: &str, secret: &str) -> anyhow::Result<()> {
         match self.backend {
             KeyringBackendKind::MacOsKeychain => {
-                let status = Command::new("security")
-                    .args(["add-generic-password", "-U", "-s", service, "-a", account, "-w", secret])
-                    .status()?;
-                if status.success() {
-                    return Ok(());
+                use std::io::Write;
+                use std::process::Stdio;
+                let escape_sec = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+                if !secret.contains(['\r', '\n'])
+                    && !service.contains(['\r', '\n'])
+                    && !account.contains(['\r', '\n'])
+                    && let Ok(mut child) = Command::new("security")
+                        .arg("-i")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let cmd = format!(
+                            "add-generic-password -U -s \"{}\" -a \"{}\" -w \"{}\"\n",
+                            escape_sec(service),
+                            escape_sec(account),
+                            escape_sec(secret),
+                        );
+                        let _ = stdin.write_all(cmd.as_bytes());
+                    }
+                    if child.wait().map(|s| s.success()).unwrap_or(false) {
+                        return Ok(());
+                    }
                 }
             }
             KeyringBackendKind::LinuxSecretService => {

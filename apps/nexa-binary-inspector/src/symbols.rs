@@ -35,13 +35,21 @@ pub fn parse_elf64_symbols(bytes: &[u8]) -> anyhow::Result<Vec<ElfSymbol>> {
     let shoff = rd64(40) as usize;
     let shentsize = rd16(58) as usize;
     let shnum = rd16(60) as usize;
-    if shoff == 0 || shentsize < 64 || shoff + shentsize * shnum > bytes.len() {
+    let Some(sh_table_end) = shentsize.checked_mul(shnum).and_then(|sz| shoff.checked_add(sz)) else {
+        return Ok(Vec::new());
+    };
+    if shoff == 0 || shentsize < 64 || sh_table_end > bytes.len() {
         return Ok(Vec::new());
     }
 
     let mut out = Vec::new();
     for i in 0..shnum {
-        let sh = shoff + i * shentsize;
+        let Some(sh) = i.checked_mul(shentsize).and_then(|d| shoff.checked_add(d)) else {
+            break;
+        };
+        if sh.checked_add(64).is_none_or(|end| end > bytes.len()) {
+            break;
+        }
         let sh_type = rd32(sh + 4);
         if sh_type != 2 && sh_type != 11 {
             continue;
@@ -50,20 +58,32 @@ pub fn parse_elf64_symbols(bytes: &[u8]) -> anyhow::Result<Vec<ElfSymbol>> {
         let sym_size = rd64(sh + 32) as usize;
         let str_idx = rd32(sh + 40) as usize;
         let entsize = rd64(sh + 56) as usize;
-        if entsize < 24 || str_idx >= shnum || sym_off + sym_size > bytes.len() {
+        let Some(sym_end) = sym_off.checked_add(sym_size) else {
+            continue;
+        };
+        if entsize < 24 || str_idx >= shnum || bytes.get(sym_off..sym_end).is_none() {
             continue;
         }
-        let str_sh = shoff + str_idx * shentsize;
+        let Some(str_sh) = str_idx.checked_mul(shentsize).and_then(|d| shoff.checked_add(d)) else {
+            continue;
+        };
+        if str_sh.checked_add(64).is_none_or(|end| end > bytes.len()) {
+            continue;
+        }
         let str_off = rd64(str_sh + 24) as usize;
         let str_size = rd64(str_sh + 32) as usize;
-        if str_off + str_size > bytes.len() {
+        let Some(strtab) = str_off.checked_add(str_size).and_then(|end| bytes.get(str_off..end)) else {
             continue;
-        }
-        let strtab = &bytes[str_off..str_off + str_size];
+        };
 
         let count = sym_size / entsize;
         for j in 0..count {
-            let e = sym_off + j * entsize;
+            let Some(e) = j.checked_mul(entsize).and_then(|d| sym_off.checked_add(d)) else {
+                break;
+            };
+            if e.checked_add(24).is_none_or(|end| end > sym_end) {
+                break;
+            }
             let st_name = rd32(e) as usize;
             let st_info = bytes[e + 4];
             let st_value = rd64(e + 8);
@@ -135,7 +155,7 @@ pub fn disassemble_x86_64(code: &[u8], base_addr: u64, max_insns: usize) -> Vec<
     let mut pc = 0usize;
 
     while pc < code.len() && out.len() < max_insns {
-        let addr = base_addr + pc as u64;
+        let addr = base_addr.wrapping_add(pc as u64);
         let rem = &code[pc..];
         let (len, mnemonic) = if rem.len() >= 4 && rem[0..4] == [0xF3, 0x0F, 0x1E, 0xFA] {
             (4, "endbr64".to_string())
@@ -161,15 +181,15 @@ pub fn disassemble_x86_64(code: &[u8], base_addr: u64, max_insns: usize) -> Vec<
             (1, format!("pop {}", REG64[(rem[0] - 0x58) as usize]))
         } else if rem[0] == 0xE8 && rem.len() >= 5 {
             let rel = i32::from_le_bytes([rem[1], rem[2], rem[3], rem[4]]) as i64;
-            let target = (addr as i64 + 5 + rel) as u64;
+            let target = addr.wrapping_add(5).wrapping_add(rel as u64);
             (5, format!("call 0x{target:016x}"))
         } else if rem[0] == 0xE9 && rem.len() >= 5 {
             let rel = i32::from_le_bytes([rem[1], rem[2], rem[3], rem[4]]) as i64;
-            let target = (addr as i64 + 5 + rel) as u64;
+            let target = addr.wrapping_add(5).wrapping_add(rel as u64);
             (5, format!("jmp 0x{target:016x}"))
         } else if rem[0] == 0xEB && rem.len() >= 2 {
             let rel = rem[1] as i8 as i64;
-            let target = (addr as i64 + 2 + rel) as u64;
+            let target = addr.wrapping_add(2).wrapping_add(rel as u64);
             (2, format!("jmp short 0x{target:016x}"))
         } else {
             (1, format!("db 0x{:02x}", rem[0]))
@@ -205,7 +225,7 @@ pub fn elf64_vaddr_to_file_offset(bytes: &[u8], vaddr: u64) -> Option<usize> {
     }
     for i in 0..e_phnum {
         let off = e_phoff.checked_add(i.checked_mul(e_phentsize)?)?;
-        if off + 56 > bytes.len() {
+        if off.checked_add(56).is_none_or(|end| end > bytes.len()) {
             break;
         }
         let p_type = u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);

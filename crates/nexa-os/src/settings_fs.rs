@@ -2,6 +2,7 @@
 //! and `NEXA_CONFIG_DIR` absolute-path override for isolated multi-process tests.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Resolves config directory with `NEXA_CONFIG_DIR` override (must be an absolute path).
@@ -30,15 +31,32 @@ pub fn write_atomic_with_backup(
     let backup = dir.join(backup_name);
     let tmp = dir.join(format!("{primary_name}.tmp"));
 
-    fs::write(&tmp, content).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    {
+        let mut f = fs::File::create(&tmp)
+            .map_err(|e| format!("create {}: {e}", tmp.display()))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("sync {}: {e}", tmp.display()))?;
+    }
     if primary.is_file() {
         let _ = fs::copy(&primary, &backup);
     }
-    if primary.is_file() {
-        let _ = fs::remove_file(&primary);
+    if let Err(err) = fs::rename(&tmp, &primary) {
+        #[cfg(target_os = "windows")]
+        if err.kind() == std::io::ErrorKind::AlreadyExists && backup.is_file() {
+            fs::remove_file(&primary)
+                .map_err(|e| format!("remove {}: {e}", primary.display()))?;
+            fs::rename(&tmp, &primary)
+                .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), primary.display()))?;
+            return Ok(());
+        }
+        return Err(format!(
+            "rename {} -> {}: {err}",
+            tmp.display(),
+            primary.display()
+        ));
     }
-    fs::rename(&tmp, &primary)
-        .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), primary.display()))?;
     Ok(())
 }
 

@@ -32,6 +32,34 @@ use crate::repo_engine::QueryMode;
 use crate::tokens::TokenBudgetConfig;
 use crate::workspace::MultiWorkspaceHub;
 
+fn default_app_data_dir(app_name: &str) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let base = env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library/Application Support"))
+        .unwrap_or_else(env::temp_dir);
+    #[cfg(target_os = "windows")]
+    let base = env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(env::temp_dir);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(env::temp_dir);
+    #[cfg(not(any(unix, target_os = "windows")))]
+    let base = env::temp_dir();
+
+    let dir = base.join(app_name);
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    dir
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
 
@@ -133,7 +161,7 @@ fn main() -> Result<()> {
         ai_config.model = m;
     }
 
-    let state_dir = env::temp_dir().join("nexa-how-why");
+    let state_dir = default_app_data_dir("nexa-how-why");
     let cache_path = state_dir.join("how_why_cache.sqlite");
     let vault_path = state_dir.join("ai_keyring.vault");
 

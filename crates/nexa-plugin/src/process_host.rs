@@ -2,7 +2,7 @@
 //! capability enforcement, and audit logging.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Capability, MultiPluginManager, PluginError};
+
+const MAX_RPC_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 struct RpcRequest<'a> {
@@ -20,7 +22,6 @@ struct RpcRequest<'a> {
 
 #[derive(Debug, Deserialize)]
 struct RpcResponse {
-    #[allow(dead_code)]
     id: u64,
     result: Option<Value>,
     error: Option<String>,
@@ -33,10 +34,39 @@ struct RunningPluginProcess {
     next_id: u64,
 }
 
+impl Drop for RunningPluginProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    let mut limited = reader.take((max_bytes as u64).saturating_add(1));
+    let n = limited
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "plugin JSON-RPC response exceeded {max_bytes} byte limit"
+        ));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| format!("invalid UTF-8 in plugin JSON-RPC response: {e}"))
+}
+
 /// Manages isolated OS child processes for out-of-process plugins (JSON-RPC over stdio).
 pub struct ProcessPluginHost {
     manager: Arc<MultiPluginManager>,
-    procs: Mutex<HashMap<String, RunningPluginProcess>>,
+    procs: Mutex<HashMap<String, Arc<Mutex<RunningPluginProcess>>>>,
 }
 
 impl ProcessPluginHost {
@@ -44,6 +74,13 @@ impl ProcessPluginHost {
         Self {
             manager,
             procs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn remove_if_same(&self, plugin_id: &str, proc_arc: &Arc<Mutex<RunningPluginProcess>>) {
+        let mut procs = self.procs.lock().expect("procs lock poisoned");
+        if procs.get(plugin_id).is_some_and(|p| Arc::ptr_eq(p, proc_arc)) {
+            procs.remove(plugin_id);
         }
     }
 
@@ -61,26 +98,39 @@ impl ProcessPluginHost {
             .stderr(Stdio::null())
             .spawn()?;
 
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("failed to open plugin stdin"))?;
-        let stdout = BufReader::new(
-            child
-                .stdout
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("failed to open plugin stdout"))?,
-        );
+        let stdin = match child.stdin.take() {
+            Some(s) => s,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(anyhow::anyhow!("failed to open plugin stdin"));
+            }
+        };
+        let stdout = match child.stdout.take() {
+            Some(s) => BufReader::new(s),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(anyhow::anyhow!("failed to open plugin stdout"));
+            }
+        };
 
-        self.procs.lock().expect("procs lock poisoned").insert(
-            plugin_id.to_string(),
-            RunningPluginProcess {
-                child,
-                stdin,
-                stdout,
-                next_id: 1,
-            },
-        );
+        let entry = Arc::new(Mutex::new(RunningPluginProcess {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        }));
+        let replaced = self
+            .procs
+            .lock()
+            .expect("procs lock poisoned")
+            .insert(plugin_id.to_string(), entry);
+        if let Some(old_arc) = replaced {
+            let mut old = old_arc.lock().expect("plugin process lock poisoned");
+            let _ = old.child.kill();
+            let _ = old.child.wait();
+        }
         Ok(())
     }
 
@@ -97,22 +147,30 @@ impl ProcessPluginHost {
         self.manager
             .check_capability(plugin_id, &required_capability)?;
 
-        let mut procs = self.procs.lock().expect("procs lock poisoned");
-        let proc_entry = procs
-            .get_mut(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        let proc_arc = {
+            let procs = self.procs.lock().expect("procs lock poisoned");
+            procs
+                .get(plugin_id)
+                .cloned()
+                .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?
+        };
+
+        let mut proc_entry = proc_arc.lock().expect("plugin process lock poisoned");
 
         let req = RpcRequest {
             id: proc_entry.next_id,
             method,
             params,
         };
-        proc_entry.next_id += 1;
+        proc_entry.next_id = proc_entry.next_id.wrapping_add(1);
 
-        let line = serde_json::to_string(&req).unwrap_or_default();
+        let line = serde_json::to_string(&req)
+            .map_err(|e| PluginError::InvalidManifest(format!("failed to serialize request: {e}")))?;
         if writeln!(proc_entry.stdin, "{line}").is_err() || proc_entry.stdin.flush().is_err() {
             let _ = proc_entry.child.kill();
-            procs.remove(plugin_id);
+            let _ = proc_entry.child.wait();
+            drop(proc_entry);
+            self.remove_if_same(plugin_id, &proc_arc);
             let _ = self
                 .manager
                 .mark_faulted(plugin_id, "plugin process stdin closed unexpectedly");
@@ -121,25 +179,58 @@ impl ProcessPluginHost {
             ));
         }
 
-        let mut response_line = String::new();
-        let read_bytes = proc_entry.stdout.read_line(&mut response_line).unwrap_or(0);
-        if read_bytes == 0 {
-            let _ = proc_entry.child.kill();
-            procs.remove(plugin_id);
-            let _ = self
-                .manager
-                .mark_faulted(plugin_id, "plugin process exited without response");
-            return Err(PluginError::InvalidManifest(
-                "plugin process crashed before responding".into(),
-            ));
-        }
+        let response_line = match read_bounded_line(&mut proc_entry.stdout, MAX_RPC_RESPONSE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => {
+                let _ = proc_entry.child.kill();
+                let _ = proc_entry.child.wait();
+                drop(proc_entry);
+                self.remove_if_same(plugin_id, &proc_arc);
+                let _ = self
+                    .manager
+                    .mark_faulted(plugin_id, "plugin process exited without response");
+                return Err(PluginError::InvalidManifest(
+                    "plugin process crashed before responding".into(),
+                ));
+            }
+            Err(err_msg) => {
+                let _ = proc_entry.child.kill();
+                let _ = proc_entry.child.wait();
+                drop(proc_entry);
+                self.remove_if_same(plugin_id, &proc_arc);
+                let _ = self.manager.mark_faulted(plugin_id, err_msg.clone());
+                return Err(PluginError::InvalidManifest(err_msg));
+            }
+        };
 
-        let parsed: RpcResponse = serde_json::from_str(response_line.trim()).map_err(|e| {
-            let _ = self
-                .manager
-                .mark_faulted(plugin_id, format!("malformed JSON-RPC response: {e}"));
-            PluginError::InvalidManifest(format!("malformed plugin JSON-RPC response: {e}"))
-        })?;
+        let parsed: RpcResponse = match serde_json::from_str(response_line.trim()) {
+            Ok(resp) => resp,
+            Err(e) => {
+                let _ = proc_entry.child.kill();
+                let _ = proc_entry.child.wait();
+                drop(proc_entry);
+                self.remove_if_same(plugin_id, &proc_arc);
+                let _ = self
+                    .manager
+                    .mark_faulted(plugin_id, format!("malformed JSON-RPC response: {e}"));
+                return Err(PluginError::InvalidManifest(format!(
+                    "malformed plugin JSON-RPC response: {e}"
+                )));
+            }
+        };
+
+        if parsed.id != req.id {
+            let _ = proc_entry.child.kill();
+            let _ = proc_entry.child.wait();
+            drop(proc_entry);
+            self.remove_if_same(plugin_id, &proc_arc);
+            let msg = format!(
+                "JSON-RPC response id mismatch: expected {}, got {}",
+                req.id, parsed.id
+            );
+            let _ = self.manager.mark_faulted(plugin_id, msg.clone());
+            return Err(PluginError::InvalidManifest(msg));
+        }
 
         if let Some(err_msg) = parsed.error {
             return Err(PluginError::InvalidManifest(err_msg));
@@ -149,8 +240,12 @@ impl ProcessPluginHost {
     }
 
     pub fn stop_all(&self) {
-        let mut procs = self.procs.lock().expect("procs lock poisoned");
-        for (_, mut proc_entry) in procs.drain() {
+        let drained: Vec<Arc<Mutex<RunningPluginProcess>>> = {
+            let mut procs = self.procs.lock().expect("procs lock poisoned");
+            procs.drain().map(|(_, p)| p).collect()
+        };
+        for proc_arc in drained {
+            let mut proc_entry = proc_arc.lock().expect("plugin process lock poisoned");
             let _ = proc_entry.child.kill();
             let _ = proc_entry.child.wait();
         }

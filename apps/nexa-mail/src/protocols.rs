@@ -33,12 +33,23 @@ pub struct ImapSelectSummary {
     pub uid_validity: Option<u32>,
 }
 
+fn sanitize_single_line(s: &str) -> String {
+    s.chars().filter(|&c| c != '\r' && c != '\n').collect()
+}
+
+fn escape_imap_quoted(s: &str) -> String {
+    sanitize_single_line(s)
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
+
 pub fn build_imap_login_sequence(tag_prefix: &str, user: &str, folder: &str) -> Vec<String> {
+    let tag = sanitize_single_line(tag_prefix);
     vec![
-        format!("{tag_prefix}1 CAPABILITY\r\n"),
-        format!("{tag_prefix}2 LOGIN \"{}\" \"<redacted>\"\r\n", user.replace('"', "")),
-        format!("{tag_prefix}3 SELECT \"{}\"\r\n", folder.replace('"', "")),
-        format!("{tag_prefix}4 UID FETCH 1:* (FLAGS ENVELOPE RFC822.SIZE)\r\n"),
+        format!("{tag}1 CAPABILITY\r\n"),
+        format!("{tag}2 LOGIN \"{}\" \"<redacted>\"\r\n", escape_imap_quoted(user)),
+        format!("{tag}3 SELECT \"{}\"\r\n", escape_imap_quoted(folder)),
+        format!("{tag}4 UID FETCH 1:* (FLAGS ENVELOPE RFC822.SIZE)\r\n"),
     ]
 }
 
@@ -75,6 +86,9 @@ pub fn parse_imap_select_response(resp: &str) -> ImapSelectSummary {
 }
 
 pub fn build_smtp_envelope(from: &str, to: &str, subject: &str, body: &str) -> String {
+    let from = sanitize_single_line(from);
+    let to = sanitize_single_line(to);
+    let subject = sanitize_single_line(subject);
     let stuffed_body: String = body
         .lines()
         .map(|l| if l.starts_with('.') { format!(".{l}") } else { l.to_string() })

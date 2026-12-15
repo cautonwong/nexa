@@ -805,7 +805,7 @@ fn build_live_studio_session(
                             let tx = protos_arc
                                 .get("dlt645-2007")
                                 .ok_or("dlt645 codec missing")?
-                                .encode("read_reply", &[0x00, 0x01, 0x01, 0x02, 0x04, 0x22])
+                                .encode("read_data", &[0x00, 0x01, 0x01, 0x02])
                                 .map_err(|e| e.to_string())?;
                             match serial_io::exchange_serial_frame(&cfg, &tx) {
                                 Ok(rx) => {
@@ -1053,18 +1053,6 @@ fn build_live_studio_session(
                         "Completed 24-register batch sweep ({} tabular rows)",
                         tabular.len()
                     ))
-                }
-                other if other.starts_with("scope-toggle:") => {
-                    let target_ch = other.trim_start_matches("scope-toggle:");
-                    if let Some(ref mut scope) = data.oscilloscope {
-                        if let Some(ch) = scope.channels.iter_mut().find(|c| c.id == target_ch) {
-                            ch.visible = !ch.visible;
-                            let state_str = if ch.visible { "ON" } else { "OFF" };
-                            return Ok(format!("Oscilloscope channel {target_ch} -> {state_str} ({})", scope.summary_line()));
-                        }
-                        return Err(format!("oscilloscope channel `{target_ch}` not found"));
-                    }
-                    Err("oscilloscope not initialized".into())
                 }
                 "scope-toggle-ia" => {
                     if let Some(ref mut scope) = data.oscilloscope {
@@ -1420,6 +1408,17 @@ fn run_meter_mcp_stdio(allow_destructive: bool) -> anyhow::Result<()> {
                 .get("endpoint")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "missing `endpoint`".to_string())?;
+            let allow_remote = env::var("NEXA_ALLOW_REMOTE_PROBE").ok().as_deref() == Some("1");
+            if !allow_remote {
+                let host = if let Some(rest) = ep.strip_prefix('[') {
+                    rest.split(']').next().unwrap_or("")
+                } else {
+                    ep.rsplit_once(':').map(|(h, _)| h).unwrap_or(ep)
+                };
+                if !matches!(host, "127.0.0.1" | "::1" | "localhost") {
+                    return Err(format!("remote TCP probe to `{ep}` blocked by SSRF guard (set NEXA_ALLOW_REMOTE_PROBE=1 to allow)"));
+                }
+            }
             let unit_id = args.get("unit_id").and_then(|v| v.as_u64()).unwrap_or(1) as u8;
             let start_reg = args.get("start_reg").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
             let count = args.get("count").and_then(|v| v.as_u64()).unwrap_or(4) as u16;

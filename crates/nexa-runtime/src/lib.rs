@@ -16,11 +16,14 @@ pub use metrics::{MetricsSnapshot, RuntimeMetrics};
 pub use snapshot::SnapshotChannel;
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
+
+const MAX_FINISHED_TASK_RECORDS: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -76,6 +79,22 @@ impl TaskHandle {
     }
 }
 
+fn prune_finished_records(map: &mut HashMap<u64, TaskRecord>) {
+    let mut finished_ids: Vec<u64> = map
+        .values()
+        .filter(|r| r.status != TaskStatus::Running)
+        .map(|r| r.id)
+        .collect();
+    if finished_ids.len() <= MAX_FINISHED_TASK_RECORDS {
+        return;
+    }
+    finished_ids.sort_unstable();
+    let remove_count = finished_ids.len() - MAX_FINISHED_TASK_RECORDS;
+    for old_id in finished_ids.into_iter().take(remove_count) {
+        map.remove(&old_id);
+    }
+}
+
 /// Manages named background jobs with cancellation and status tracking.
 #[derive(Default)]
 pub struct BackgroundRuntime {
@@ -98,38 +117,55 @@ impl BackgroundRuntime {
         let token_for_thread = token.clone();
         let records = Arc::clone(&self.records);
 
-        records.write().expect("runtime lock poisoned").insert(
-            id,
-            TaskRecord {
+        {
+            let mut map = records.write().expect("runtime lock poisoned");
+            prune_finished_records(&mut map);
+            map.insert(
                 id,
-                label: label.clone(),
-                status: TaskStatus::Running,
-                message: None,
-            },
-        );
+                TaskRecord {
+                    id,
+                    label: label.clone(),
+                    status: TaskStatus::Running,
+                    message: None,
+                },
+            );
+        }
 
         let join = thread::Builder::new()
             .name(format!("nexa-bg-{id}"))
             .spawn(move || {
-                let outcome = job(token_for_thread.clone());
+                let token_for_job = token_for_thread.clone();
+                let caught = catch_unwind(AssertUnwindSafe(move || job(token_for_job)));
                 let mut map = records.write().expect("runtime lock poisoned");
                 if let Some(rec) = map.get_mut(&id) {
                     if token_for_thread.is_cancelled() {
                         rec.status = TaskStatus::Cancelled;
                         rec.message = Some("cancelled by caller".into());
                     } else {
-                        match outcome {
-                            Ok(msg) => {
+                        match caught {
+                            Ok(Ok(msg)) => {
                                 rec.status = TaskStatus::Completed;
                                 rec.message = msg;
                             }
-                            Err(err) => {
+                            Ok(Err(err)) => {
                                 rec.status = TaskStatus::Failed;
                                 rec.message = Some(err.to_string());
+                            }
+                            Err(payload) => {
+                                let panic_msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                                    format!("background task panicked: {s}")
+                                } else if let Some(s) = payload.downcast_ref::<String>() {
+                                    format!("background task panicked: {s}")
+                                } else {
+                                    "background task panicked".into()
+                                };
+                                rec.status = TaskStatus::Failed;
+                                rec.message = Some(panic_msg);
                             }
                         }
                     }
                 }
+                prune_finished_records(&mut map);
             })
             .expect("failed to spawn nexa background thread");
 
@@ -186,5 +222,18 @@ mod tests {
         let id = handle.id;
         handle.join();
         assert_eq!(rt.status(id).unwrap().status, TaskStatus::Cancelled);
+    }
+
+    #[test]
+    fn catches_panicking_job_and_records_failed_status() {
+        let rt = BackgroundRuntime::new();
+        let handle = rt.spawn("panic-job", |_token| -> anyhow::Result<Option<String>> {
+            panic!("boom");
+        });
+        let id = handle.id;
+        handle.join();
+        let rec = rt.status(id).unwrap();
+        assert_eq!(rec.status, TaskStatus::Failed);
+        assert!(rec.message.as_deref().unwrap_or("").contains("boom"));
     }
 }

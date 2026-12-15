@@ -41,6 +41,30 @@ $AppCatalog = @{
         ExeGuid      = "B7C2D115-9A3C-4418-B9E1-7C3F6D221004"
         ShortcutGuid = "A9F1C204-5D1B-42F9-9C72-3A8E11B04005"
     }
+    "nexa-mail" = @{
+        Name         = "Nexa Mail"
+        Slug         = "NexaMail"
+        Description  = "Zero-WebView Ultra-Low-RAM Native Rust Mail, Calendar and Contacts Client"
+        UpgradeCode  = "E4D8B921-4B8F-49F4-8F21-69A87D0E4A05"
+        ExeGuid      = "B7C2D115-9A3C-4418-B9E1-7C3F6D221005"
+        ShortcutGuid = "A9F1C204-5D1B-42F9-9C72-3A8E11B04006"
+    }
+    "nexa-how-why" = @{
+        Name         = "Nexa How and Why"
+        Slug         = "NexaHowWhy"
+        Description  = "Native GPUI Codebase Mental Model and Git Archaeology Explorer"
+        UpgradeCode  = "E4D8B921-4B8F-49F4-8F21-69A87D0E4A06"
+        ExeGuid      = "B7C2D115-9A3C-4418-B9E1-7C3F6D221006"
+        ShortcutGuid = "A9F1C204-5D1B-42F9-9C72-3A8E11B04007"
+    }
+    "nexa-desk" = @{
+        Name         = "Nexa Desk"
+        Slug         = "NexaDesk"
+        Description  = "Self-Hosted Customer Support Desk with Live Chat, Help Center and AI Copilot"
+        UpgradeCode  = "E4D8B921-4B8F-49F4-8F21-69A87D0E4A07"
+        ExeGuid      = "B7C2D115-9A3C-4418-B9E1-7C3F6D221007"
+        ShortcutGuid = "A9F1C204-5D1B-42F9-9C72-3A8E11B04008"
+    }
 }
 
 if (-not $AppCatalog.ContainsKey($AppId)) {

@@ -14,6 +14,9 @@ use anyhow::{Context, Result, anyhow};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
+/// Maximum HTTP response size accepted by `http_request` (16 MiB).
+pub const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 /// Returns a process-wide cached `rustls::ClientConfig` populated with OS native root certificates.
 pub fn shared_tls_client_config() -> Arc<ClientConfig> {
     static TLS_CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
@@ -30,13 +33,78 @@ pub fn shared_tls_client_config() -> Arc<ClientConfig> {
     }))
 }
 
+fn format_socket_addr(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn reject_crlf(label: &str, value: &str) -> Result<()> {
+    if value.contains('\r') || value.contains('\n') {
+        return Err(anyhow!("invalid CRLF character in HTTP {label}"));
+    }
+    Ok(())
+}
+
+fn parse_host_port(host_port: &str, default_port: u16) -> Result<(String, u16)> {
+    if let Some(rest) = host_port.strip_prefix('[') {
+        let (ipv6, after) = rest
+            .split_once(']')
+            .ok_or_else(|| anyhow!("unclosed IPv6 bracket in host `{host_port}`"))?;
+        if ipv6.is_empty() {
+            return Err(anyhow!("empty IPv6 host in `{host_port}`"));
+        }
+        let port = if after.is_empty() {
+            default_port
+        } else if let Some(p) = after.strip_prefix(':') {
+            p.parse::<u16>()
+                .map_err(|_| anyhow!("invalid port `{p}` in `{host_port}`"))?
+        } else {
+            return Err(anyhow!("invalid IPv6 host/port `{host_port}`"));
+        };
+        return Ok((ipv6.to_string(), port));
+    }
+    if host_port.is_empty() {
+        return Err(anyhow!("empty host in URL"));
+    }
+    match host_port.rsplit_once(':') {
+        Some((h, p)) => {
+            let port = p
+                .parse::<u16>()
+                .map_err(|_| anyhow!("invalid port `{p}` in `{host_port}`"))?;
+            Ok((h.to_string(), port))
+        }
+        None => Ok((host_port.to_string(), default_port)),
+    }
+}
+
+fn read_response_bounded<R: Read>(reader: &mut R) -> Result<Vec<u8>> {
+    let mut raw_resp = Vec::new();
+    let cap = (MAX_HTTP_BODY_BYTES as u64).saturating_add(1);
+    match reader.take(cap).read_to_end(&mut raw_resp) {
+        Ok(_) => {}
+        Err(e)
+            if e.kind() == std::io::ErrorKind::UnexpectedEof
+                && raw_resp.windows(4).any(|w| w == b"\r\n\r\n") => {}
+        Err(e) => return Err(e).context("HTTP response read failed"),
+    }
+    if raw_resp.len() > MAX_HTTP_BODY_BYTES {
+        return Err(anyhow!(
+            "HTTP response exceeds maximum allowed size of {MAX_HTTP_BODY_BYTES} bytes"
+        ));
+    }
+    Ok(raw_resp)
+}
+
 /// Opens a timeout-bounded TLS stream to `host:port` using the cached OS root certificate store.
 pub fn connect_tls_stream(
     host: &str,
     port: u16,
     timeout: Duration,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
-    let addr_str = format!("{host}:{port}");
+    let addr_str = format_socket_addr(host, port);
     let addr = addr_str
         .to_socket_addrs()
         .with_context(|| format!("DNS resolution failed for {addr_str}"))?
@@ -62,6 +130,9 @@ pub fn http_request(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<(u16, String)> {
+    reject_crlf("method", method)?;
+    reject_crlf("URL", url)?;
+
     let (is_https, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = url.strip_prefix("http://") {
@@ -75,15 +146,14 @@ pub fn http_request(
         None => (rest, "/"),
     };
     let default_port = if is_https { 443 } else { 80 };
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(default_port)),
-        None => (host_port.to_string(), default_port),
-    };
+    let (host, port) = parse_host_port(host_port, default_port)?;
 
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nUser-Agent: nexa-platform/18.0\r\n"
     );
     for (k, v) in headers {
+        reject_crlf("header name", k)?;
+        reject_crlf("header value", v)?;
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     if let Some(b) = body {
@@ -92,14 +162,13 @@ pub fn http_request(
         req.push_str("\r\n");
     }
 
-    let mut raw_resp = Vec::new();
-    if is_https {
+    let raw_resp = if is_https {
         let mut tls = connect_tls_stream(&host, port, timeout)?;
         tls.write_all(req.as_bytes())?;
         tls.flush()?;
-        let _ = tls.read_to_end(&mut raw_resp);
+        read_response_bounded(&mut tls)?
     } else {
-        let addr_str = format!("{host}:{port}");
+        let addr_str = format_socket_addr(&host, port);
         let addr = addr_str
             .to_socket_addrs()
             .with_context(|| format!("DNS resolution failed for {addr_str}"))?
@@ -111,8 +180,8 @@ pub fn http_request(
         let _ = tcp.set_write_timeout(Some(timeout));
         tcp.write_all(req.as_bytes())?;
         tcp.flush()?;
-        let _ = tcp.read_to_end(&mut raw_resp);
-    }
+        read_response_bounded(&mut tcp)?
+    };
 
     let sep = raw_resp
         .windows(4)
@@ -143,6 +212,7 @@ pub fn http_request(
 pub fn decode_chunked_bytes(input: &[u8]) -> String {
     let mut out = Vec::with_capacity(input.len());
     let mut pos = 0usize;
+    let mut saw_terminal_zero = false;
     while pos < input.len() {
         let Some(rel_crlf) = input[pos..].windows(2).position(|w| w == b"\r\n") else {
             break;
@@ -152,18 +222,19 @@ pub fn decode_chunked_bytes(input: &[u8]) -> String {
         let Ok(len) = usize::from_str_radix(size_hex, 16) else {
             return String::from_utf8_lossy(input).to_string();
         };
-        pos += rel_crlf + 2;
+        pos = pos.saturating_add(rel_crlf).saturating_add(2);
         if len == 0 {
+            saw_terminal_zero = true;
             break;
         }
-        let end = (pos + len).min(input.len());
+        let end = pos.saturating_add(len).min(input.len());
         out.extend_from_slice(&input[pos..end]);
         pos = end;
-        if input.get(pos..pos + 2) == Some(b"\r\n") {
-            pos += 2;
+        if input.get(pos..pos.saturating_add(2)) == Some(b"\r\n") {
+            pos = pos.saturating_add(2);
         }
     }
-    if out.is_empty() {
+    if out.is_empty() && !saw_terminal_zero {
         String::from_utf8_lossy(input).to_string()
     } else {
         String::from_utf8_lossy(&out).to_string()
@@ -186,6 +257,52 @@ mod tests {
         wire.extend_from_slice(&raw[1..]);
         wire.extend_from_slice(b"\r\n0\r\n\r\n");
         assert_eq!(decode_chunked_bytes(&wire), "你好，Nexa共享TLS客户端");
+    }
+
+    #[test]
+    fn chunked_decoder_handles_valid_empty_response() {
+        assert_eq!(decode_chunked_bytes(b"0\r\n\r\n"), "");
+    }
+
+    #[test]
+    fn http_request_rejects_crlf_injection() {
+        assert!(http_request(
+            "GET\r\nInjected: 1",
+            "http://127.0.0.1:80/ping",
+            &[],
+            None,
+            Duration::from_secs(1),
+        )
+        .is_err());
+        assert!(http_request(
+            "GET",
+            "http://127.0.0.1:80/ping\r\nX-Evil: 1",
+            &[],
+            None,
+            Duration::from_secs(1),
+        )
+        .is_err());
+        assert!(http_request(
+            "GET",
+            "http://127.0.0.1:80/ping",
+            &[("X-Test", "ok\r\nEvil: yes".into())],
+            None,
+            Duration::from_secs(1),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn parse_host_port_handles_bracketed_ipv6() {
+        assert_eq!(
+            parse_host_port("[::1]:8080", 80).unwrap(),
+            ("::1".to_string(), 8080)
+        );
+        assert_eq!(
+            parse_host_port("[::1]", 80).unwrap(),
+            ("::1".to_string(), 80)
+        );
+        assert_eq!(format_socket_addr("::1", 8080), "[::1]:8080");
     }
 
     #[test]

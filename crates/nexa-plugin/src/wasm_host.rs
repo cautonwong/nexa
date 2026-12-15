@@ -16,6 +16,7 @@ use thiserror::Error;
 use crate::Capability;
 
 pub const WASM_MAGIC: [u8; 4] = [0x00, b'a', b's', b'm'];
+const MAX_EXTRA_LOCALS: usize = 10_000;
 
 #[derive(Debug, Error)]
 pub enum WasmHostError {
@@ -78,17 +79,16 @@ pub trait WasmComponentExecutor: Send + Sync {
     ) -> Result<Value, WasmHostError>;
 }
 
-/// Validates a WASM component binary and its requested capabilities against `WasmSandboxPolicy`.
-pub fn validate_wasm_component(
+/// Validates already-read WASM component bytes and requested capabilities against `WasmSandboxPolicy`.
+pub fn validate_wasm_bytes(
     plugin_id: impl Into<String>,
     module_path: impl AsRef<Path>,
+    bytes: &[u8],
     requested_capabilities: &[Capability],
     policy: &WasmSandboxPolicy,
 ) -> Result<WasmComponentDescriptor, WasmHostError> {
     let path = module_path.as_ref().to_path_buf();
-    let bytes =
-        fs::read(&path).map_err(|e| WasmHostError::ReadFailed(path.clone(), e.to_string()))?;
-    if bytes.len() < 4 || bytes[..4] != WASM_MAGIC {
+    if bytes.get(..4) != Some(&WASM_MAGIC) {
         return Err(WasmHostError::InvalidMagic(path));
     }
     if bytes.len() > policy.max_module_bytes {
@@ -109,6 +109,19 @@ pub fn validate_wasm_component(
         size_bytes: bytes.len(),
         capabilities: requested_capabilities.to_vec(),
     })
+}
+
+/// Validates a WASM component binary and its requested capabilities against `WasmSandboxPolicy`.
+pub fn validate_wasm_component(
+    plugin_id: impl Into<String>,
+    module_path: impl AsRef<Path>,
+    requested_capabilities: &[Capability],
+    policy: &WasmSandboxPolicy,
+) -> Result<WasmComponentDescriptor, WasmHostError> {
+    let path = module_path.as_ref().to_path_buf();
+    let bytes =
+        fs::read(&path).map_err(|e| WasmHostError::ReadFailed(path.clone(), e.to_string()))?;
+    validate_wasm_bytes(plugin_id, path, &bytes, requested_capabilities, policy)
 }
 
 /// Pure-Rust fuel-metered WebAssembly MVP interpreter for sandboxed plugin execution.
@@ -247,7 +260,7 @@ fn read_leb_i32(bytes: &[u8], pos: &mut usize) -> Result<i32, WasmHostError> {
 }
 
 fn parse_wasm_module(bytes: &[u8]) -> Result<ParsedWasmModule, WasmHostError> {
-    if bytes.len() < 8 || bytes[..4] != WASM_MAGIC {
+    if bytes.len() < 8 || bytes.get(..4) != Some(&WASM_MAGIC) {
         return Err(WasmHostError::ExecutionFailed("invalid WASM header".into()));
     }
     let mut pos = 8usize;
@@ -255,26 +268,43 @@ fn parse_wasm_module(bytes: &[u8]) -> Result<ParsedWasmModule, WasmHostError> {
     let mut bodies = Vec::new();
 
     while pos < bytes.len() {
-        let section_id = bytes[pos];
-        pos += 1;
+        let section_id = *bytes
+            .get(pos)
+            .ok_or_else(|| WasmHostError::ExecutionFailed("unexpected EOF reading section id".into()))?;
+        pos = pos
+            .checked_add(1)
+            .ok_or_else(|| WasmHostError::ExecutionFailed("WASM offset overflow".into()))?;
         let section_len = read_leb_u32(bytes, &mut pos)? as usize;
-        let section_end = pos + section_len;
-        if section_end > bytes.len() {
-            return Err(WasmHostError::ExecutionFailed("truncated WASM section".into()));
-        }
+        let section_end = pos
+            .checked_add(section_len)
+            .ok_or_else(|| WasmHostError::ExecutionFailed("WASM section length overflow".into()))?;
+        let section_bytes = bytes
+            .get(pos..section_end)
+            .ok_or_else(|| WasmHostError::ExecutionFailed("truncated WASM section".into()))?;
+        let mut sec_pos = 0usize;
         match section_id {
             7 => {
                 // Export section
-                let count = read_leb_u32(bytes, &mut pos)?;
+                let count = read_leb_u32(section_bytes, &mut sec_pos)?;
                 for _ in 0..count {
-                    let name_len = read_leb_u32(bytes, &mut pos)? as usize;
-                    let name = std::str::from_utf8(&bytes[pos..pos + name_len])
+                    let name_len = read_leb_u32(section_bytes, &mut sec_pos)? as usize;
+                    let name_end = sec_pos
+                        .checked_add(name_len)
+                        .ok_or_else(|| WasmHostError::ExecutionFailed("export name length overflow".into()))?;
+                    let name_slice = section_bytes
+                        .get(sec_pos..name_end)
+                        .ok_or_else(|| WasmHostError::ExecutionFailed("truncated export name".into()))?;
+                    let name = std::str::from_utf8(name_slice)
                         .map_err(|_| WasmHostError::ExecutionFailed("invalid export UTF-8".into()))?
                         .to_string();
-                    pos += name_len;
-                    let kind = bytes[pos];
-                    pos += 1;
-                    let idx = read_leb_u32(bytes, &mut pos)? as usize;
+                    sec_pos = name_end;
+                    let kind = *section_bytes
+                        .get(sec_pos)
+                        .ok_or_else(|| WasmHostError::ExecutionFailed("truncated export kind".into()))?;
+                    sec_pos = sec_pos
+                        .checked_add(1)
+                        .ok_or_else(|| WasmHostError::ExecutionFailed("export offset overflow".into()))?;
+                    let idx = read_leb_u32(section_bytes, &mut sec_pos)? as usize;
                     if kind == 0x00 {
                         exports.insert(name, idx);
                     }
@@ -282,19 +312,38 @@ fn parse_wasm_module(bytes: &[u8]) -> Result<ParsedWasmModule, WasmHostError> {
             }
             10 => {
                 // Code section
-                let count = read_leb_u32(bytes, &mut pos)?;
+                let count = read_leb_u32(section_bytes, &mut sec_pos)?;
                 for _ in 0..count {
-                    let body_len = read_leb_u32(bytes, &mut pos)? as usize;
-                    let body_end = pos + body_len;
-                    let local_decl_count = read_leb_u32(bytes, &mut pos)?;
+                    let body_len = read_leb_u32(section_bytes, &mut sec_pos)? as usize;
+                    let body_end = sec_pos
+                        .checked_add(body_len)
+                        .ok_or_else(|| WasmHostError::ExecutionFailed("function body length overflow".into()))?;
+                    let body_slice = section_bytes
+                        .get(sec_pos..body_end)
+                        .ok_or_else(|| WasmHostError::ExecutionFailed("truncated function body".into()))?;
+                    let mut body_pos = 0usize;
+                    let local_decl_count = read_leb_u32(body_slice, &mut body_pos)?;
                     let mut extra_locals = 0usize;
                     for _ in 0..local_decl_count {
-                        let n = read_leb_u32(bytes, &mut pos)? as usize;
-                        extra_locals += n;
-                        pos += 1; // valtype
+                        let n = read_leb_u32(body_slice, &mut body_pos)? as usize;
+                        extra_locals = extra_locals
+                            .checked_add(n)
+                            .ok_or_else(|| WasmHostError::ExecutionFailed("local count overflow".into()))?;
+                        if extra_locals > MAX_EXTRA_LOCALS {
+                            return Err(WasmHostError::ExecutionFailed(format!(
+                                "excessive WASM locals ({extra_locals} > {MAX_EXTRA_LOCALS})"
+                            )));
+                        }
+                        if body_slice.get(body_pos).is_none() {
+                            return Err(WasmHostError::ExecutionFailed("truncated local valtype".into()));
+                        }
+                        body_pos += 1; // valtype
                     }
-                    bodies.push((extra_locals, bytes[pos..body_end].to_vec()));
-                    pos = body_end;
+                    let code_slice = body_slice
+                        .get(body_pos..)
+                        .ok_or_else(|| WasmHostError::ExecutionFailed("invalid function body bounds".into()))?;
+                    bodies.push((extra_locals, code_slice.to_vec()));
+                    sec_pos = body_end;
                 }
             }
             _ => {}
@@ -364,9 +413,18 @@ fn execute_wasm_body(
     memory: &mut [u8],
     max_fuel: u64,
 ) -> Result<i32, WasmHostError> {
-    let mut locals = Vec::with_capacity(args.len() + extra_locals);
+    if extra_locals > MAX_EXTRA_LOCALS {
+        return Err(WasmHostError::ExecutionFailed(format!(
+            "excessive WASM locals ({extra_locals} > {MAX_EXTRA_LOCALS})"
+        )));
+    }
+    let total_locals = args
+        .len()
+        .checked_add(extra_locals)
+        .ok_or_else(|| WasmHostError::ExecutionFailed("locals count overflow".into()))?;
+    let mut locals = Vec::with_capacity(total_locals);
     locals.extend_from_slice(args);
-    locals.resize(args.len() + extra_locals, 0i32);
+    locals.resize(total_locals, 0i32);
 
     let mut stack: Vec<i32> = Vec::new();
     let mut ctrl: Vec<ControlFrame> = Vec::new();
@@ -625,5 +683,41 @@ mod tests {
         assert!(matches!(err, WasmHostError::CapabilityDenied(Capability::WebViewEmbed)));
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn malformed_oob_and_excessive_locals_wasm_fail_cleanly_without_panic() {
+        let exec = PureRustWasmExecutor::new(WasmSandboxPolicy::default());
+
+        // Export section claiming a 50-byte name inside a 3-byte section.
+        let oob_export = [
+            0x00, b'a', b's', b'm', 0x01, 0x00, 0x00, 0x00, // header
+            0x07, 0x03, 0x01, 0x32, b'a', // export section: count=1, name_len=50, only 1 byte left
+        ];
+        assert!(matches!(
+            exec.call_i32_export(&oob_export, "a", &[]),
+            Err(WasmHostError::ExecutionFailed(_))
+        ));
+
+        // Code section claiming body_len=99 inside a 3-byte section.
+        let oob_code = [
+            0x00, b'a', b's', b'm', 0x01, 0x00, 0x00, 0x00, // header
+            0x0a, 0x03, 0x01, 0x63, 0x00, // code section: count=1, body_len=99, only 1 byte left
+        ];
+        assert!(matches!(
+            exec.call_i32_export(&oob_code, "f", &[]),
+            Err(WasmHostError::ExecutionFailed(_))
+        ));
+
+        // Code section declaring 20_000 extra locals (> 10_000 cap).
+        // 20_000 in unsigned LEB128 = 0xa0, 0x9c, 0x01
+        let excessive_locals = [
+            0x00, b'a', b's', b'm', 0x01, 0x00, 0x00, 0x00, // header
+            0x0a, 0x08, 0x01, 0x06, 0x01, 0xa0, 0x9c, 0x01, 0x7f, 0x0b,
+        ];
+        assert!(matches!(
+            exec.call_i32_export(&excessive_locals, "f", &[]),
+            Err(WasmHostError::ExecutionFailed(_))
+        ));
     }
 }

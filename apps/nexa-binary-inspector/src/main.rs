@@ -69,9 +69,9 @@ fn main() -> anyhow::Result<()> {
                 let old_path = PathBuf::from(args.get(1).context("--symbol-diff requires <old.elf> <new.elf> [top_n]")?);
                 let new_path = PathBuf::from(args.get(2).context("--symbol-diff requires <old.elf> <new.elf> [top_n]")?);
                 let top_n: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(15);
-                let old_bytes = std::fs::read(&old_path)?;
-                let new_bytes = std::fs::read(&new_path)?;
-                let report = symbol_diff::diff_elf64_symbol_sizes(&old_bytes, &new_bytes, top_n)?;
+                let old_map = mmap_view::MappedBinary::open(&old_path)?;
+                let new_map = mmap_view::MappedBinary::open(&new_path)?;
+                let report = symbol_diff::diff_elf64_symbol_sizes(old_map.as_slice(), new_map.as_slice(), top_n)?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
             }
@@ -173,9 +173,9 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "--diff" => {
-                let a = fs::read(args.get(1).context("--diff requires <file-a> <file-b>")?)?;
-                let b = fs::read(args.get(2).context("--diff requires <file-a> <file-b>")?)?;
-                let report = analysis::diff_binaries(&a, &b);
+                let a = mmap_view::MappedBinary::open(args.get(1).context("--diff requires <file-a> <file-b>")?)?;
+                let b = mmap_view::MappedBinary::open(args.get(2).context("--diff requires <file-a> <file-b>")?)?;
+                let report = analysis::diff_binaries(a.as_slice(), b.as_slice());
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
             }
@@ -460,9 +460,9 @@ fn run_binary_mcp_stdio() -> anyhow::Result<()> {
         |args| {
             let a_path = args.get("path_a").and_then(|v| v.as_str()).ok_or("missing `path_a`")?;
             let b_path = args.get("path_b").and_then(|v| v.as_str()).ok_or("missing `path_b`")?;
-            let a = fs::read(a_path).map_err(|e| e.to_string())?;
-            let b = fs::read(b_path).map_err(|e| e.to_string())?;
-            let report = analysis::diff_binaries(&a, &b);
+            let a = mmap_view::MappedBinary::open(a_path).map_err(|e| e.to_string())?;
+            let b = mmap_view::MappedBinary::open(b_path).map_err(|e| e.to_string())?;
+            let report = analysis::diff_binaries(a.as_slice(), b.as_slice());
             serde_json::to_value(report).map_err(|e| e.to_string())
         },
     );

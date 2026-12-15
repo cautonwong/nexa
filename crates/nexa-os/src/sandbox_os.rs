@@ -244,6 +244,9 @@ pub fn apply_linux_no_new_privs() -> bool {
 pub fn apply_prepared_linux_landlock(
     prepared: &PreparedLinuxLandlock,
 ) -> Result<LandlockApplyOutcome, i32> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
     const SYS_LANDLOCK_CREATE_RULESET: i64 = 444;
     const SYS_LANDLOCK_ADD_RULE: i64 = 445;
     const SYS_LANDLOCK_RESTRICT_SELF: i64 = 446;
@@ -264,6 +267,7 @@ pub fn apply_prepared_linux_landlock(
     const FS_MAKE_BLOCK: u64 = 1 << 11;
     const FS_MAKE_SYM: u64 = 1 << 12;
 
+    const ACCESS_FILE_MASK: u64 = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE;
     const ACCESS_RO: u64 = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR;
     const ACCESS_RW: u64 = ACCESS_RO
         | FS_WRITE_FILE
@@ -352,8 +356,16 @@ pub fn apply_prepared_linux_landlock(
                 skipped += 1;
                 continue;
             }
+            let is_dir = std::fs::metadata(Path::new(OsStr::from_bytes(cpath.as_bytes())))
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
+            let effective_access = if is_dir {
+                access
+            } else {
+                access & ACCESS_FILE_MASK
+            };
             let path_attr = LandlockPathBeneathAttr {
-                allowed_access: access,
+                allowed_access: effective_access,
                 parent_fd: fd,
             };
             let rc = unsafe {
@@ -479,16 +491,31 @@ pub fn attach_child_to_sandbox(child: &Child, policy: &ProcessSandboxPolicy) -> 
     {
         let abi = probe_linux_landlock_abi();
         let has_paths = !policy.read_only_paths.is_empty() || !policy.read_write_paths.is_empty();
+        let verified_no_new_privs = if cfg!(target_os = "linux") {
+            std::fs::read_to_string(format!("/proc/{}/status", child.id()))
+                .ok()
+                .map(|status| {
+                    status.lines().any(|line| {
+                        line.strip_prefix("NoNewPrivs:")
+                            .map(|v| v.trim() == "1")
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false)
+        } else {
+            false
+        };
         let report = SandboxApplyReport {
             platform: format!("{}-child-sandbox", std::env::consts::OS),
-            kernel_enforced: cfg!(target_os = "linux") && (policy.no_new_privs || abi.is_some()),
-            no_new_privs_applied: cfg!(target_os = "linux") && policy.no_new_privs,
+            kernel_enforced: verified_no_new_privs,
+            no_new_privs_applied: verified_no_new_privs,
             landlock_abi_version: abi,
             job_object_assigned: false,
             detail: format!(
-                "pid={}, no_new_privs={}, landlock_abi={:?}, landlock_paths_requested={}",
+                "pid={}, no_new_privs_requested={}, no_new_privs_verified={}, landlock_abi={:?}, landlock_paths_requested={}",
                 child.id(),
                 policy.no_new_privs,
+                verified_no_new_privs,
                 abi,
                 has_paths
             ),

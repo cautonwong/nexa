@@ -15,6 +15,8 @@ use crate::OsError;
 
 /// Maximum allowed `patch_size / target_size` ratio for publishing a delta update (30%).
 pub const DELTA_MAX_RATIO: f64 = 0.30;
+/// Maximum reconstructed binary length permitted by `apply_delta_verified` (256 MiB).
+pub const MAX_DELTA_TARGET_LEN: u64 = 256 * 1024 * 1024;
 const CHUNK_SIZE: usize = 64;
 
 /// Single binary reconstruction instruction.
@@ -190,6 +192,14 @@ pub fn apply_delta_verified(base: &[u8], patch: &NexaDeltaPatch) -> Result<Vec<u
     if patch.magic != "NXDLT1" {
         return Err(OsError::Other("invalid delta patch magic".into()));
     }
+    if patch.target_len > MAX_DELTA_TARGET_LEN {
+        return Err(OsError::Other(format!(
+            "delta target_len {} exceeds cap {MAX_DELTA_TARGET_LEN}",
+            patch.target_len
+        )));
+    }
+    let target_len = usize::try_from(patch.target_len)
+        .map_err(|_| OsError::Other("delta target_len overflow".into()))?;
     let actual_base = sha256_hex(base);
     if actual_base != patch.base_sha256 {
         return Err(OsError::Other(format!(
@@ -198,20 +208,39 @@ pub fn apply_delta_verified(base: &[u8], patch: &NexaDeltaPatch) -> Result<Vec<u
         )));
     }
 
-    let mut out = Vec::with_capacity(patch.target_len as usize);
+    let mut out = Vec::with_capacity(target_len);
     for op in &patch.ops {
         match op {
             DeltaOp::Copy { offset, len } => {
-                let start = *offset as usize;
+                let start = usize::try_from(*offset)
+                    .map_err(|_| OsError::Other("delta copy offset overflow".into()))?;
+                let copy_len = usize::try_from(*len)
+                    .map_err(|_| OsError::Other("delta copy length overflow".into()))?;
                 let end = start
-                    .checked_add(*len as usize)
+                    .checked_add(copy_len)
                     .ok_or_else(|| OsError::Other("delta copy overflow".into()))?;
                 if end > base.len() {
                     return Err(OsError::Other("delta copy out of base bounds".into()));
                 }
+                let next_len = out
+                    .len()
+                    .checked_add(copy_len)
+                    .ok_or_else(|| OsError::Other("delta output length overflow".into()))?;
+                if next_len > target_len {
+                    return Err(OsError::Other("delta output exceeds target_len".into()));
+                }
                 out.extend_from_slice(&base[start..end]);
             }
-            DeltaOp::Insert { data } => out.extend_from_slice(data),
+            DeltaOp::Insert { data } => {
+                let next_len = out
+                    .len()
+                    .checked_add(data.len())
+                    .ok_or_else(|| OsError::Other("delta output length overflow".into()))?;
+                if next_len > target_len {
+                    return Err(OsError::Other("delta output exceeds target_len".into()));
+                }
+                out.extend_from_slice(data);
+            }
         }
     }
 

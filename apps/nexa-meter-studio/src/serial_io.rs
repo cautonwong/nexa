@@ -199,12 +199,14 @@ pub fn exchange_serial_frame(cfg: &SerialPortConfig, tx: &[u8]) -> anyhow::Resul
         SerialParity::Odd => &["parenb", "parodd"],
         SerialParity::None => &["-parenb"],
     };
+    let data_bits_arg = if cfg.data_bits == 7 { "cs7" } else { "cs8" };
+    let stop_bits_arg = if cfg.stop_bits == 2 { "cstopb" } else { "-cstopb" };
     let deciseconds = ((cfg.timeout_ms / 100).clamp(1, 255)).to_string();
     let baud_str = cfg.baud_rate.to_string();
 
     let mut cmd = Command::new("stty");
     let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
-    cmd.args([flag, &cfg.port, &baud_str, "cs8", "-cstopb", "raw", "-echo"]);
+    cmd.args([flag, &cfg.port, &baud_str, data_bits_arg, stop_bits_arg, "raw", "-echo"]);
     cmd.args(parity_args);
     cmd.args(["min", "0", "time", &deciseconds]);
     let status = cmd
@@ -222,16 +224,30 @@ pub fn exchange_serial_frame(cfg: &SerialPortConfig, tx: &[u8]) -> anyhow::Resul
     dev.write_all(tx)?;
     dev.flush()?;
 
-    let mut buf = [0u8; 512];
-    let n = dev.read(&mut buf)?;
-    if n == 0 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(cfg.timeout_ms.max(50));
+    let mut acc = Vec::with_capacity(64);
+    let mut chunk = [0u8; 256];
+    while std::time::Instant::now() < deadline && acc.len() < 4096 {
+        let n = dev.read(&mut chunk)?;
+        if n == 0 {
+            if !acc.is_empty() {
+                break;
+            }
+            continue;
+        }
+        acc.extend_from_slice(&chunk[..n]);
+        if acc.contains(&0x16) {
+            break;
+        }
+    }
+    if acc.is_empty() {
         bail!(
             "serial read timeout after {}ms on {}",
             cfg.timeout_ms,
             cfg.port
         );
     }
-    Ok(buf[..n].to_vec())
+    Ok(acc)
 }
 
 /// Framed request/response exchange on Windows COM ports (`\\.\COMx`).

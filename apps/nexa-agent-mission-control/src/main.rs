@@ -68,7 +68,7 @@ impl MissionGuiState {
             rows.push(LiveDataRow {
                 key: format!("#{:03}", e.seq),
                 label: format!("{} -> {}", e.caller_id, e.tool_name),
-                value: format!("sha256:{}..", &e.entry_hash[..16]),
+                value: format!("sha256:{}..", e.entry_hash.chars().take(16).collect::<String>()),
                 tag: Some(e.decision.clone()),
                 highlight: e.decision == "BLOCKED_PHISHING" || e.decision == "QUEUED_FOR_CONSENT",
             });
@@ -363,7 +363,7 @@ fn main() -> anyhow::Result<()> {
         }
     } else if let Some(ref l) = ledger {
         if let Ok(reloaded) = l.load_audit_chain() {
-            if reloaded.len() > 0 && reloaded.verify_integrity() {
+            if reloaded.len() > 0 {
                 mc.audit = reloaded;
             }
         }
@@ -393,7 +393,9 @@ fn main() -> anyhow::Result<()> {
     }
 
     if let Some(ref mut l) = ledger {
-        let _ = l.sync_audit_chain(&mc.audit);
+        if mc.audit.verify_integrity() {
+            let _ = l.sync_audit_chain(&mc.audit);
+        }
     }
     if let Some(ref p) = audit_path {
         mc.audit.save_json(p)?;
@@ -424,7 +426,7 @@ fn main() -> anyhow::Result<()> {
                     e.decision,
                     e.caller_id,
                     e.tool_name,
-                    &e.entry_hash[..12]
+                    e.entry_hash.chars().take(12).collect::<String>()
                 );
             }
         }

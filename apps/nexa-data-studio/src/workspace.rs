@@ -19,6 +19,7 @@ use nexa_sdk::gpui_host::{
 use crate::advisor::{IndexAdviceReport, advise_query_indexes};
 use crate::engine::{
     DataStudioEngine, QueryPage, SqlRiskClass, TableSchema, classify_sql, export_csv_rfc4180,
+    quote_ident,
 };
 
 #[derive(Debug, Clone)]
@@ -69,7 +70,7 @@ impl SqlWorkspaceState {
             Some(q) => q,
             None => schema
                 .first()
-                .map(|t| format!("SELECT * FROM \"{}\" LIMIT 200", t.name))
+                .map(|t| format!("SELECT * FROM {} LIMIT 200", quote_ident(&t.name)))
                 .unwrap_or_else(|| "SELECT sqlite_version() AS version".into()),
         };
 
@@ -117,7 +118,7 @@ impl SqlWorkspaceState {
             self.source_path = Some(path.to_path_buf());
             self.schema = self.engine.introspect_schema()?;
             self.selected_table_idx = 0;
-            let sql = format!("SELECT * FROM \"{table}\" LIMIT 200");
+            let sql = format!("SELECT * FROM {} LIMIT 200", quote_ident(&table));
             let _ = self.execute_sql(&sql)?;
             Ok(format!("Imported {inserted} CSV rows into `{table}`"))
         } else {
@@ -131,7 +132,7 @@ impl SqlWorkspaceState {
             let sql = self
                 .schema
                 .first()
-                .map(|t| format!("SELECT * FROM \"{}\" LIMIT 200", t.name))
+                .map(|t| format!("SELECT * FROM {} LIMIT 200", quote_ident(&t.name)))
                 .unwrap_or_else(|| "SELECT sqlite_version() AS version".into());
             let _ = self.execute_sql(&sql)?;
             Ok(format!(
@@ -199,7 +200,7 @@ impl SqlWorkspaceState {
         self.last_error = None;
         self.push_history(&sql, affected, elapsed_ms, "APPROVED_WRITE");
         if let Some(t) = self.schema.get(self.selected_table_idx).or_else(|| self.schema.first()) {
-            let refresh_sql = format!("SELECT * FROM \"{}\" LIMIT 200", t.name);
+            let refresh_sql = format!("SELECT * FROM {} LIMIT 200", quote_ident(&t.name));
             let _ = self.execute_sql(&refresh_sql);
         } else {
             self.last_page = QueryPage {
@@ -226,7 +227,7 @@ impl SqlWorkspaceState {
         }
         self.selected_table_idx = (self.selected_table_idx + 1) % self.schema.len();
         let table_name = self.schema[self.selected_table_idx].name.clone();
-        let sql = format!("SELECT * FROM \"{table_name}\" LIMIT 200");
+        let sql = format!("SELECT * FROM {} LIMIT 200", quote_ident(&table_name));
         self.execute_sql(&sql)?;
         Ok(format!("Switched to table `{table_name}`"))
     }

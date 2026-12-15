@@ -293,11 +293,28 @@ fn parse_base_url(base_url: &str) -> Result<(bool, String, u16, String)> {
         None => (rest, ""),
     };
 
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
-            (h.to_string(), p.parse::<u16>().unwrap_or(default_port))
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6_host, rest_after)) = after_open.split_once(']') else {
+            bail!("AI base URL has unclosed IPv6 bracket in `{authority}`");
+        };
+        let port = if let Some(port_str) = rest_after.strip_prefix(':') {
+            if port_str.is_empty() || !port_str.chars().all(|c| c.is_ascii_digit()) {
+                bail!("AI base URL has invalid port `{port_str}`");
+            }
+            port_str.parse::<u16>().unwrap_or(default_port)
+        } else if rest_after.is_empty() {
+            default_port
+        } else {
+            bail!("AI base URL has unexpected authority suffix `{rest_after}`");
+        };
+        (ipv6_host.to_string(), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) if !h.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
+                (h.to_string(), p.parse::<u16>().unwrap_or(default_port))
+            }
+            _ => (authority.to_string(), default_port),
         }
-        _ => (authority.to_string(), default_port),
     };
 
     if host.is_empty() {
@@ -593,7 +610,11 @@ fn http11_request(
     json_body: Option<&str>,
 ) -> Result<String> {
     let scheme = if ep.is_tls { "https" } else { "http" };
-    let url = format!("{scheme}://{}:{}{}", ep.host, ep.port, ep.path);
+    let url = if ep.host.contains(':') && !ep.host.starts_with('[') {
+        format!("{scheme}://[{}]:{}{}", ep.host, ep.port, ep.path)
+    } else {
+        format!("{scheme}://{}:{}{}", ep.host, ep.port, ep.path)
+    };
     let mut headers: Vec<(&str, String)> = extra_headers
         .iter()
         .map(|(k, v)| (k.as_str(), v.clone()))
@@ -697,5 +718,22 @@ mod tests {
         assert_eq!(strip_json_code_fence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_bracketed_ipv6_base_urls_with_and_without_port() {
+        let ep_port =
+            parse_chat_endpoint("http://[::1]:11434/v1", AiProviderKind::OpenAiCompat).unwrap();
+        assert!(!ep_port.is_tls);
+        assert_eq!(ep_port.host, "::1");
+        assert_eq!(ep_port.port, 11434);
+        assert_eq!(ep_port.path, "/v1/chat/completions");
+
+        let ep_default =
+            parse_chat_endpoint("http://[::1]/v1", AiProviderKind::OpenAiCompat).unwrap();
+        assert!(!ep_default.is_tls);
+        assert_eq!(ep_default.host, "::1");
+        assert_eq!(ep_default.port, 80);
+        assert_eq!(ep_default.path, "/v1/chat/completions");
     }
 }

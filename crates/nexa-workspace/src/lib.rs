@@ -180,9 +180,9 @@ impl LayoutNode {
                         "split ratios must match non-empty children count".into(),
                     ));
                 }
-                if ratios.iter().any(|r| *r <= 0.0) {
+                if ratios.iter().any(|r| !r.is_finite() || *r <= 0.0) {
                     return Err(WorkspaceError::InvalidLayout(
-                        "split ratios must be strictly positive".into(),
+                        "split ratios must be finite and strictly positive".into(),
                     ));
                 }
                 for child in children {
@@ -372,16 +372,22 @@ impl WorkspacePerspective {
         let panel_id = panel_id.into();
         match placement {
             DockPlacement::Left => {
+                self.right_dock.retain(|p| p != &panel_id);
+                self.bottom_dock.retain(|p| p != &panel_id);
                 if !self.left_dock.contains(&panel_id) {
                     self.left_dock.push(panel_id);
                 }
             }
             DockPlacement::Right => {
+                self.left_dock.retain(|p| p != &panel_id);
+                self.bottom_dock.retain(|p| p != &panel_id);
                 if !self.right_dock.contains(&panel_id) {
                     self.right_dock.push(panel_id);
                 }
             }
             DockPlacement::Bottom => {
+                self.left_dock.retain(|p| p != &panel_id);
+                self.right_dock.retain(|p| p != &panel_id);
                 if !self.bottom_dock.contains(&panel_id) {
                     self.bottom_dock.push(panel_id);
                 }
@@ -437,10 +443,14 @@ struct WorkspaceSnapshot {
     perspectives: Vec<WorkspacePerspective>,
 }
 
+struct WorkspaceState {
+    active_id: String,
+    perspectives: HashMap<String, WorkspacePerspective>,
+}
+
 /// Manages active workspace layout, multi-perspective switching, and JSON persistence.
 pub struct WorkspaceManager {
-    active_id: RwLock<String>,
-    perspectives: RwLock<HashMap<String, WorkspacePerspective>>,
+    state: RwLock<WorkspaceState>,
 }
 
 impl WorkspaceManager {
@@ -450,37 +460,39 @@ impl WorkspaceManager {
         let mut perspectives = HashMap::new();
         perspectives.insert(preset.id.clone(), preset);
         Self {
-            active_id: RwLock::new(active_id),
-            perspectives: RwLock::new(perspectives),
+            state: RwLock::new(WorkspaceState {
+                active_id,
+                perspectives,
+            }),
         }
     }
 
     pub fn register_perspective(&self, perspective: WorkspacePerspective) -> Result<(), WorkspaceError> {
         perspective.validate()?;
-        self.perspectives
+        self.state
             .write()
             .expect("workspace lock poisoned")
+            .perspectives
             .insert(perspective.id.clone(), perspective);
         Ok(())
     }
 
     pub fn switch_perspective(&self, id: &str) -> Result<WorkspacePerspective, WorkspaceError> {
-        let map = self.perspectives.read().expect("workspace lock poisoned");
-        let target = map
+        let mut state = self.state.write().expect("workspace lock poisoned");
+        let target = state
+            .perspectives
             .get(id)
             .cloned()
             .ok_or_else(|| WorkspaceError::PerspectiveNotFound(id.to_string()))?;
-        drop(map);
-        *self.active_id.write().expect("workspace lock poisoned") = id.to_string();
+        state.active_id = id.to_string();
         Ok(target)
     }
 
     pub fn active_perspective(&self) -> WorkspacePerspective {
-        let id = self.active_id.read().expect("workspace lock poisoned").clone();
-        self.perspectives
-            .read()
-            .expect("workspace lock poisoned")
-            .get(&id)
+        let state = self.state.read().expect("workspace lock poisoned");
+        state
+            .perspectives
+            .get(&state.active_id)
             .cloned()
             .expect("active perspective must exist")
     }
@@ -489,9 +501,12 @@ impl WorkspaceManager {
     where
         F: FnOnce(&mut WorkspacePerspective) -> R,
     {
-        let id = self.active_id.read().expect("workspace lock poisoned").clone();
-        let mut map = self.perspectives.write().expect("workspace lock poisoned");
-        let active = map.get_mut(&id).expect("active perspective must exist");
+        let mut state = self.state.write().expect("workspace lock poisoned");
+        let active_id = state.active_id.clone();
+        let active = state
+            .perspectives
+            .get_mut(&active_id)
+            .expect("active perspective must exist");
         f(active)
     }
 
@@ -520,9 +535,10 @@ impl WorkspaceManager {
 
     pub fn list_perspectives(&self) -> Vec<WorkspacePerspective> {
         let mut items: Vec<_> = self
-            .perspectives
+            .state
             .read()
             .expect("workspace lock poisoned")
+            .perspectives
             .values()
             .cloned()
             .collect();
@@ -531,14 +547,32 @@ impl WorkspaceManager {
     }
 
     pub fn save_to_file(&self, path: &Path) -> anyhow::Result<()> {
-        let snapshot = WorkspaceSnapshot {
-            active_perspective_id: self.active_id.read().expect("workspace lock poisoned").clone(),
-            perspectives: self.list_perspectives(),
+        let snapshot = {
+            let state = self.state.read().expect("workspace lock poisoned");
+            let mut perspectives: Vec<_> = state.perspectives.values().cloned().collect();
+            perspectives.sort_by(|a, b| a.id.cmp(&b.id));
+            WorkspaceSnapshot {
+                active_perspective_id: state.active_id.clone(),
+                perspectives,
+            }
         };
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
         }
-        fs::write(path, serde_json::to_string_pretty(&snapshot)?)?;
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_name = match path.file_name().and_then(|n| n.to_str()) {
+            Some(name) => format!(".{name}.{seq}.tmp"),
+            None => format!(".workspace.{seq}.tmp"),
+        };
+        let tmp_path = path.with_file_name(tmp_name);
+        fs::write(&tmp_path, serde_json::to_string_pretty(&snapshot)?)?;
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
         Ok(())
     }
 
@@ -556,8 +590,9 @@ impl WorkspaceManager {
         if !map.contains_key(&snapshot.active_perspective_id) {
             return Err(WorkspaceError::PerspectiveNotFound(snapshot.active_perspective_id).into());
         }
-        *self.perspectives.write().expect("workspace lock poisoned") = map;
-        *self.active_id.write().expect("workspace lock poisoned") = snapshot.active_perspective_id;
+        let mut state = self.state.write().expect("workspace lock poisoned");
+        state.perspectives = map;
+        state.active_id = snapshot.active_perspective_id;
         Ok(())
     }
 }
@@ -661,20 +696,41 @@ mod tests {
 
     #[test]
     fn layout_validation_rejects_bad_split_ratios() {
-        let invalid = LayoutNode::Split {
-            axis: SplitAxis::Horizontal,
-            ratios: vec![0.0, 1.0],
-            children: vec![
-                LayoutNode::Tabs {
-                    panels: vec!["a".into()],
-                    active_index: 0,
-                },
-                LayoutNode::Tabs {
-                    panels: vec!["b".into()],
-                    active_index: 0,
-                },
-            ],
-        };
-        assert!(invalid.validate().is_err());
+        for bad_ratio in [0.0f32, -0.5, f32::NAN, f32::INFINITY] {
+            let invalid = LayoutNode::Split {
+                axis: SplitAxis::Horizontal,
+                ratios: vec![bad_ratio, 1.0],
+                children: vec![
+                    LayoutNode::Tabs {
+                        panels: vec!["a".into()],
+                        active_index: 0,
+                    },
+                    LayoutNode::Tabs {
+                        panels: vec!["b".into()],
+                        active_index: 0,
+                    },
+                ],
+            };
+            assert!(invalid.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn cross_dock_open_panel_avoids_duplicates_and_reloads_cleanly() {
+        let mgr = WorkspaceManager::with_default_archetype(AppArchetype::Workbench);
+        // "explorer" starts in left_dock; opening it in right_dock must move it without duplication.
+        mgr.open_panel("explorer", DockPlacement::Right);
+        let active = mgr.active_perspective();
+        assert!(!active.left_dock.contains(&"explorer".into()));
+        assert!(active.right_dock.contains(&"explorer".into()));
+        active.validate().unwrap();
+
+        let tmp = std::env::temp_dir().join("nexa-workspace-cross-dock-reload.json");
+        mgr.save_to_file(&tmp).unwrap();
+        let reloaded = WorkspaceManager::with_default_archetype(AppArchetype::Dashboard);
+        reloaded.load_from_file(&tmp).unwrap();
+        assert!(!reloaded.active_perspective().left_dock.contains(&"explorer".into()));
+        assert!(reloaded.active_perspective().right_dock.contains(&"explorer".into()));
+        let _ = fs::remove_file(&tmp);
     }
 }
