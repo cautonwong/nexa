@@ -43,6 +43,8 @@ jobs:
         run: cargo test --workspace
 
       - name: Verify real native GPUI desktop GUI compilation (--features gpui-host)
+        env:
+          RUSTFLAGS: "-D warnings"
         run: |
           cargo check -p nexa-meter-studio --features gpui-host
           cargo check -p nexa-data-studio --features gpui-host

@@ -246,7 +246,8 @@ fn handle_connection_inner(
     let is_admin_route = matches!(
         path,
         "/api/v1/conversations" | "/api/v1/analytics" | "/api/v1/teams" | "/api/v1/webhooks/deliveries"
-    ) || (path.starts_with("/api/v1/conversations/") && path.ends_with("/handoff"));
+    ) || (path.starts_with("/api/v1/conversations/")
+        && (path.ends_with("/handoff") || path.ends_with("/reply")));
 
     if is_admin_route && method != "OPTIONS" && !is_admin_authorized(&head, admin_token) {
         let err_body = json!({"error": "unauthorized: valid Bearer admin token required"}).to_string();
@@ -308,6 +309,52 @@ fn handle_connection_inner(
                 }
             }
         }
+        ("POST", p) if p.starts_with("/api/v1/conversations/") && p.ends_with("/reply") => {
+            match parse_conv_id(p) {
+                None => (
+                    "400 Bad Request",
+                    "application/json",
+                    json!({"error": "invalid conversation id"}).to_string(),
+                ),
+                Some(cid) => {
+                    let parsed: Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| json!({}));
+                    let text = parsed
+                        .get("body")
+                        .or_else(|| parsed.get("message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if text.is_empty() {
+                        (
+                            "400 Bad Request",
+                            "application/json",
+                            json!({"error": "body is required"}).to_string(),
+                        )
+                    } else {
+                        let is_private = parsed.get("private").and_then(Value::as_bool).unwrap_or(false);
+                        let author = parsed
+                            .get("author")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("Lin Wei");
+                        let kind = if is_private { MessageKind::PrivateNote } else { MessageKind::AgentPublic };
+                        let m = store.add_message(cid, kind, author, text)?;
+                        if !is_private {
+                            spawn_webhook_async(
+                                db_path.clone(),
+                                "message.created",
+                                json!({"conversation_id": cid, "message": m}),
+                            );
+                        }
+                        (
+                            "201 Created",
+                            "application/json",
+                            json!({"ok": true, "conversation_id": cid, "message": m}).to_string(),
+                        )
+                    }
+                }
+            }
+        }
         ("POST", "/api/v1/widget/messages") => {
             let parsed: Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| json!({}));
             let name = parsed
@@ -334,7 +381,20 @@ fn handle_connection_inner(
                         json!({"error": "unauthorized: valid X-Visitor-Token or Bearer admin token required"}).to_string(),
                     )
                 } else {
-                    let m = store.add_message(cid, MessageKind::Customer, name, msg)?;
+                    let explicit_name = parsed
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let existing_name = store
+                        .get_conversation(cid)?
+                        .map(|c| c.contact_name)
+                        .filter(|s| !s.trim().is_empty());
+                    let sender_name = explicit_name
+                        .map(str::to_string)
+                        .or(existing_name)
+                        .unwrap_or_else(|| name.to_string());
+                    let m = store.add_message(cid, MessageKind::Customer, &sender_name, msg)?;
                     spawn_webhook_async(db_path.clone(), "message.created", json!({"conversation_id": cid, "message": m}));
                     (
                         "200 OK",
@@ -781,5 +841,54 @@ mod tests {
 
         srv.shutdown();
         let _ = std::fs::remove_file(&tmp_db);
+    }
+
+    #[test]
+    fn admin_reply_route_requires_bearer_and_isolates_private_notes() {
+        let db = std::env::temp_dir().join(format!("nexa_desk_http_reply_{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&db);
+        let _store = DeskStore::open(&db).unwrap();
+        let mut srv = EmbeddedDeskServer::start(db.clone(), "127.0.0.1:0").unwrap();
+        let base = srv.base_url();
+
+        let (code, _) = http_request(
+            "POST",
+            &format!("{base}/api/v1/conversations/1/reply"),
+            &[("Content-Type", "application/json".into())],
+            Some(r#"{"body":"hi"}"#),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(code, 401);
+
+        let (code, body) = http_request(
+            "POST",
+            &format!("{base}/api/v1/conversations/1/reply"),
+            &[
+                ("Content-Type", "application/json".into()),
+                ("Authorization", format!("Bearer {}", srv.admin_token())),
+            ],
+            Some(r#"{"body":"Admin reply via API","private":false}"#),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(code, 201, "unexpected body: {body}");
+        assert!(body.contains("Admin reply via API"));
+
+        let (code, _) = http_request(
+            "POST",
+            &format!("{base}/api/v1/conversations/abc/reply"),
+            &[
+                ("Content-Type", "application/json".into()),
+                ("Authorization", format!("Bearer {}", srv.admin_token())),
+            ],
+            Some(r#"{"body":"bad id"}"#),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(code, 400);
+
+        srv.shutdown();
+        let _ = std::fs::remove_file(&db);
     }
 }

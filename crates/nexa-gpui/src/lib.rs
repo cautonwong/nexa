@@ -184,6 +184,7 @@ pub struct ShellViewModel {
     pub active_tab_index: usize,
     pub active_nav_item: String,
     pub show_inspector: bool,
+    pub show_dev_tools: bool,
     pub show_bottom_drawer: bool,
     pub is_dark: bool,
     pub pending_mcp_approval: Option<PendingMcpApproval>,
@@ -275,6 +276,7 @@ impl ShellViewModel {
             active_tab_index: 0,
             active_nav_item,
             show_inspector: true,
+            show_dev_tools: false,
             show_bottom_drawer: true,
             is_dark,
             pending_mcp_approval: None,
@@ -862,175 +864,119 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
             let collapsed = !perspective.show_sidebar;
             let active_preset_id = self.vm.presets.current().id.clone();
 
-            let nav_items: Vec<SidebarMenuItem> = perspective
-                .left_dock
-                .iter()
-                .map(|id| {
-                    let nav_id = id.clone();
-                    SidebarMenuItem::new(id.clone())
-                        .icon(IconName::LayoutDashboard)
-                        .active(self.vm.active_nav_item == *id)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.vm.active_nav_item = nav_id.clone();
-                            cx.notify();
-                        }))
-                })
-                .collect();
+            let live_snapshot = self
+                .vm
+                .live_data
+                .as_ref()
+                .and_then(|ld| ld.read().ok().map(|g| g.clone()));
+            let live_actions = live_snapshot
+                .as_ref()
+                .map(|d| d.actions.clone())
+                .unwrap_or_default();
+
+            let live_tabs = live_snapshot
+                .as_ref()
+                .map(|s| s.tab_titles.as_slice())
+                .filter(|t| !t.is_empty());
+            let nav_items: Vec<SidebarMenuItem> = if let Some(titles) = live_tabs {
+                titles
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, title)| {
+                        SidebarMenuItem::new(title.clone())
+                            .icon(IconName::LayoutDashboard)
+                            .active(self.vm.active_tab_index == idx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.vm.select_tab(idx);
+                                cx.notify();
+                            }))
+                    })
+                    .collect()
+            } else {
+                perspective
+                    .left_dock
+                    .iter()
+                    .map(|id| {
+                        let nav_id = id.clone();
+                        SidebarMenuItem::new(id.clone())
+                            .icon(IconName::LayoutDashboard)
+                            .active(self.vm.active_nav_item == *id)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.vm.active_nav_item = nav_id.clone();
+                                cx.notify();
+                            }))
+                    })
+                    .collect()
+            };
 
             let sidebar = Sidebar::new("nexa-sidebar")
                 .w_full()
                 .collapsible(SidebarCollapsible::Icon)
                 .collapsed(collapsed)
-                .header(
-                    SidebarHeader::new().child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .text_sm()
-                            .truncate()
-                            .child(self.vm.title.clone()),
-                    ),
-                )
+                .header(SidebarHeader::new().child(div().font_weight(FontWeight::SEMIBOLD).text_xs().text_color(cx.theme().muted_foreground).truncate().child("WORKSPACE")))
                 .child(SidebarMenu::new().children(nav_items));
 
-            let preset_buttons = [
-                ("meter-debug", "Meter Debug"),
-                ("stress-test", "Stress"),
-                ("packet-capture", "Capture"),
-            ];
+            let preset_buttons = [("meter-debug", "Meter Debug"), ("stress-test", "Stress"), ("packet-capture", "Capture")];
+            let mut auto_poll_btn = Button::new("toggle-auto-poll").small().label(if self.auto_poll_running { "Auto-Poll: ON (1s)" } else { "Auto-Poll: OFF" });
+            if self.auto_poll_running { auto_poll_btn = auto_poll_btn.primary(); }
+            let mut dev_toggle_btn = Button::new("toggle-dev-tools").small().label(if self.vm.show_dev_tools { "Dev ON" } else { "⋯ Dev" });
+            if self.vm.show_dev_tools { dev_toggle_btn = dev_toggle_btn.primary(); }
 
-            let mut auto_poll_btn = Button::new("toggle-auto-poll")
-                .small()
-                .label(if self.auto_poll_running {
-                    "Auto-Poll: ON (1s)"
-                } else {
-                    "Auto-Poll: OFF"
-                });
-            if self.auto_poll_running {
-                auto_poll_btn = auto_poll_btn.primary();
-            }
-
-            let topbar = h_flex()
-                .px_4()
-                .py_2()
-                .justify_between()
-                .items_center()
-                .border_b_1()
-                .border_color(cx.theme().border)
+            let topbar = h_flex().px_4().py_2().justify_between().items_center()
+                .bg(if self.vm.is_dark { rgb(0x0b0f16) } else { rgb(0xffffff) })
+                .border_b_1().border_color(cx.theme().border)
+                .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).text_sm().truncate().child(self.vm.title.clone()))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_sm()
-                                .child(format!("{} — {}", self.vm.title, self.vm.presets.current().name)),
-                        )
-                        .children(preset_buttons.into_iter().map(|(pid, label)| {
-                            let is_active = active_preset_id == pid;
-                            let pid_owned = pid.to_string();
-                            let mut btn = Button::new(SharedString::from(format!("preset-{pid}")))
-                                .small()
-                                .label(label);
-                            if is_active {
-                                btn = btn.primary();
-                            }
-                            btn.on_click(cx.listener(move |this, _, _, cx| {
-                                this.vm.apply_workspace_preset(&pid_owned);
-                                cx.notify();
-                            }))
-                        }))
-                        .child(
-                            Button::new("preset-reset")
-                                .small()
-                                .label("Reset")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.vm.reset_workspace_preset();
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(auto_poll_btn.on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_auto_poll(cx);
+                    h_flex().gap_2().flex_shrink_0().items_center()
+                        .child(Button::new("cmd-palette").small().label("⌘K").on_click(cx.listener(|this, _, _, cx| {
+                            if this.vm.palette.open { this.vm.palette.close(); } else { this.vm.open_command_palette(); }
+                            cx.notify();
                         })))
-                        .child(
-                            Button::new("open-native-file")
-                                .small()
-                                .label("Open File...")
-                                .on_click(cx.listener(|_this, _, _window, cx| {
-                                    let paths_rx = cx.prompt_for_paths(PathPromptOptions {
-                                        files: true,
-                                        directories: false,
-                                        multiple: false,
-                                        prompt: Some("Select capture / firmware / database file".into()),
-                                    });
-                                    cx.spawn(async move |weak, cx| {
-                                        if let Ok(Ok(Some(paths))) = paths_rx.await {
-                                            if let Some(first) = paths.first() {
-                                                let path_str = first.display().to_string();
-                                                let _ = weak.update(cx, |this, cx| {
-                                                    let _ = this
-                                                        .vm
-                                                        .trigger_live_action(&format!("open-file:{path_str}"));
-                                                    cx.notify();
-                                                });
-                                            }
-                                        }
-                                    })
-                                    .detach();
-                                })),
-                        )
-                        .child(
-                            Button::new("cmd-palette")
-                                .small()
-                                .label("⌘K Palette")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.vm.palette.open {
-                                        this.vm.palette.close();
-                                    } else {
-                                        this.vm.open_command_palette();
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("toggle-inspector")
-                                .small()
-                                .label("Inspector")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.vm.show_inspector = !this.vm.show_inspector;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("toggle-theme")
-                                .small()
-                                .label(if self.vm.is_dark { "Light" } else { "Dark" })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.vm.is_dark = !this.vm.is_dark;
-                                    let mode = if this.vm.is_dark {
-                                        ThemeMode::Dark
-                                    } else {
-                                        ThemeMode::Light
-                                    };
-                                    Theme::change(mode, None, cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("toggle-sidebar")
-                                .small()
-                                .label(if collapsed { "Sidebar +" } else { "Sidebar −" })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.vm.toggle_sidebar();
-                                    cx.notify();
-                                })),
-                        ),
+                        .child(Button::new("toggle-inspector").small().label(if self.vm.show_inspector { "详情" } else { "详情 +" }).on_click(cx.listener(|this, _, _, cx| {
+                            this.vm.show_inspector = !this.vm.show_inspector;
+                            cx.notify();
+                        })))
+                        .child(Button::new("toggle-theme").small().label(if self.vm.is_dark { "浅色" } else { "深色" }).on_click(cx.listener(|this, _, _, cx| {
+                            this.vm.is_dark = !this.vm.is_dark;
+                            Theme::change(if this.vm.is_dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+                            cx.notify();
+                        })))
+                        .child(Button::new("toggle-sidebar").small().label(if collapsed { "侧栏 +" } else { "侧栏" }).on_click(cx.listener(|this, _, _, cx| {
+                            this.vm.toggle_sidebar();
+                            cx.notify();
+                        })))
+                        .child(dev_toggle_btn.on_click(cx.listener(|this, _, _, cx| {
+                            this.vm.show_dev_tools = !this.vm.show_dev_tools;
+                            cx.notify();
+                        }))),
                 );
+
+            let dev_drawer = h_flex().w_full().min_w_0().flex_wrap().px_3().py(px(4.0)).gap_2().items_center()
+                .bg(if self.vm.is_dark { rgb(0x101622) } else { rgb(0xf1f5f9) })
+                .border_b_1().border_color(cx.theme().border)
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Developer:"))
+                .children(preset_buttons.into_iter().map(|(pid, label)| {
+                    let pid_owned = pid.to_string();
+                    let mut btn = Button::new(SharedString::from(format!("preset-{pid}"))).small().label(label);
+                    if active_preset_id == pid { btn = btn.primary(); }
+                    btn.on_click(cx.listener(move |this, _, _, cx| { this.vm.apply_workspace_preset(&pid_owned); cx.notify(); }))
+                }))
+                .child(Button::new("preset-reset").small().label("Reset").on_click(cx.listener(|this, _, _, cx| {
+                    this.vm.reset_workspace_preset();
+                    cx.notify();
+                })))
+                .child(auto_poll_btn.on_click(cx.listener(|this, _, _, cx| { this.toggle_auto_poll(cx); })))
+                .child(Button::new("open-native-file").small().label("Open File...").on_click(cx.listener(|_this, _, _window, cx| {
+                    let paths_rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Select capture / firmware / database file".into()) });
+                    cx.spawn(async move |weak, cx| {
+                        if let Ok(Ok(Some(paths))) = paths_rx.await {
+                            if let Some(first) = paths.first() {
+                                let path_str = first.display().to_string();
+                                let _ = weak.update(cx, |this, cx| { let _ = this.vm.trigger_live_action(&format!("open-file:{path_str}")); cx.notify(); });
+                            }
+                        }
+                    }).detach();
+                })));
 
             let tab_bar = TabBar::new("nexa-workspace-tabs")
                 .underline()
@@ -1048,15 +994,6 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     Tab::new().label(label)
                 }));
 
-            let live_snapshot = self
-                .vm
-                .live_data
-                .as_ref()
-                .and_then(|ld| ld.read().ok().map(|g| g.clone()));
-            let live_actions = live_snapshot
-                .as_ref()
-                .map(|d| d.actions.clone())
-                .unwrap_or_default();
 
             let weak_entity = cx.entity().downgrade();
             let on_select_row: archetypes::RowSelectCallback =
@@ -1145,6 +1082,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     self.vm.is_dark,
                     self.vm.show_inspector,
                     self.vm.show_bottom_drawer,
+                    self.vm.show_dev_tools,
                     Some(on_select_row),
                     Some(on_trigger_action),
                     cx,
@@ -1279,16 +1217,21 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         .child(div().flex_1().child(Input::new(&self.filter_input).small())),
                 );
 
+            let mut primary_used = false;
             let action_strip = h_flex().w_full().min_w_0().flex_wrap().px_3().py(px(6.0)).gap(px(6.0)).items_center()
-                .bg(if is_dark { rgb(0x0f1520) } else { rgb(0xf8fafc) })
+                .bg(if self.vm.is_dark { rgb(0x101622) } else { rgb(0xf8fafc) })
                 .border_b_1().border_color(cx.theme().border)
                 .children(live_actions.iter().map(|act| {
                     let action_id = act.id.clone();
                     let mut btn = Button::new(SharedString::from(format!("live-act-{}", act.id))).small().label(act.label.clone());
-                    if act.primary { btn = btn.primary(); }
+                    if act.primary && !primary_used {
+                        primary_used = true;
+                        btn = btn.primary();
+                    }
                     btn.on_click(cx.listener(move |this, _, _, cx| { let _ = this.vm.trigger_live_action(&action_id); cx.notify(); }))
                 }));
             let main_column = v_flex().flex_1().size_full().child(topbar)
+                .when(self.vm.show_dev_tools, |this| this.child(dev_drawer))
                 .child(h_flex().w_full().min_w_0().px_3().py(px(4.0)).items_center().border_b_1().border_color(cx.theme().border).child(div().min_w_0().child(tab_bar)))
                 .when(!live_actions.is_empty(), |this| this.child(action_strip))
                 .child(input_bar)
@@ -1429,6 +1372,8 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .notifications
                 .visible_toasts()
                 .into_iter()
+                .rev()
+                .take(2)
                 .cloned()
                 .collect();
             if !visible_toasts.is_empty() {

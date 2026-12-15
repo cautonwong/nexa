@@ -46,6 +46,7 @@ pub fn render_archetype_body(
     is_dark: bool,
     show_inspector: bool,
     show_bottom: bool,
+    show_dev_tools: bool,
     on_select_row: Option<RowSelectCallback>,
     on_trigger_action: Option<ActionTriggerCallback>,
     cx: &App,
@@ -58,6 +59,7 @@ pub fn render_archetype_body(
                 is_dark,
                 show_inspector,
                 show_bottom,
+                show_dev_tools,
                 on_select_row,
                 on_trigger_action,
                 cx,
@@ -845,23 +847,34 @@ fn render_contextual_inspector_card(
     code_bg: u32,
     border_col: Hsla,
     muted: Hsla,
+    show_dev_tools: bool,
 ) -> impl IntoElement {
+    let sections: Vec<_> = model
+        .sections
+        .iter()
+        .filter(|sec| {
+            show_dev_tools
+                || (!sec.title.to_uppercase().contains("GOVERNANCE")
+                    && !sec.title.to_uppercase().contains("MCP"))
+        })
+        .collect();
     v_flex()
         .p_3()
         .gap_2()
-        .rounded_sm()
+        .rounded_md()
         .border_1()
-        .border_color(rgb(0x3b82f6))
+        .border_color(border_col)
         .bg(rgb(row_bg))
         .child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .child(div().text_sm().font_weight(FontWeight::BOLD).child(model.title.clone()))
-                .child(badge("CONTEXTUAL", 0x1f6feb, 0xffffff)),
+            div()
+                .min_w_0()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate()
+                .child(model.title.clone()),
         )
-        .child(div().text_xs().text_color(muted).child(model.subtitle.clone()))
-        .children(model.sections.iter().map(|sec| {
+        .child(div().min_w_0().text_xs().text_color(muted).truncate().child(model.subtitle.clone()))
+        .children(sections.into_iter().map(|sec| {
             v_flex()
                 .gap_1()
                 .pt_1()
@@ -900,40 +913,45 @@ fn render_contextual_inspector_card(
                             .into_any_element(),
                     };
                     h_flex()
+                        .min_w_0()
+                        .gap_2()
                         .justify_between()
                         .items_center()
                         .text_xs()
-                        .child(div().text_color(muted).child(f.label.clone()))
-                        .child(val_el)
+                        .child(div().flex_shrink_0().text_color(muted).child(f.label.clone()))
+                        .child(div().min_w_0().overflow_hidden().child(val_el))
                 }))
         }))
-        .child(
-            v_flex()
-                .mt_1()
-                .p_2()
-                .gap_1()
-                .rounded_xs()
-                .border_1()
-                .border_color(border_col)
-                .bg(rgb(code_bg))
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .child(section_title("CLI EQUIVALENT (UI ON TOP, CLI UNDERNEATH)", muted))
-                        .child(
-                            Clipboard::new("copy-cli-equivalent")
-                                .value(model.cli_equivalent.clone())
-                                .label("Copy CLI"),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x7ee787))
-                        .child(format!("$ {}", model.cli_equivalent)),
-                ),
-        )
+        .when(show_dev_tools, |this| {
+            this.child(
+                v_flex()
+                    .mt_1()
+                    .p_2()
+                    .gap_1()
+                    .rounded_xs()
+                    .border_1()
+                    .border_color(border_col)
+                    .bg(rgb(code_bg))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .justify_between()
+                            .items_center()
+                            .child(section_title("CLI EQUIVALENT", muted))
+                            .child(
+                                Clipboard::new("copy-cli-equivalent")
+                                    .value(model.cli_equivalent.clone())
+                                    .label("Copy CLI"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x22c55e))
+                            .child(format!("$ {}", model.cli_equivalent)),
+                    ),
+            )
+        })
 }
 
 fn render_live_data_view(
@@ -942,14 +960,15 @@ fn render_live_data_view(
     is_dark: bool,
     show_inspector: bool,
     show_bottom: bool,
+    show_dev_tools: bool,
     on_select_row: Option<RowSelectCallback>,
     on_trigger_action: Option<ActionTriggerCallback>,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x111722 } else { 0xf8fafc };
-    let row_bg = if is_dark { 0x151d2b } else { 0xffffff };
-    let row_bg_alt = if is_dark { 0x182232 } else { 0xf1f5f9 };
-    let code_bg = if is_dark { 0x0b1019 } else { 0xeff3f8 };
+    let surface = if is_dark { 0x101622 } else { 0xf8fafc };
+    let row_bg = if is_dark { 0x141c2b } else { 0xffffff };
+    let row_bg_alt = if is_dark { 0x162032 } else { 0xf1f5f9 };
+    let code_bg = if is_dark { 0x0b0f16 } else { 0xeff3f8 };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
@@ -964,7 +983,13 @@ fn render_live_data_view(
             all_cards.push(sel);
         }
     }
-    all_cards.extend(data.inspector_cards.iter().cloned());
+    all_cards.extend(data.inspector_cards.iter().filter(|c| {
+        if show_dev_tools {
+            return true;
+        }
+        let up = c.title.to_uppercase();
+        !up.contains("MCP") && !up.contains("GOVERNANCE") && !up.contains("CLI EQUIVALENT")
+    }).cloned());
 
     let mut center_col = v_flex()
         .flex_1()
@@ -997,7 +1022,7 @@ fn render_live_data_view(
     if !is_workspace_tabs && active_tab_index == 1 && (!all_cards.is_empty() || data.contextual_inspector.is_some()) {
         if let Some(ref model) = data.contextual_inspector {
             center_col = center_col.child(render_contextual_inspector_card(
-                model, row_bg, code_bg, border_col, muted,
+                model, row_bg, code_bg, border_col, muted, show_dev_tools,
             ));
         }
         center_col = center_col.children(all_cards.iter().map(|card| {
@@ -1035,7 +1060,7 @@ fn render_live_data_view(
                 .child(line.clone())
         }));
     } else {
-        if !data.chart_points.is_empty() {
+        if data.chart_points.len() >= 2 && data.chart_points.iter().any(|p| p.value.abs() > 1e-6) {
             let pts: Vec<LiveChartPoint> = data.chart_points.clone();
             let chart_title = data
                 .chart_title
@@ -1063,11 +1088,16 @@ fn render_live_data_view(
                     .bg(rgb(row_bg))
                     .child(
                         h_flex()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_2()
                             .justify_between()
                             .items_center()
-                            .child(section_title(chart_title, muted))
+                            .child(div().min_w_0().truncate().child(section_title(chart_title, muted)))
                             .child(
                                 h_flex()
+                                    .min_w_0()
+                                    .flex_wrap()
                                     .gap_2()
                                     .items_center()
                                     .when_some(data.waveform_summary.clone(), |this, summary| {
@@ -1121,9 +1151,7 @@ fn render_live_data_view(
                         let (idx, ref row) = owned_rows[display_pos];
                         let is_selected = selected_row == Some(idx);
                         let bg = if is_selected {
-                            if is_dark { 0x17253d } else { 0xdbeafe }
-                        } else if row.highlight {
-                            if is_dark { 0x2b2111 } else { 0xfff8c5 }
+                            if is_dark { 0x1b2638 } else { 0xdbeafe }
                         } else if display_pos % 2 == 1 {
                             row_bg_alt
                         } else {
@@ -1132,7 +1160,7 @@ fn render_live_data_view(
                         let accent = if is_selected {
                             0x3b82f6
                         } else if row.highlight {
-                            0xd29922
+                            0xf59e0b
                         } else {
                             bg
                         };
@@ -1141,38 +1169,32 @@ fn render_live_data_view(
                             .id(SharedString::from(format!("live-row-{idx}")))
                             .cursor_pointer()
                             .w_full()
+                            .h(px(42.0))
                             .min_w_0()
-                            .mb(px(4.0))
                             .px_3()
-                            .py(px(7.0))
                             .gap_3()
-                            .justify_between()
                             .items_center()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(if is_selected { rgb(0x38bdf8).into() } else { border_col })
+                            .overflow_hidden()
+                            .border_b_1()
+                            .border_color(border_col)
                             .bg(rgb(bg))
-                            .hover(move |s| s.bg(rgb(if is_dark { 0x1e293b } else { 0xf1f5f9 })))
-                            .child(
-                                h_flex().min_w_0().flex_1().gap_2().items_center().overflow_hidden()
-                                    .child(div().w(px(3.0)).h(px(16.0)).flex_shrink_0().rounded_xs().bg(rgb(accent)))
-                                    .child(div().text_xs().flex_shrink_0().text_color(rgb(0x38bdf8)).child(row.key.clone()))
-                                    .child(div().text_sm().min_w_0().font_weight(FontWeight::MEDIUM).child(row.label.clone())),
-                            )
-                            .child(
-                                h_flex().gap_2().flex_shrink_0().items_center()
-                                    .child(div().text_xs().text_color(muted).child(row.value.clone()))
-                                    .when_some(row.tag.clone(), |this, t| {
-                                        let (tbg, tfg) = if t.contains("ALARM") || t.contains("SPIKE") || t.contains("ERROR") || t.contains("BREACH") {
-                                            (0x450a0a, 0xfca5a5)
-                                        } else if row.highlight || t.contains("WARN") {
-                                            (0x451a03, 0xfcd34d)
-                                        } else {
-                                            (0x1e293b, 0xcbd5e1)
-                                        };
-                                        this.child(badge(t, tbg, tfg))
-                                    }),
-                            );
+                            .hover(move |s| s.bg(rgb(if is_dark { 0x1b2638 } else { 0xf1f5f9 })))
+                            .child(div().w(px(2.0)).h(px(22.0)).flex_shrink_0().rounded_xs().bg(rgb(accent)))
+                            .child(div().w(px(64.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(rgb(0x60a5fa)).child(row.key.clone()))
+                            .child(div().flex_1().min_w_0().overflow_hidden().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
+                            .child(div().w(px(148.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(muted).child(row.value.clone()))
+                            .when_some(row.tag.clone(), |this, t| {
+                                let (tbg, tfg) = if t.contains("ALARM") || t.contains("SPIKE") || t.contains("ERROR") || t.contains("BREACH") {
+                                    (0x3f1519, 0xef4444)
+                                } else if row.highlight || t.contains("WARN") || t.contains("RISK") {
+                                    (0x3a2810, 0xf59e0b)
+                                } else if t.contains("OK") || t.contains("MET") || t.contains("PASS") || t.contains("RESOLVED") {
+                                    (0x103020, 0x22c55e)
+                                } else {
+                                    (0x1b2638, 0x9aa7b8)
+                                };
+                                this.child(div().flex_shrink_0().overflow_hidden().child(badge(t, tbg, tfg)))
+                            });
                         if let Some(cb) = cb {
                             row_el = row_el.on_click(move |_ev, window, cx| {
                                 cb(idx, window, cx);
@@ -1229,7 +1251,7 @@ fn render_live_data_view(
 
         if let Some(ref model) = data.contextual_inspector {
             inspector = inspector.child(render_contextual_inspector_card(
-                model, row_bg, code_bg, border_col, muted,
+                model, row_bg, code_bg, border_col, muted, show_dev_tools,
             ));
         }
 
@@ -1242,14 +1264,14 @@ fn render_live_data_view(
                 .border_color(border_col)
                 .bg(rgb(row_bg))
                 .child(
-                    h_flex().gap_2().justify_between().items_center()
-                        .child(section_title(card.title.clone(), muted))
-                        .child(badge(card.badge.clone(), if is_dark { 0x1e3a5f } else { 0xdbeafe }, if is_dark { 0x93c5fd } else { 0x1e40af })),
+                    h_flex().min_w_0().gap_2().justify_between().items_center()
+                        .child(div().min_w_0().truncate().child(section_title(card.title.clone(), muted)))
+                        .child(div().flex_shrink_0().child(badge(card.badge.clone(), if is_dark { 0x1b2638 } else { 0xdbeafe }, if is_dark { 0x9aa7b8 } else { 0x1e40af }))),
                 )
                 .children(card.rows.iter().map(|(k, v)| {
-                    h_flex().gap_3().justify_between().text_xs()
+                    h_flex().min_w_0().gap_2().justify_between().text_xs()
                         .child(div().text_color(muted).flex_shrink_0().child(k.clone()))
-                        .child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(v.clone()))
+                        .child(div().min_w_0().overflow_hidden().truncate().font_weight(FontWeight::MEDIUM).child(v.clone()))
                 }))
         }));
 

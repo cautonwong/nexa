@@ -126,16 +126,21 @@ impl DeskWorkspace {
     }
 
     pub fn active_conversation_id(&mut self) -> Result<i64> {
-        let convs = self.store.list_conversations(self.active_filter, &self.search_query)?;
         if let Some(id) = self.selected_conv_id {
-            if convs.iter().any(|c| c.id == id) {
+            if self.store.get_conversation(id)?.is_some() {
                 return Ok(id);
             }
         }
-        let fallback = convs
+        let convs = self.store.list_conversations(self.active_filter, &self.search_query)?;
+        if let Some(first) = convs.first() {
+            self.selected_conv_id = Some(first.id);
+            return Ok(first.id);
+        }
+        let all = self.store.list_conversations(InboxFilter::All, "")?;
+        let fallback = all
             .first()
             .map(|c| c.id)
-            .ok_or_else(|| anyhow!("no conversations in current filter"))?;
+            .ok_or_else(|| anyhow!("no conversations in inbox"))?;
         self.selected_conv_id = Some(fallback);
         Ok(fallback)
     }
@@ -476,17 +481,17 @@ impl DeskWorkspace {
                 LiveActionSpec {
                     id: "filter_all".into(),
                     label: "📥 全部".into(),
-                    primary: self.active_filter == InboxFilter::All,
+                    primary: false,
                 },
                 LiveActionSpec {
                     id: "filter_open".into(),
                     label: "🟢 Open".into(),
-                    primary: self.active_filter == InboxFilter::Open,
+                    primary: false,
                 },
                 LiveActionSpec {
                     id: "filter_sla".into(),
                     label: "🔴 SLA告警".into(),
-                    primary: self.active_filter == InboxFilter::SlaAlert,
+                    primary: false,
                 },
                 LiveActionSpec {
                     id: "next_ticket".into(),
@@ -634,5 +639,34 @@ pub fn normalize_db_path(custom: Option<&Path>) -> PathBuf {
     match custom {
         Some(p) => p.to_path_buf(),
         None => default_state_paths().0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_reply_works_with_non_matching_filter_text() {
+        let dir = std::env::temp_dir();
+        let db = dir.join(format!("nexa_desk_reply_flt_{}.sqlite", std::process::id()));
+        let vault = dir.join(format!("nexa_desk_reply_flt_{}.vault", std::process::id()));
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&vault);
+        let mut ws = DeskWorkspace::open(
+            db.clone(),
+            vault.clone(),
+            AiConfig::default(),
+            "http://127.0.0.1:8787".into(),
+        )
+        .unwrap();
+        ws.selected_conv_id = Some(1);
+        ws.search_query = "QA public reply from GUI".into();
+        let msg = ws.send_reply("QA public reply from GUI", false).unwrap();
+        assert!(msg.contains("Ticket #1"), "unexpected: {msg}");
+        let note = ws.send_reply("Internal QA note", true).unwrap();
+        assert!(note.contains("Ticket #1"), "unexpected: {note}");
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&vault);
     }
 }

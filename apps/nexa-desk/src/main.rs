@@ -334,7 +334,11 @@ fn main() -> Result<()> {
                 guard.ai_config.set_base_url(target);
                 let _ = guard.refresh_models();
             }
-            guard.search_query = live.filter_query.trim().to_string();
+            let input_text = live.filter_query.trim().to_string();
+            let is_reply_action = matches!(action_id, "reply_public" | "reply_note");
+            if !is_reply_action {
+                guard.search_query = input_text.clone();
+            }
 
             let msg = match action_id {
                 "filter_all" => {
@@ -353,12 +357,14 @@ fn main() -> Result<()> {
                     .select_next_conversation()
                     .map_err(|e| e.to_string())?,
                 "reply_public" => {
-                    let q = guard.search_query.clone();
-                    guard.send_reply(&q, false).map_err(|e| e.to_string())?
+                    let res = guard.send_reply(&input_text, false).map_err(|e| e.to_string())?;
+                    guard.search_query.clear();
+                    res
                 }
                 "reply_note" => {
-                    let q = guard.search_query.clone();
-                    guard.send_reply(&q, true).map_err(|e| e.to_string())?
+                    let res = guard.send_reply(&input_text, true).map_err(|e| e.to_string())?;
+                    guard.search_query.clear();
+                    res
                 }
                 "copilot_draft" => guard.run_copilot_draft().map_err(|e| e.to_string())?,
                 "copilot_summary" => guard.run_copilot_summary().map_err(|e| e.to_string())?,

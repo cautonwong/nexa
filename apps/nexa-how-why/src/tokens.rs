@@ -194,6 +194,7 @@ impl TokenLedger {
         self.snapshot.session_queries += 1;
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record_llm_call(
         &mut self,
         prompt_tokens: usize,
