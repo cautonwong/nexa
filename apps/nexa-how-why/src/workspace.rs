@@ -786,7 +786,7 @@ impl HowWhyWorkspaceState {
                     primary: false,
                 },
             ],
-            filter_query: rep.query.clone(),
+            filter_query: if self.active_mode == QueryMode::Arch { String::new() } else { rep.query.clone() },
             chart_title,
             chart_badge,
             waveform_summary: Some(format!(
@@ -1052,6 +1052,9 @@ impl MultiWorkspaceHub {
 
     /// Creates a new independent workspace tab (`+` button) inheriting current AI config.
     pub fn add_workspace(&mut self, repo_root: PathBuf) -> Result<String> {
+        if !repo_root.exists() {
+            anyhow::bail!("repository path does not exist: {}", repo_root.display());
+        }
         let ai_cfg = self.active().ai_config.clone();
         let api_key = self.active().api_key.clone();
         let mut ws = HowWhyWorkspaceState::initialize(
@@ -1182,27 +1185,27 @@ impl MultiWorkspaceHub {
             },
             LiveActionSpec {
                 id: "ask_arch".into(),
-                label: "🕸️ /arch C/C++".into(),
+                label: "🕸️ /arch".into(),
                 primary: self.active().active_mode == QueryMode::Arch,
             },
             LiveActionSpec {
                 id: "new_workspace".into(),
-                label: "➕ 新建Workspace".into(),
+                label: "➕ 新建WS".into(),
                 primary: false,
             },
             LiveActionSpec {
                 id: "next_workspace".into(),
-                label: format!("🔀 切换WS ({}/{total_ws})", self.active_idx + 1),
+                label: format!("🔀 WS {}/{total_ws}", self.active_idx + 1),
                 primary: false,
             },
             LiveActionSpec {
                 id: "select_repo".into(),
-                label: "📂 选代码库".into(),
+                label: "📂 换库".into(),
                 primary: false,
             },
             LiveActionSpec {
                 id: "fetch_models".into(),
-                label: "🔄 拉取模型清单".into(),
+                label: "🔄 模型".into(),
                 primary: false,
             },
             LiveActionSpec {

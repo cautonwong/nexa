@@ -474,7 +474,7 @@ pub fn enrich_report_with_ai(
         .raw_context_tokens
         .saturating_sub(report.pruned_context_tokens)
         .saturating_add((cache_read_tokens * 9) / 10);
-    ledger.record_llm_call(prompt_tokens, completion_tokens, pruned_saved);
+    ledger.record_llm_call_with_cache(prompt_tokens, completion_tokens, pruned_saved, cache_read_tokens);
 
     let cleaned_json = strip_json_code_fence(&content);
     if let Ok(delta) = serde_json::from_str::<serde_json::Value>(cleaned_json) {

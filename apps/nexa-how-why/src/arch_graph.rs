@@ -630,30 +630,44 @@ pub fn render_arch_graph_svg(
     let ok_icon = icons.resolve("check-circle");
 
     let mut svg = String::new();
+    let score_color = if report.health_score >= 80 {
+        "#34d399"
+    } else if report.health_score >= 50 {
+        "#fbbf24"
+    } else {
+        "#f87171"
+    };
+    let clipped_badge: String = token_badge.chars().take(44).collect();
     svg.push_str(&format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
 <defs>
-  <marker id="arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-    <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/>
+  <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stop-color="#090d16"/>
+    <stop offset="100%" stop-color="#0f172a"/>
+  </linearGradient>
+  <marker id="arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
   </marker>
-  <marker id="arrow-dip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-    <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/>
+  <marker id="arrow-dip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
   </marker>
-  <marker id="arrow-viol" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
-    <path d="M 0 1 L 10 5 L 0 9 z" fill="#f85149"/>
+  <marker id="arrow-viol" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/>
   </marker>
 </defs>
-<rect width="{width}" height="{height}" fill="#0d1117" rx="14"/>
-<rect x="24" y="18" width="1232" height="72" fill="#161b22" stroke="#30363d" rx="10"/>"##
+<rect width="{width}" height="{height}" fill="url(#bg-grad)" rx="16"/>
+<rect x="24" y="18" width="1232" height="76" fill="#111827" stroke="#243044" stroke-width="1.2" rx="12"/>"##
     ));
 
     svg.push_str(&format!(
-        r##"<g transform="translate(42,36) scale(1.2)" stroke="#58a6ff" fill="none" stroke-width="2">{}</g>
-<text x="84" y="50" fill="#f0f6fc" font-family="sans-serif" font-size="19" font-weight="bold">Nexa /arch — C/C++ DDD &amp; Clean Architecture Dependency Graph (Score {}/100)</text>
-<text x="84" y="73" fill="#8b949e" font-family="monospace" font-size="12">Files: {} · Modules: {} · DIP Interfaces: {} · Violations: {} · {:.1} ms</text>
-<rect x="810" y="32" width="430" height="44" fill="#1f2937" stroke="#f59e0b" rx="8"/>
-<g transform="translate(824,42) scale(0.95)" stroke="#f59e0b" fill="none" stroke-width="2">{}</g>
-<text x="856" y="59" fill="#fde68a" font-family="monospace" font-size="12">{}</text>"##,
+        r##"<g transform="translate(42,38) scale(1.15)" stroke="#38bdf8" fill="none" stroke-width="2">{}</g>
+<text x="82" y="49" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">Nexa /arch — C/C++ Clean Architecture Graph</text>
+<rect x="520" y="30" width="124" height="26" fill="#1e293b" stroke="{score_color}" stroke-width="1.2" rx="13"/>
+<text x="582" y="47" text-anchor="middle" fill="{score_color}" font-family="monospace" font-size="12" font-weight="bold">Score {}/100</text>
+<text x="82" y="75" fill="#94a3b8" font-family="monospace" font-size="12">Files: {} · Modules: {} · DIP Interfaces: {} · Violations: {} · {:.1} ms</text>
+<rect x="850" y="32" width="388" height="46" fill="#172033" stroke="#f59e0b" stroke-opacity="0.7" rx="10"/>
+<g transform="translate(864,43) scale(0.9)" stroke="#fbbf24" fill="none" stroke-width="2">{}</g>
+<text x="894" y="60" fill="#fde68a" font-family="monospace" font-size="11.5">{}</text>"##,
         strip_svg_wrapper(&net_icon.svg_markup),
         report.health_score,
         report.scanned_cpp_files,
@@ -662,22 +676,23 @@ pub fn render_arch_graph_svg(
         report.violations.len(),
         report.elapsed_ms,
         strip_svg_wrapper(&coins_icon.svg_markup),
-        escape_xml(token_badge),
+        escape_xml(&clipped_badge),
     ));
 
     // 4 Clean Architecture Swimlanes (Domain -> App/Port -> Adapter/BSP -> Composition/External)
     let lanes: [(&str, usize, &str); 4] = [
-        ("RING 0 · DOMAIN (CORE)", 24, "#58a6ff"),
-        ("RING 1 · APP & PORTS", 336, "#a371f7"),
-        ("RING 2 · ADAPTERS / BSP", 648, "#d29922"),
-        ("RING 3 · MAIN & VENDOR", 960, "#8b949e"),
+        ("RING 0 · DOMAIN (CORE)", 24, "#38bdf8"),
+        ("RING 1 · APP & PORTS", 336, "#a78bfa"),
+        ("RING 2 · ADAPTERS / BSP", 648, "#fbbf24"),
+        ("RING 3 · MAIN & VENDOR", 960, "#94a3b8"),
     ];
     for (title, lx, color) in lanes {
         svg.push_str(&format!(
-            r##"<rect x="{lx}" y="106" width="296" height="{lane_height}" fill="#161b22" stroke="#30363d" rx="10"/>
-<rect x="{lx}" y="106" width="296" height="32" fill="#1c2128" stroke="{color}" rx="10"/>
-<text x="{}" y="127" fill="{color}" font-family="monospace" font-size="12" font-weight="bold">{title}</text>"##,
-            lx + 14
+            r##"<rect x="{lx}" y="110" width="296" height="{lane_height}" fill="#111827" stroke="#243044" rx="12"/>
+<rect x="{lx}" y="110" width="296" height="32" fill="#172033" stroke="{color}" stroke-opacity="0.6" rx="12"/>
+<text x="{}" y="131" fill="{color}" font-family="monospace" font-size="11.5" font-weight="bold">{}</text>"##,
+            lx + 14,
+            escape_xml(title),
         ));
     }
 
@@ -744,6 +759,11 @@ pub fn render_arch_graph_svg(
         EdgeKind::Violation => 2,
     });
 
+    let violation_edge_count = ordered_edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Violation)
+        .count();
+    let show_edge_labels = violation_edge_count <= 8;
     for (idx, e) in ordered_edges.iter().enumerate() {
         let (Some(&(sx, sy, sw, sh)), Some(&(tx, ty, tw, th))) =
             (node_pos.get(&e.from_module), node_pos.get(&e.to_module))
@@ -771,18 +791,18 @@ pub fn render_arch_graph_svg(
             r##"<path d="M {x1} {y1} Q {cx} {cy} {x2} {y2}" fill="none" stroke="{color}" stroke-width="{width_px}" stroke-dasharray="{dash}" marker-end="{marker}"/>"##
         ));
 
-        if e.kind == EdgeKind::Violation {
+        if e.kind == EdgeKind::Violation && show_edge_labels {
             let label = e.rule_id.as_deref().unwrap_or("VIOLATION");
             svg.push_str(&format!(
-                r##"<rect x="{}" y="{}" width="142" height="20" fill="#490202" stroke="#f85149" rx="4"/>
-<text x="{}" y="{}" fill="#ffdcd7" font-family="monospace" font-size="10" font-weight="bold">! {}</text>"##,
+                r##"<rect x="{}" y="{}" width="142" height="20" fill="#450a0a" stroke="#f87171" rx="5"/>
+<text x="{}" y="{}" fill="#fecaca" font-family="monospace" font-size="10" font-weight="bold">! {}</text>"##,
                 cx - 71,
                 cy - 12,
                 cx - 63,
                 cy + 2,
                 escape_xml(label)
             ));
-        } else if e.kind == EdgeKind::ConsumerInterfaceImpl {
+        } else if e.kind == EdgeKind::ConsumerInterfaceImpl && show_edge_labels {
             svg.push_str(&format!(
                 r##"<rect x="{}" y="{}" width="92" height="18" fill="#0f2d1a" stroke="#3fb950" rx="4"/>
 <text x="{}" y="{}" fill="#aff5b4" font-family="monospace" font-size="10">DIP impl</text>"##,
@@ -815,7 +835,7 @@ pub fn render_arch_graph_svg(
                 "[{}] {}:{} | {} -> {} | {}",
                 v.rule_id, v.file, v.line, v.from_module, v.to_module, v.message
             );
-            let clipped: String = line_txt.chars().take(145).collect();
+            let clipped: String = line_txt.chars().take(122).collect();
             svg.push_str(&format!(
                 r##"<text x="42" y="{vy}" fill="#ffdcd7" font-family="monospace" font-size="11">{}</text>"##,
                 escape_xml(&clipped)
@@ -1015,7 +1035,15 @@ fn check_six_walls_purity(
             }
             if in_struct && t.contains('}') {
                 let tail = t.trim_end_matches(';').trim();
-                let exempt = is_exempt_value_type(&struct_name) || is_exempt_value_type(tail) || has_fn_ptr;
+                let alias = tail.rsplit('}').next().unwrap_or("").trim();
+                let display_name = if !struct_name.is_empty() && struct_name != "{" {
+                    struct_name.as_str()
+                } else if !alias.is_empty() {
+                    alias
+                } else {
+                    "<anonymous>"
+                };
+                let exempt = is_exempt_value_type(display_name) || is_exempt_value_type(tail) || has_fn_ptr;
                 if !exempt {
                     violations.push(ArchViolation {
                         rule_id: "ENCAPSULATION_OR_ALLOC".into(),
@@ -1025,7 +1053,7 @@ fn check_six_walls_purity(
                         file: rel.to_string(),
                         line: struct_line,
                         message: format!(
-                            "Core header `{rel}` exposes mutable struct `{struct_name}` body (not Opaque Pointer)"
+                            "Core header `{rel}` exposes mutable struct `{display_name}` body (not Opaque Pointer)"
                         ),
                         fix_hint: "Expose only `typedef struct foo_ctx foo_ctx_t;` in `.h` and move fields into `.c` (or suffix value types with `_cfg_t` / `_ops_t`).".into(),
                     });
@@ -1251,5 +1279,43 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exported_svg_has_no_unescaped_ampersands() {
+        let rep = ArchGraphReport {
+            repo_path: "repo & docs".into(),
+            elapsed_ms: 1.2,
+            custom_config_loaded: false,
+            scanned_cpp_files: 3,
+            health_score: 92,
+            modules: vec![],
+            edges: vec![],
+            violations: vec![],
+            consumer_interface_count: 1,
+            violation_counts_by_rule: vec![],
+            pruned_context_tokens: 0,
+            pruned_context: String::new(),
+        };
+        let icons = IconRegistry::with_builtin_icons();
+        let svg = render_arch_graph_svg(&rep, &icons, "0 tok & 100% saved <fast>");
+        assert!(svg.contains("RING 1 · APP &amp; PORTS"));
+        assert!(svg.contains("RING 3 · MAIN &amp; VENDOR"));
+        let bytes = svg.as_bytes();
+        for i in 0..bytes.len() {
+            if bytes[i] == b'&' {
+                let tail = &svg[i..];
+                assert!(
+                    tail.starts_with("&amp;")
+                        || tail.starts_with("&lt;")
+                        || tail.starts_with("&gt;")
+                        || tail.starts_with("&quot;")
+                        || tail.starts_with("&apos;")
+                        || tail.starts_with("&#"),
+                    "found unescaped ampersand near: {}",
+                    &tail[..tail.len().min(32)]
+                );
+            }
+        }
     }
 }

@@ -39,11 +39,14 @@ impl Default for TokenBudgetConfig {
 pub struct TokenUsageSnapshot {
     pub last_prompt_tokens: usize,
     pub last_completion_tokens: usize,
+    pub last_cache_read_tokens: usize,
     pub last_saved_tokens: usize,
     pub last_from_cache: bool,
     pub last_local_only: bool,
     pub session_prompt_tokens: usize,
     pub session_completion_tokens: usize,
+    pub total_tokens: usize,
+    pub session_cache_read_tokens: usize,
     pub session_saved_tokens: usize,
     pub session_cache_hits: usize,
     pub session_queries: usize,
@@ -76,6 +79,14 @@ impl TokenUsageSnapshot {
             format!("🪙 {total} tok · CACHE HIT (0 tok) · SAVED {pct:.0}%")
         } else if self.last_local_only {
             format!("🪙 {total} tok · LOCAL INSTANT (0 tok) · SAVED {pct:.0}%")
+        } else if self.last_cache_read_tokens > 0 {
+            format!(
+                "🪙 {} in / {} out · CACHE READ {} · SAVED {pct:.0}% (${:.4})",
+                self.last_prompt_tokens,
+                self.last_completion_tokens,
+                self.last_cache_read_tokens,
+                self.estimated_cost_usd
+            )
         } else {
             format!(
                 "🪙 {} in / {} out · TOTAL {total} · SAVED {pct:.0}% (${:.4})",
@@ -189,8 +200,19 @@ impl TokenLedger {
         completion_tokens: usize,
         pruned_saved_tokens: usize,
     ) {
+        self.record_llm_call_with_cache(prompt_tokens, completion_tokens, pruned_saved_tokens, 0);
+    }
+
+    pub fn record_llm_call_with_cache(
+        &mut self,
+        prompt_tokens: usize,
+        completion_tokens: usize,
+        pruned_saved_tokens: usize,
+        cache_read_tokens: usize,
+    ) {
         self.snapshot.last_prompt_tokens = prompt_tokens;
         self.snapshot.last_completion_tokens = completion_tokens;
+        self.snapshot.last_cache_read_tokens = cache_read_tokens;
         self.snapshot.last_saved_tokens = pruned_saved_tokens;
         self.snapshot.last_from_cache = false;
         self.snapshot.last_local_only = false;
@@ -202,6 +224,11 @@ impl TokenLedger {
             .snapshot
             .session_completion_tokens
             .saturating_add(completion_tokens);
+        self.snapshot.total_tokens = self.snapshot.session_total_tokens();
+        self.snapshot.session_cache_read_tokens = self
+            .snapshot
+            .session_cache_read_tokens
+            .saturating_add(cache_read_tokens);
         self.snapshot.session_saved_tokens = self
             .snapshot
             .session_saved_tokens
@@ -234,5 +261,16 @@ mod tests {
         assert_eq!(ledger.snapshot.session_total_tokens(), 460);
         assert!(ledger.snapshot.savings_ratio_pct() >= 75.0);
         assert!(ledger.snapshot.badge_text().contains("320 in / 140 out"));
+    }
+
+    #[test]
+    fn records_cache_read_and_total_tokens_in_badge() {
+        let mut ledger = TokenLedger::new(TokenBudgetConfig::default());
+        ledger.record_llm_call_with_cache(1200, 350, 500, 900);
+        assert_eq!(ledger.snapshot.total_tokens, 1550);
+        assert_eq!(ledger.snapshot.last_cache_read_tokens, 900);
+        assert_eq!(ledger.snapshot.session_cache_read_tokens, 900);
+        let badge = ledger.snapshot.badge_text();
+        assert!(badge.contains("CACHE READ 900"), "unexpected badge: {badge}");
     }
 }

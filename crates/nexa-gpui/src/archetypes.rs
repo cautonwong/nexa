@@ -946,18 +946,18 @@ fn render_live_data_view(
     on_trigger_action: Option<ActionTriggerCallback>,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
-    let row_bg = if is_dark { 0x0d1117 } else { 0xffffff };
-    let row_bg_alt = if is_dark { 0x111722 } else { 0xf8fafc };
-    let code_bg = if is_dark { 0x0b0f15 } else { 0xeff3f8 };
+    let surface = if is_dark { 0x111722 } else { 0xf8fafc };
+    let row_bg = if is_dark { 0x151d2b } else { 0xffffff };
+    let row_bg_alt = if is_dark { 0x182232 } else { 0xf1f5f9 };
+    let code_bg = if is_dark { 0x0b1019 } else { 0xeff3f8 };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
     let filtered = data.filtered_rows();
     let total_rows = data.rows.len();
     let visible_rows = filtered.len();
-    let hint_bg = if is_dark { 0x21262d } else { 0xe2e8f0 };
-    let hint_fg = if is_dark { 0xc9d1d9 } else { 0x334155 };
+    let hint_bg = if is_dark { 0x1e293b } else { 0xe2e8f0 };
+    let hint_fg = if is_dark { 0x94a3b8 } else { 0x334155 };
     let mut all_cards = Vec::new();
     if data.contextual_inspector.is_none() {
         if let Some(sel) = data.selected_row_card() {
@@ -970,31 +970,31 @@ fn render_live_data_view(
         .flex_1()
         .p_3()
         .gap_2()
-        .rounded_md()
+        .rounded_lg()
         .border_1()
         .border_color(border_col)
         .bg(rgb(surface))
         .overflow_hidden()
         .child(
             h_flex()
+                .min_w_0()
+                .flex_wrap()
+                .gap_2()
                 .justify_between()
                 .items_center()
-                .child(section_title(data.header_subtitle.clone(), muted))
+                .child(div().min_w_0().child(section_title(data.header_subtitle.clone(), muted)))
                 .child(
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(badge(
-                            format!("Showing {visible_rows} / {total_rows} · Click Row to Inspect"),
-                            hint_bg,
-                            hint_fg,
-                        ))
+                        .child(badge(format!("{visible_rows} / {total_rows}"), hint_bg, hint_fg))
                         .child(badge("⌘K", hint_bg, hint_fg))
-                        .child(badge(data.status_badge.clone(), 0x238636, 0xffffff)),
+                        .child(badge(data.status_badge.clone(), if is_dark { 0x14532d } else { 0xdcfce7 }, if is_dark { 0x86efac } else { 0x166534 })),
                 ),
         );
 
-    if active_tab_index == 1 && (!all_cards.is_empty() || data.contextual_inspector.is_some()) {
+    let is_workspace_tabs = data.tab_titles.iter().any(|t| t.contains("📂"));
+    if !is_workspace_tabs && active_tab_index == 1 && (!all_cards.is_empty() || data.contextual_inspector.is_some()) {
         if let Some(ref model) = data.contextual_inspector {
             center_col = center_col.child(render_contextual_inspector_card(
                 model, row_bg, code_bg, border_col, muted,
@@ -1022,7 +1022,7 @@ fn render_live_data_view(
                         .child(div().font_weight(FontWeight::MEDIUM).child(v.clone()))
                 }))
         }));
-    } else if active_tab_index >= 2 && !data.bottom_log_lines.is_empty() {
+    } else if !is_workspace_tabs && active_tab_index >= 2 && !data.bottom_log_lines.is_empty() {
         center_col = center_col.children(data.bottom_log_lines.iter().rev().take(20).map(|line| {
             div()
                 .px_3()
@@ -1071,9 +1071,9 @@ fn render_live_data_view(
                                     .gap_2()
                                     .items_center()
                                     .when_some(data.waveform_summary.clone(), |this, summary| {
-                                        this.child(badge(summary, 0x3b2e13, 0xe3b341))
+                                        this.child(badge(summary, if is_dark { 0x451a03 } else { 0xfef3c7 }, if is_dark { 0xfcd34d } else { 0x92400e }))
                                     })
-                                    .child(badge(chart_badge, 0x1f6feb, 0xffffff)),
+                                    .child(badge(chart_badge, if is_dark { 0x1e3a5f } else { 0xdbeafe }, if is_dark { 0x93c5fd } else { 0x1e40af })),
                             ),
                     )
                     .child(div().flex_1().w_full().child(chart)),
@@ -1141,46 +1141,36 @@ fn render_live_data_view(
                             .id(SharedString::from(format!("live-row-{idx}")))
                             .cursor_pointer()
                             .w_full()
+                            .min_w_0()
                             .mb(px(4.0))
                             .px_3()
-                            .py(px(6.0))
+                            .py(px(7.0))
+                            .gap_3()
                             .justify_between()
                             .items_center()
-                            .rounded_sm()
+                            .rounded_md()
                             .border_1()
-                            .border_color(if is_selected {
-                                rgb(0x3b82f6).into()
-                            } else {
-                                border_col
-                            })
+                            .border_color(if is_selected { rgb(0x38bdf8).into() } else { border_col })
                             .bg(rgb(bg))
+                            .hover(move |s| s.bg(rgb(if is_dark { 0x1e293b } else { 0xf1f5f9 })))
                             .child(
-                                h_flex()
-                                    .gap_3()
-                                    .items_center()
-                                    .child(div().w(px(3.0)).h(px(16.0)).rounded_xs().bg(rgb(accent)))
-                                    .child(div().text_sm().text_color(rgb(0x58a6ff)).child(row.key.clone()))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(row.label.clone()),
-                                    ),
+                                h_flex().min_w_0().flex_1().gap_2().items_center().overflow_hidden()
+                                    .child(div().w(px(3.0)).h(px(16.0)).flex_shrink_0().rounded_xs().bg(rgb(accent)))
+                                    .child(div().text_xs().flex_shrink_0().text_color(rgb(0x38bdf8)).child(row.key.clone()))
+                                    .child(div().text_sm().min_w_0().font_weight(FontWeight::MEDIUM).child(row.label.clone())),
                             )
                             .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(div().text_sm().child(row.value.clone()))
+                                h_flex().gap_2().flex_shrink_0().items_center()
+                                    .child(div().text_xs().text_color(muted).child(row.value.clone()))
                                     .when_some(row.tag.clone(), |this, t| {
-                                        let tag_bg = if t.contains("ALARM") || t.contains("SPIKE") {
-                                            0x991b1b
-                                        } else if row.highlight {
-                                            0x9e6a03
+                                        let (tbg, tfg) = if t.contains("ALARM") || t.contains("SPIKE") || t.contains("ERROR") || t.contains("BREACH") {
+                                            (0x450a0a, 0xfca5a5)
+                                        } else if row.highlight || t.contains("WARN") {
+                                            (0x451a03, 0xfcd34d)
                                         } else {
-                                            0x21262d
+                                            (0x1e293b, 0xcbd5e1)
                                         };
-                                        this.child(badge(t, tag_bg, 0xffffff))
+                                        this.child(badge(t, tbg, tfg))
                                     }),
                             );
                         if let Some(cb) = cb {
@@ -1227,14 +1217,15 @@ fn render_live_data_view(
 
     if show_inspector && (!all_cards.is_empty() || data.contextual_inspector.is_some()) {
         let mut inspector = v_flex()
+            .id("live-inspector-scroll")
             .size_full()
             .p_3()
             .gap_3()
-            .rounded_md()
+            .rounded_lg()
             .border_1()
             .border_color(border_col)
             .bg(rgb(surface))
-            .overflow_hidden();
+            .overflow_y_scroll();
 
         if let Some(ref model) = data.contextual_inspector {
             inspector = inspector.child(render_contextual_inspector_card(
@@ -1244,25 +1235,21 @@ fn render_live_data_view(
 
         inspector = inspector.children(all_cards.iter().map(|card| {
             v_flex()
-                .p_2()
-                .gap_1()
-                .rounded_sm()
+                .p_3()
+                .gap_2()
+                .rounded_md()
                 .border_1()
                 .border_color(border_col)
                 .bg(rgb(row_bg))
                 .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
+                    h_flex().gap_2().justify_between().items_center()
                         .child(section_title(card.title.clone(), muted))
-                        .child(badge(card.badge.clone(), 0x1f6feb, 0xffffff)),
+                        .child(badge(card.badge.clone(), if is_dark { 0x1e3a5f } else { 0xdbeafe }, if is_dark { 0x93c5fd } else { 0x1e40af })),
                 )
                 .children(card.rows.iter().map(|(k, v)| {
-                    h_flex()
-                        .justify_between()
-                        .text_xs()
-                        .child(div().text_color(muted).child(k.clone()))
-                        .child(div().font_weight(FontWeight::MEDIUM).child(v.clone()))
+                    h_flex().gap_3().justify_between().text_xs()
+                        .child(div().text_color(muted).flex_shrink_0().child(k.clone()))
+                        .child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(v.clone()))
                 }))
         }));
 

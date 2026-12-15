@@ -404,7 +404,7 @@ impl DesktopBridge for SystemDesktopBridge {
         }
         #[cfg(target_os = "windows")]
         {
-            let ps = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = $env:NEXA_DIALOG_TITLE; if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
+            let ps = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = $env:NEXA_DIALOG_TITLE; if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
             if let Ok(out) = std::process::Command::new("powershell")
                 .env("NEXA_DIALOG_TITLE", &spec.title)
                 .args(["-NoProfile", "-Command", ps])

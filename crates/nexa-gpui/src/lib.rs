@@ -437,37 +437,26 @@ impl ShellViewModel {
         self.notifications.tick(self.clock_ms);
         self.frecency.record_execution(action_id, self.clock_ms, false);
 
-        let (res, undo_action, job_capsule, pending_approval) = {
-            let mut guard = ld
-                .write()
-                .map_err(|_| "live data lock poisoned".to_string())?;
+        let (res, undo_action, job_capsule, pending_approval, updated_tabs) = {
+            let mut guard = ld.write().map_err(|_| "live data lock poisoned".to_string())?;
             guard.undo_action_id = None;
             let res = handler(action_id, &mut guard);
             match &res {
-                Ok(msg) => {
-                    if !action_id.starts_with("select-row:") {
-                        guard
-                            .bottom_log_lines
-                            .push(format!("[action:{action_id}] {msg}"));
-                    }
-                }
-                Err(err) => {
-                    guard
-                        .bottom_log_lines
-                        .push(format!("[action:{action_id}][ERR] {err}"));
-                }
+                Ok(msg) if !action_id.starts_with("select-row:") => guard.bottom_log_lines.push(format!("[action:{action_id}] {msg}")),
+                Err(err) => guard.bottom_log_lines.push(format!("[action:{action_id}][ERR] {err}")),
+                _ => {}
             }
             if guard.bottom_log_lines.len() > 500 {
                 let excess = guard.bottom_log_lines.len() - 500;
                 guard.bottom_log_lines.drain(..excess);
             }
-            (
-                res,
-                guard.undo_action_id.take(),
-                guard.active_job.clone(),
-                guard.pending_approval_prompt.take(),
-            )
+            (res, guard.undo_action_id.take(), guard.active_job.clone(), guard.pending_approval_prompt.take(), guard.tab_titles.clone())
         };
+        if !updated_tabs.is_empty() {
+            let active_marker = updated_tabs.iter().position(|t| t.starts_with('●'));
+            self.open_tabs = updated_tabs.into_iter().enumerate().map(|(i, title)| WorkspaceTab { id: format!("live-tab-{i}"), title, dirty: false }).collect();
+            self.active_tab_index = active_marker.unwrap_or_else(|| self.active_tab_index.min(self.open_tabs.len().saturating_sub(1)));
+        }
 
         if let Some(job) = job_capsule {
             self.notifications.upsert_job_capsule(job);
@@ -1290,36 +1279,20 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         .child(div().flex_1().child(Input::new(&self.filter_input).small())),
                 );
 
-            let main_column = v_flex()
-                .flex_1()
-                .size_full()
-                .child(topbar)
-                .child(
-                    h_flex().w_full().flex_wrap().px_3().py_1().gap_2().justify_between().items_center()
-                        .border_b_1().border_color(cx.theme().border)
-                        .child(div().min_w_0().child(tab_bar))
-                        .child(
-                            h_flex().flex_shrink_0().flex_wrap().gap_2().items_center()
-                                .children(live_actions.iter().map(|act| {
-                                    let action_id = act.id.clone();
-                                    let mut btn = Button::new(SharedString::from(format!(
-                                        "live-act-{}",
-                                        act.id
-                                    )))
-                                    .small()
-                                    .label(act.label.clone());
-                                    if act.primary {
-                                        btn = btn.primary();
-                                    }
-                                    btn.on_click(cx.listener(move |this, _, _, cx| {
-                                        let _ = this.vm.trigger_live_action(&action_id);
-                                        cx.notify();
-                                    }))
-                                })),
-                        ),
-                )
+            let action_strip = h_flex().w_full().min_w_0().flex_wrap().px_3().py(px(6.0)).gap(px(6.0)).items_center()
+                .bg(if is_dark { rgb(0x0f1520) } else { rgb(0xf8fafc) })
+                .border_b_1().border_color(cx.theme().border)
+                .children(live_actions.iter().map(|act| {
+                    let action_id = act.id.clone();
+                    let mut btn = Button::new(SharedString::from(format!("live-act-{}", act.id))).small().label(act.label.clone());
+                    if act.primary { btn = btn.primary(); }
+                    btn.on_click(cx.listener(move |this, _, _, cx| { let _ = this.vm.trigger_live_action(&action_id); cx.notify(); }))
+                }));
+            let main_column = v_flex().flex_1().size_full().child(topbar)
+                .child(h_flex().w_full().min_w_0().px_3().py(px(4.0)).items_center().border_b_1().border_color(cx.theme().border).child(div().min_w_0().child(tab_bar)))
+                .when(!live_actions.is_empty(), |this| this.child(action_strip))
                 .child(input_bar)
-                .child(div().flex_1().p_3().flex().flex_col().child(body))
+                .child(div().flex_1().min_h_0().p_3().flex().flex_col().child(body))
                 .child(status_bar);
 
             let workspace_split = if collapsed {

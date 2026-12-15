@@ -174,6 +174,16 @@ pub fn analyze_local_repo(
             .filter(|kw| lower_path.contains(kw.as_str()))
             .count()
             * 5;
+        let is_doc_or_example = lower_path.starts_with("docs/")
+            || lower_path.contains("/docs/")
+            || lower_path.starts_with("examples/")
+            || lower_path.contains("/examples/")
+            || (!query_mentions_test
+                && (lower_path.starts_with("test/") || lower_path.contains("/test/")));
+        let is_core_impl = lower_path.starts_with("src/")
+            || lower_path.contains("/src/")
+            || lower_path.starts_with("include/")
+            || lower_path.contains("/include/");
 
         let full = repo_root.join(rel);
         let Ok(content) = fs::read_to_string(&full) else {
@@ -219,7 +229,18 @@ pub fn analyze_local_repo(
                     }
                 })
                 .unwrap_or(0);
-            let score = path_score + kw_hits * 4 + exact_sym_boost;
+            let raw_score = path_score + kw_hits * 4 + exact_sym_boost;
+            let score = if raw_score == 0 {
+                0
+            } else if is_doc_or_example {
+                (raw_score / 3).max(1)
+            } else if is_core_impl && exact_sym_boost >= 12 {
+                raw_score + 10
+            } else if is_core_impl {
+                raw_score + 3
+            } else {
+                raw_score
+            };
             if score == 0 || (keywords.is_empty() && sym.is_none()) {
                 continue;
             }
