@@ -1,0 +1,22 @@
+[package]
+name = "nexa-learn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+gpui-host = ["nexa-sdk/gpui-host"]
+gpui-fast = ["nexa-sdk/gpui-fast"]
+
+[dependencies]
+anyhow.workspace = true
+nexa-sdk.workspace = true
+open.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

@@ -23,6 +23,7 @@ members = [
     "apps/nexa-mail",
     "apps/nexa-how-why",
     "apps/nexa-desk",
+    "apps/nexa-learn",
     "examples/workbench-demo",
     "examples/dashboard-demo",
     "examples/ai-workspace-demo",

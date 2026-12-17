@@ -101,6 +101,21 @@
         "sqlite-wal"
       ],
       "requires_mcp_consent": false
+    },
+    {
+      "id": "nexa-learn",
+      "kind": "app",
+      "title": "Nexa Learn (Agent Harness for Learning & Persistent Knowledge Graph)",
+      "version": "18.0.0",
+      "archetype": "ai-workspace",
+      "protocols": [
+        "mcp-2026-07-28",
+        "http-json-rpc",
+        "openai-chat-completions",
+        "anthropic-messages",
+        "sqlite-wal"
+      ],
+      "requires_mcp_consent": false
     }
   ]
 }
