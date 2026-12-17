@@ -701,6 +701,13 @@ impl LearnStore {
     pub fn save_theme_config(&self, cfg: &ThemeConfig) -> Result<()> { store_ext::set_setting_json(&self.conn, "theme_config", cfg) }
     pub fn get_graph_render_settings(&self) -> GraphRenderSettings { store_ext::get_graph_render_settings(&self.conn) }
     pub fn save_graph_render_settings(&self, cfg: &GraphRenderSettings) -> Result<()> { store_ext::set_setting_json(&self.conn, "graph_render", cfg) }
+    pub fn get_ai_enabled(&self, default_val: bool) -> bool {
+        let v: Option<bool> = store_ext::get_setting_json(&self.conn, "ai_enabled");
+        v.unwrap_or(default_val)
+    }
+    pub fn save_ai_enabled(&self, enabled: bool) -> Result<()> {
+        store_ext::set_setting_json(&self.conn, "ai_enabled", &Some(enabled))
+    }
 }
 
 #[cfg(test)]

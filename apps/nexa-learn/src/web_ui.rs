@@ -247,6 +247,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
         <div class="row" style="margin-top:10px">
           <button class="primary" onclick="saveProviderSettings()">保存 Provider 设置</button>
           <button onclick="testProvider()">测试连接 / CLI 检测</button>
+          <button onclick="discoverModels()">拉取可用模型</button>
           <span class="muted" id="providerTestMsg"></span>
         </div>
       </div>
@@ -542,6 +543,15 @@ async function saveApiKey(){
 async function testProvider(){
   const r = await api('/api/v1/settings/test-provider','POST',{});
   document.getElementById('providerTestMsg').textContent = r.message;
+}
+async function discoverModels(){
+  const r = await api('/api/v1/settings/discover-models','POST',{});
+  if(r.models && r.models.length){
+    document.getElementById('setModel').value = r.models[0];
+    document.getElementById('providerTestMsg').textContent = `发现 ${r.models.length} 个模型：${r.models.slice(0,4).join(', ')}`;
+  } else {
+    document.getElementById('providerTestMsg').textContent = r.error || '未拉取到模型';
+  }
 }
 async function saveAppearanceAndStt(){
   await api('/api/v1/settings','POST',{

@@ -46,6 +46,18 @@ impl LearnWorkspace {
     ) -> Result<Self> {
         let store = LearnStore::open(&db_path)?;
         let (api_key, vault_backend) = load_api_key(&vault_path);
+        let mut ai_config = ai_config;
+        if let Ok(profiles) = store.list_provider_profiles() {
+            if let Some(active) = profiles.into_iter().find(|p| p.is_active) {
+                ai_config.provider = active.provider;
+                ai_config.base_url = active.base_url;
+                ai_config.model = active.model;
+                ai_config.cli_binary = active.cli_binary;
+                ai_config.custom_headers_json = active.custom_headers_json;
+                ai_config.available_models = curated_models_for(active.provider);
+                ai_config.enabled = store.get_ai_enabled(active.provider != AiProviderKind::LocalZeroToken);
+            }
+        }
         let first_id = store.list_sessions(None, "")?.first().map(|s| s.id);
         let mut ws = Self {
             store,

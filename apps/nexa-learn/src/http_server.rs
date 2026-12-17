@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::agent::{
-    answer_side_question, evaluate_learning_turn, generate_transfer_practice, inspect_local_path,
+    answer_side_question, discover_models, evaluate_learning_turn, generate_transfer_practice, inspect_local_path,
     plan_steps_for_goal, render_knowledge_graph_svg, test_provider_connection,
 };
 use crate::models::{
@@ -396,7 +396,17 @@ fn route_request(
             is_active: true,
         };
         let _ = ws.store.upsert_provider_profile(&prof);
+        let _ = ws.store.save_ai_enabled(ws.ai_config.enabled);
         return json_ok(&json!({"ok": true}));
+    }
+    if method == "POST" && path == "/api/v1/settings/discover-models" {
+        return match discover_models(&ws.ai_config, ws.api_key.as_deref()) {
+            Ok(models) => {
+                ws.ai_config.available_models = models.clone();
+                json_ok(&json!({"ok": true, "models": models}))
+            }
+            Err(e) => json_ok(&json!({"ok": false, "models": ws.ai_config.available_models, "error": e.to_string()})),
+        };
     }
     if method == "POST" && path == "/api/v1/settings/test-provider" {
         let msg = test_provider_connection(&ws.ai_config, ws.api_key.as_deref());
