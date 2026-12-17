@@ -12,14 +12,16 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::agent::{
-    answer_side_question, discover_models, evaluate_learning_turn, generate_transfer_practice, inspect_local_path,
+    answer_side_question, discover_models, evaluate_learning_turn, generate_transfer_practice,
     plan_steps_for_goal, render_knowledge_graph_svg, test_provider_connection,
 };
 use crate::models::{
     AiProviderKind, GraphRenderSettings, LearningPhase, ProviderProfile, SessionKind, StepStatus,
     SttConfig, ThemeConfig, curated_models_for,
 };
+use crate::extras::{build_interactive_demo, build_plan_tree, inspect_local_path_v2, transcribe_audio_via_stt};
 use crate::web_ui::WEB_UI_HTML;
+use crate::web_ui_js::WEB_UI_JS;
 use crate::workspace::LearnWorkspace;
 
 pub struct EmbeddedLearnServer {
@@ -105,7 +107,8 @@ fn handle_client(
     let body_str = String::from_utf8_lossy(&body_bytes).to_string();
 
     if method == "GET" && (path == "/" || path == "/index.html") {
-        return write_resp(&mut stream, "200 OK", "text/html; charset=utf-8", WEB_UI_HTML.as_bytes());
+        let html = WEB_UI_HTML.replace("/*__NEXA_LEARN_JS__*/", WEB_UI_JS);
+        return write_resp(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes());
     }
 
     let expected_bearer = format!("Bearer {admin_token}");
@@ -222,6 +225,49 @@ fn route_request(
                 let _ = ws.store.dismiss_session(sid, dis);
                 return json_ok(&json!({"ok": true}));
             }
+            if segs.get(1) == Some(&"plan-tree") && method == "GET" {
+                let title = ws.store.get_session(sid).ok().flatten().map(|s| s.title).unwrap_or_default();
+                let steps = ws.store.list_steps(sid).unwrap_or_default();
+                return json_ok(&build_plan_tree(&title, &steps));
+            }
+            if segs.get(1) == Some(&"demo") && method == "POST" {
+                let freq = body["freq"].as_f64().unwrap_or(2.0);
+                let gain = body["gain"].as_f64().unwrap_or(1.0);
+                let title = ws.store.get_session(sid).ok().flatten().map(|s| s.title).unwrap_or_default();
+                return json_ok(&build_interactive_demo(&title, freq, gain));
+            }
+            if segs.get(1) == Some(&"abort") && method == "POST" {
+                ws.status_note = format!("已中止会话 #{sid} 当前生成请求");
+                return json_ok(&json!({"ok": true, "aborted": true}));
+            }
+            if segs.get(1) == Some(&"side-threads") {
+                if method == "GET" {
+                    return json_ok(&json!(ws.store.list_side_threads(sid).unwrap_or_default()));
+                }
+                if method == "POST" {
+                    let anchor = body["anchor_label"].as_str().unwrap_or("支线追问");
+                    let tid = ws.store.create_side_thread(sid, anchor).unwrap_or_else(|_| "default".into());
+                    return json_ok(&json!({"thread_id": tid}));
+                }
+            }
+            if segs.get(1) == Some(&"side-chats") && segs.get(3) == Some(&"stop") && method == "POST" {
+                if let Some(tid) = segs.get(2) {
+                    let _ = ws.store.stop_side_thread(tid);
+                    return json_ok(&json!({"ok": true, "stopped": true}));
+                }
+            }
+            if segs.get(1) == Some(&"images") {
+                if method == "GET" {
+                    return json_ok(&json!(ws.store.list_learner_images(sid).unwrap_or_default()));
+                }
+                if method == "POST" {
+                    let title = body["title"].as_str().unwrap_or("图片批注");
+                    let data_url = body["image_data_url"].as_str().unwrap_or("");
+                    let svg = body["annotation_svg"].as_str().unwrap_or("");
+                    let id = ws.store.save_learner_image(sid, None, title, data_url, svg).unwrap_or(0);
+                    return json_ok(&json!({"id": id}));
+                }
+            }
             if segs.get(1) == Some(&"markdown") && method == "GET" {
                 if let Ok(md) = ws.store.export_session_markdown(sid) {
                     return ("200 OK", "text/markdown; charset=utf-8", md.into_bytes());
@@ -235,6 +281,9 @@ fn route_request(
                     let prompts = ws.store.list_prompt_overrides().unwrap_or_default();
                     let (ans, tok, cost) = answer_side_question(&ws.ai_config, ws.api_key.as_deref(), &prompts, &sess, active, q);
                     let _ = ws.store.add_side_question(sid, active.map(|s| s.id), q, &ans);
+                    if let Some(tid) = body["thread_id"].as_str().filter(|t| !t.is_empty()) {
+                        let _ = ws.store.bump_side_thread_tokens(tid, tok.max(q.chars().count() + ans.chars().count()));
+                    }
                     if tok > 0 {
                         let _ = ws.store.update_session_progress(sid, sess.phase, sess.mastery_pct, tok, cost);
                     }
@@ -306,8 +355,9 @@ fn route_request(
 
     if method == "POST" && path == "/api/v1/files/inspect" {
         let p = body["path"].as_str().unwrap_or("");
-        let grep = body["grep"].as_str();
-        return match inspect_local_path(p, grep) {
+        let mode = body["mode"].as_str().unwrap_or("ls");
+        let q = body["query"].as_str().or_else(|| body["grep"].as_str());
+        return match inspect_local_path_v2(p, mode, q) {
             Ok(v) => json_ok(&v),
             Err(e) => ("400 Bad Request", "application/json", json!({"error": e.to_string()}).to_string().into_bytes()),
         };
@@ -412,11 +462,40 @@ fn route_request(
         let msg = test_provider_connection(&ws.ai_config, ws.api_key.as_deref());
         return json_ok(&json!({"message": msg}));
     }
-    if let Some(key) = path.strip_prefix("/api/v1/settings/prompts/") {
+    if method == "GET" && path == "/api/v1/costs" {
+        let sessions = ws.store.list_sessions(None, "").unwrap_or_default();
+        let analytics = ws.store.analytics().ok();
+        return json_ok(&json!({"analytics": analytics, "sessions": sessions}));
+    }
+    if method == "POST" && path == "/api/v1/stt/transcribe" {
+        let stt = ws.store.get_stt_config();
+        let res = transcribe_audio_via_stt(
+            &stt,
+            ws.api_key.as_deref(),
+            body["transcript_hint"].as_str(),
+            body["audio_base64"].as_str(),
+        );
+        return json_ok(&res);
+    }
+    if method == "POST" && path == "/api/v1/plugins" {
+        let id = body["id"].as_str().unwrap_or("custom-plugin");
+        let name = body["name"].as_str().unwrap_or("自定义插件");
+        let desc = body["description"].as_str().unwrap_or("");
+        let ver = body["version"].as_str().unwrap_or("0.1.0");
+        let _ = ws.store.register_custom_plugin(id, name, desc, ver);
+        return json_ok(&json!({"ok": true, "id": id}));
+    }
+    if let Some(rest) = path.strip_prefix("/api/v1/settings/prompts/") {
         if method == "POST" {
-            let content = body["content"].as_str().unwrap_or("");
-            let _ = ws.store.save_prompt_override(key, content);
-            return json_ok(&json!({"ok": true}));
+            if let Some(key) = rest.strip_suffix("/reset") {
+                if let Ok(content) = ws.store.reset_prompt_override(key) {
+                    return json_ok(&json!({"ok": true, "content": content}));
+                }
+            } else {
+                let content = body["content"].as_str().unwrap_or("");
+                let _ = ws.store.save_prompt_override(rest, content);
+                return json_ok(&json!({"ok": true}));
+            }
         }
     }
     if let Some(pid) = path.strip_prefix("/api/v1/plugins/") {

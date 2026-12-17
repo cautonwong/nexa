@@ -88,6 +88,24 @@ pub fn init_ext_schema(conn: &Connection) -> Result<()> {
             key TEXT PRIMARY KEY,
             value_json TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS side_threads (
+            id TEXT PRIMARY KEY,
+            session_id INTEGER NOT NULL,
+            anchor_label TEXT NOT NULL,
+            budget_tokens INTEGER NOT NULL DEFAULT 4000,
+            used_tokens INTEGER NOT NULL DEFAULT 0,
+            stopped INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS learner_images (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            step_id INTEGER,
+            title TEXT NOT NULL,
+            image_data_url TEXT NOT NULL,
+            annotation_svg TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
         ",
     )?;
     seed_ext_if_empty(conn)?;
@@ -583,4 +601,108 @@ pub fn get_theme_config(conn: &Connection) -> ThemeConfig {
 
 pub fn get_graph_render_settings(conn: &Connection) -> GraphRenderSettings {
     get_setting_json(conn, "graph_render")
+}
+
+pub fn register_custom_plugin(conn: &Connection, id: &str, name: &str, description: &str, version: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO plugins (id, name, description, enabled, builtin, version) VALUES (?1,?2,?3,1,0,?4)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, version=excluded.version",
+        params![id, name, description, version],
+    )?;
+    Ok(())
+}
+
+pub fn reset_prompt_override(conn: &Connection, role_key: &str) -> Result<String> {
+    let (title, content) = crate::extras::default_prompt_for_role(role_key);
+    conn.execute(
+        "INSERT INTO prompt_overrides (role_key, title, content, updated_at) VALUES (?1,?2,?3,?4)
+         ON CONFLICT(role_key) DO UPDATE SET title=excluded.title, content=excluded.content, updated_at=excluded.updated_at",
+        params![role_key, title, content, now_unix()],
+    )?;
+    Ok(content.to_string())
+}
+
+pub fn list_side_threads(conn: &Connection, session_id: i64) -> Result<Vec<serde_json::Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, anchor_label, budget_tokens, used_tokens, stopped, created_at
+         FROM side_threads WHERE session_id=?1 ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![session_id], |r| {
+        Ok(serde_json::json!({
+            "id": r.get::<_, String>(0)?,
+            "session_id": r.get::<_, i64>(1)?,
+            "anchor_label": r.get::<_, String>(2)?,
+            "budget_tokens": r.get::<_, i64>(3)?,
+            "used_tokens": r.get::<_, i64>(4)?,
+            "stopped": r.get::<_, i64>(5)? != 0,
+            "created_at": r.get::<_, i64>(6)?
+        }))
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    Ok(out)
+}
+
+pub fn create_side_thread(conn: &Connection, session_id: i64, anchor_label: &str) -> Result<String> {
+    let tid = format!("st_{}_{}", session_id, now_unix());
+    conn.execute(
+        "INSERT INTO side_threads (id, session_id, anchor_label, budget_tokens, used_tokens, stopped, created_at)
+         VALUES (?1,?2,?3,4000,0,0,?4)",
+        params![&tid, session_id, anchor_label, now_unix()],
+    )?;
+    Ok(tid)
+}
+
+pub fn stop_side_thread(conn: &Connection, thread_id: &str) -> Result<()> {
+    conn.execute("UPDATE side_threads SET stopped=1 WHERE id=?1", params![thread_id])?;
+    Ok(())
+}
+
+pub fn bump_side_thread_tokens(conn: &Connection, thread_id: &str, delta: usize) -> Result<()> {
+    conn.execute(
+        "UPDATE side_threads SET used_tokens=used_tokens+?1 WHERE id=?2",
+        params![delta as i64, thread_id],
+    )?;
+    Ok(())
+}
+
+pub fn save_learner_image(
+    conn: &Connection,
+    session_id: i64,
+    step_id: Option<i64>,
+    title: &str,
+    image_data_url: &str,
+    annotation_svg: &str,
+) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO learner_images (session_id, step_id, title, image_data_url, annotation_svg, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![session_id, step_id, title, image_data_url, annotation_svg, now_unix()],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn list_learner_images(conn: &Connection, session_id: i64) -> Result<Vec<serde_json::Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, step_id, title, image_data_url, annotation_svg, created_at
+         FROM learner_images WHERE session_id=?1 ORDER BY id DESC",
+    )?;
+    let rows = stmt.query_map(params![session_id], |r| {
+        Ok(serde_json::json!({
+            "id": r.get::<_, i64>(0)?,
+            "session_id": r.get::<_, i64>(1)?,
+            "step_id": r.get::<_, Option<i64>>(2)?,
+            "title": r.get::<_, String>(3)?,
+            "image_data_url": r.get::<_, String>(4)?,
+            "annotation_svg": r.get::<_, String>(5)?,
+            "created_at": r.get::<_, i64>(6)?
+        }))
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    Ok(out)
 }

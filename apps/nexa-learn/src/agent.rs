@@ -406,46 +406,6 @@ pub fn test_provider_connection(cfg: &AiConfig, api_key: Option<&str>) -> String
     }
 }
 
-pub fn inspect_local_path(raw_path: &str, grep_query: Option<&str>) -> Result<Value> {
-    let path = Path::new(raw_path.trim());
-    if !path.exists() {
-        return Err(anyhow!("路径不存在: {}", path.display()));
-    }
-    if path.is_dir() {
-        let mut entries = Vec::new();
-        for ent in std::fs::read_dir(path)?.flatten().take(40) {
-            let meta = ent.metadata().ok();
-            entries.push(json!({
-                "name": ent.file_name().to_string_lossy(),
-                "is_dir": meta.as_ref().is_some_and(|m| m.is_dir()),
-                "bytes": meta.map(|m| m.len()).unwrap_or(0)
-            }));
-        }
-        Ok(json!({ "kind": "dir", "path": raw_path, "entries": entries }))
-    } else {
-        let content = std::fs::read_to_string(path).unwrap_or_else(|_| "[二进制或非 UTF-8 文件，已仅保留路径引用]".into());
-        let matches: Vec<String> = if let Some(q) = grep_query.filter(|s| !s.trim().is_empty()) {
-            let ql = q.to_ascii_lowercase();
-            content
-                .lines()
-                .enumerate()
-                .filter(|(_, l)| l.to_ascii_lowercase().contains(&ql))
-                .take(20)
-                .map(|(i, l)| format!("L{}: {}", i + 1, l))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let preview: String = content.chars().take(1200).collect();
-        Ok(json!({
-            "kind": "file",
-            "path": raw_path,
-            "preview": preview,
-            "grep_matches": matches
-        }))
-    }
-}
-
 pub fn estimate_cost_usd(provider: AiProviderKind, total_tokens: usize) -> f64 {
     let rate_per_1k = match provider {
         AiProviderKind::LocalZeroToken | AiProviderKind::OllamaLocal | AiProviderKind::ClaudeCodeCli => 0.0,

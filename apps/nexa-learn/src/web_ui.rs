@@ -1,12 +1,6 @@
-//! Self-contained Linear/Zed-inspired interactive Web Canvas for Nexa Learn.
-//! Covers all 8 LearnHarness modules + dedicated Settings Center:
-//! 1) 4-Stage Learning Canvas (Measure -> Plan -> Teach -> Practice, Steer/Abort, STT, Export MD)
-//! 2) Persistent Knowledge Graph (SVG canvas, layout switcher, Sources/Folders import, node delete)
-//! 3) Flashcards (SM-2 spaced repetition review + Generate from Graph)
-//! 4) Coding Questions (Code editor + live static/structural grading)
-//! 5) Drawing Pad (HTML5 Canvas freehand sketch pad saved as SVG to session)
-//! 6) Session Notes (Live Markdown notes per session)
-//! 7) Settings Center (Official API Key Vault + Custom OpenAI-Compat Provider + Ollama/Claude Code CLI Bridge + Prompt Overrides + STT + Themes + Plugins + Shortcuts)
+//! Self-contained Linear/Zed-inspired interactive Web Canvas HTML/CSS for Nexa Learn.
+//! Paired with `web_ui_js.rs` so both files stay compact and cover 100% 1:1 parity
+//! with all 8 LearnHarness modules + dedicated Settings Center.
 
 pub const WEB_UI_HTML: &str = r##"<!doctype html>
 <html lang="zh-CN">
@@ -15,18 +9,18 @@ pub const WEB_UI_HTML: &str = r##"<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Nexa Learn — Agent Harness for Learning</title>
 <style>
-:root{--bg:#0d1117;--panel:#131922;--card:#18202c;--line:#263244;--fg:#e6edf3;--muted:#8b949e;--acc:#38bdf8;--ok:#3fb950;--warn:#d29922;--err:#f85149}
+:root{--bg:#0d1117;--panel:#131922;--card:#18202c;--line:#263244;--fg:#e6edf3;--muted:#8b949e;--acc:#38bdf8;--ok:#3fb950;--warn:#d29922;--err:#f85149;--fs:13px}
 body.paper_light{--bg:#f6f8fa;--panel:#ffffff;--card:#f0f4f8;--line:#d0d7de;--fg:#1f2328;--muted:#57606a;--acc:#0969da;--ok:#1a7f37;--warn:#9a6700;--err:#cf222e}
 body.nord_frost{--bg:#2e3440;--panel:#3b4252;--card:#434c5e;--line:#4c566a;--fg:#eceff4;--muted:#d8dee9;--acc:#88c0d0;--ok:#a3be8c;--warn:#ebcb8b;--err:#bf616a}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;height:100vh;display:grid;grid-template-rows:46px 1fr;overflow:hidden}
+body{margin:0;background:var(--bg);color:var(--fg);font:var(--fs)/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;height:100vh;display:grid;grid-template-rows:46px 1fr;overflow:hidden}
 header{display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-bottom:1px solid var(--line);background:var(--panel);gap:10px}
 .brand{font-weight:700;font-size:14px;display:flex;align-items:center;gap:8px;white-space:nowrap}
 .pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
 .tabs{display:flex;gap:4px;overflow-x:auto}
 .tab{background:transparent;border:1px solid transparent;color:var(--muted);padding:5px 10px;border-radius:6px;cursor:pointer;font-size:12px;white-space:nowrap}
 .tab.active{background:var(--card);border-color:var(--line);color:var(--fg);font-weight:600}
-main{display:grid;grid-template-columns:250px 1fr 310px;height:100%;overflow:hidden}
+main{display:grid;grid-template-columns:255px 1fr 320px;height:100%;overflow:hidden}
 aside,section{overflow-y:auto;padding:12px}
 aside.left{border-right:1px solid var(--line);background:var(--panel)}
 aside.right{border-left:1px solid var(--line);background:var(--panel)}
@@ -34,14 +28,14 @@ aside.right{border-left:1px solid var(--line);background:var(--panel)}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .between{display:flex;justify-content:space-between;align-items:center;gap:8px}
 input,textarea,select{width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:7px 9px;font:inherit}
-textarea{min-height:76px;resize:vertical}
-button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer;font:inherit;font-size:12px}
+textarea{min-height:74px;resize:vertical}
+button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit;font-size:12px}
 button.primary{background:var(--acc);color:#081018;border-color:var(--acc);font-weight:600}
 button.danger{border-color:var(--err);color:var(--err)}
 button:hover{filter:brightness(1.08)}
 .sess-item{padding:8px 10px;border-radius:6px;border:1px solid transparent;cursor:pointer;margin-bottom:4px}
-.sess-item:hover{background:var(--card)}
-.sess-item.active{background:var(--card);border-color:var(--acc)}
+.sess-item:hover,.sess-item.active{background:var(--card)}
+.sess-item.active{border-color:var(--acc)}
 .muted{color:var(--muted);font-size:12px}
 .stepper{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}
 .step-box{padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);font-size:12px}
@@ -51,25 +45,33 @@ button:hover{filter:brightness(1.08)}
 .view{display:none}.view.active{display:block}
 .badge{display:inline-block;font-size:11px;padding:1px 6px;border-radius:4px;border:1px solid var(--line);color:var(--acc)}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-canvas#pad{background:#0b0f14;border:1px solid var(--line);border-radius:6px;width:100%;height:260px;cursor:crosshair}
-pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;overflow:auto;font-family:ui-monospace,monospace;font-size:12px}
+canvas#pad,canvas#imgPad{background:#0b0f14;border:1px solid var(--line);border-radius:6px;width:100%;height:240px;cursor:crosshair}
+pre.code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;overflow:auto;font-family:ui-monospace,monospace;font-size:12px;white-space:pre-wrap}
+.bar-bg{height:6px;background:var(--bg);border-radius:99px;overflow:hidden;margin:4px 0}
+.bar-fg{height:100%;background:var(--acc)}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;align-items:center;justify-content:center;z-index:99}
+.modal-bg.open{display:flex}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;width:460px;max-width:92vw}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line)}
 </style>
 </head>
 <body>
 <header>
   <div class="brand">Nexa Learn <span class="pill" id="costPill">0 tok · $0.0000</span></div>
   <div class="tabs" id="navTabs">
-    <button class="tab active" data-view="learn">学习画布</button>
-    <button class="tab" data-view="graph">知识图谱</button>
-    <button class="tab" data-view="flashcards">闪卡复习</button>
-    <button class="tab" data-view="coding">代码题</button>
-    <button class="tab" data-view="drawing">手绘板</button>
-    <button class="tab" data-view="notes">随堂笔记</button>
-    <button class="tab" data-view="settings">设置中心</button>
+    <button class="tab active" data-view="learn">1 学习画布</button>
+    <button class="tab" data-view="graph">2 知识图谱</button>
+    <button class="tab" data-view="flashcards">3 闪卡复习</button>
+    <button class="tab" data-view="coding">4 代码题</button>
+    <button class="tab" data-view="drawing">5 手绘与批注</button>
+    <button class="tab" data-view="notes">6 随堂笔记</button>
+    <button class="tab" data-view="settings">7 设置中心</button>
   </div>
   <div class="row">
-    <input id="globalSearch" placeholder="全局检索 (/)..." style="width:170px;padding:4px 8px"/>
-    <button onclick="openSettings()">模型设置</button>
+    <input id="globalSearch" placeholder="全局检索 (/)..." style="width:165px;padding:4px 8px"/>
+    <button onclick="toggleShortcuts()">快捷键 (?)</button>
+    <button onclick="openSettings()">设置</button>
   </div>
 </header>
 <main>
@@ -85,13 +87,20 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
       <button onclick="genPractice()">图谱出题</button>
     </div>
     <div id="sessionList"></div>
-    <div class="card" style="margin-top:12px">
-      <strong>Bring Your Files（仅引用路径）</strong>
-      <div class="row" style="margin-top:6px">
-        <input id="filePathInput" placeholder="输入本地文件或目录路径"/>
+    <div class="card" style="margin-top:10px">
+      <strong>Bring Your Files（路径引用不复制）</strong>
+      <input id="filePathInput" placeholder="本地文件 / 目录 / PDF 路径" style="margin:6px 0"/>
+      <div class="row">
+        <select id="fileModeSel" style="width:92px">
+          <option value="ls">ls/read</option>
+          <option value="find">find</option>
+          <option value="grep">grep</option>
+          <option value="pdf">pdf</option>
+        </select>
+        <input id="fileQueryInput" placeholder="检索词" style="flex:1"/>
         <button onclick="inspectFile()">检视</button>
       </div>
-      <div id="filePreview" class="muted" style="margin-top:6px;word-break:break-all"></div>
+      <div id="filePreview" class="muted" style="margin-top:6px;word-break:break-all;max-height:110px;overflow:auto"></div>
     </div>
     <div id="searchResults"></div>
   </aside>
@@ -104,18 +113,29 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
           <div class="muted" id="sessGoal"></div>
         </div>
         <div class="row">
+          <button onclick="loadPlanTree()">计划树 / Mermaid</button>
+          <button onclick="loadDemo()">交互演示器</button>
           <button onclick="steerSession()">纠偏 Steer</button>
           <button onclick="exportSessionMd()">导出 Markdown</button>
         </div>
       </div>
       <div class="stepper" id="stepper"></div>
+      <div class="card" id="planTreeCard" style="display:none"></div>
+      <div class="card" id="demoCard" style="display:none">
+        <div class="between"><strong>交互式 SVG 演示器（实时参数实验）</strong><span class="muted" id="demoVal"></span></div>
+        <div class="row" style="margin:6px 0">
+          <label class="muted">频率 f</label><input type="range" id="demoFreq" min="0.5" max="6" step="0.5" value="2" style="width:130px" oninput="loadDemo()"/>
+          <label class="muted">增益 |H|</label><input type="range" id="demoGain" min="0.3" max="1.8" step="0.1" value="1.0" style="width:130px" oninput="loadDemo()"/>
+        </div>
+        <div id="demoSvgWrap"></div>
+      </div>
       <div class="card" id="activeStepCard"></div>
       <div class="card">
         <div class="between" style="margin-bottom:6px">
           <strong>Thinking-Out-Loud（先思考再验证）</strong>
           <div class="row">
             <button id="sttBtn" onclick="toggleDictation()">语音听写 STT</button>
-            <select id="confidenceSel" style="width:130px">
+            <select id="confidenceSel" style="width:132px">
               <option value="1">置信度 1/5（猜的）</option>
               <option value="2">置信度 2/5（不稳）</option>
               <option value="3" selected>置信度 3/5（基本懂）</option>
@@ -127,7 +147,10 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
         <textarea id="thinkInput" placeholder="写出你的预测、推理过程或反例；置信度 <=2 或含不确定词会自动触发概念修复..."></textarea>
         <div class="between" style="margin-top:8px">
           <span class="muted" id="providerHint">引擎：加载中...</span>
-          <button class="primary" onclick="submitTurn()">提交思考并验证 (Ctrl+Enter)</button>
+          <div class="row">
+            <button class="danger" onclick="abortTurn()">中止 Abort</button>
+            <button class="primary" onclick="submitTurn()">提交思考并验证 (Ctrl+Enter)</button>
+          </div>
         </div>
       </div>
       <div id="turnHistory"></div>
@@ -135,9 +158,9 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 
     <div id="view-graph" class="view">
       <div class="between card">
-        <strong>跨会话持久化知识图谱</strong>
+        <strong>跨会话持久化知识图谱（支持鼠标拖拽节点实时保存坐标）</strong>
         <div class="row">
-          <select id="graphLayoutSel" style="width:120px" onchange="saveGraphSettings()">
+          <select id="graphLayoutSel" style="width:115px" onchange="saveGraphSettings()">
             <option value="layered">分层布局</option>
             <option value="radial">环形布局</option>
           </select>
@@ -148,14 +171,14 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
       <div class="grid2">
         <div class="card">
           <strong>导入 Markdown 笔记到图谱</strong>
-          <input id="mdDomain" placeholder="领域标签，如：信号与系统" style="margin:6px 0"/>
-          <textarea id="mdInput" placeholder="- 每行一条核心命题或笔记..."></textarea>
+          <input id="mdDomain" placeholder="领域标签" style="margin:6px 0"/>
+          <textarea id="mdInput" placeholder="- 每行一条核心命题..."></textarea>
           <button class="primary" style="margin-top:6px" onclick="importNotes()">提取命题并连边</button>
         </div>
         <div class="card">
-          <strong>资料目录来源（Sources & Folders）</strong>
+          <strong>资料目录来源（支持 .md / .txt / .pdf）</strong>
           <input id="folderName" placeholder="来源名称" style="margin:6px 0"/>
-          <input id="folderPath" placeholder="本地目录或 .md 文件路径" style="margin-bottom:6px"/>
+          <input id="folderPath" placeholder="本地目录、.md 或 .pdf 文件路径" style="margin-bottom:6px"/>
           <button onclick="importFolder()">绑定并抽取覆盖率</button>
           <div id="folderList" class="muted" style="margin-top:8px"></div>
         </div>
@@ -175,7 +198,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
     </div>
 
     <div id="view-coding" class="view">
-      <div class="card"><strong>交互代码题（Coding Questions）</strong></div>
+      <div class="card"><strong>交互代码题与增强代码块（Rich Code Blocks）</strong></div>
       <div id="codingList"></div>
     </div>
 
@@ -184,12 +207,24 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
         <div class="between" style="margin-bottom:8px">
           <strong>手绘推导板（Drawing Pad）</strong>
           <div class="row">
-            <input id="drawTitle" placeholder="草图标题" style="width:180px"/>
+            <label class="muted"><input type="checkbox" id="attachToTurn" style="width:auto" checked/> 附到当前思考轮次</label>
+            <input id="drawTitle" placeholder="草图标题" style="width:150px"/>
             <button onclick="clearPad()">清空</button>
-            <button class="primary" onclick="saveDrawing()">保存到当前课程</button>
+            <button class="primary" onclick="saveDrawing()">保存草图</button>
           </div>
         </div>
-        <canvas id="pad" width="760" height="260"></canvas>
+        <canvas id="pad" width="760" height="240"></canvas>
+      </div>
+      <div class="card">
+        <div class="between" style="margin-bottom:8px">
+          <strong>学习者图片上传与 SVG 批注（Learner Image Annotation）</strong>
+          <div class="row">
+            <input type="file" id="imgUpload" accept="image/*" style="width:190px"/>
+            <button class="primary" onclick="saveAnnotatedImage()">保存带批注图片</button>
+          </div>
+        </div>
+        <canvas id="imgPad" width="760" height="240"></canvas>
+        <div id="imageList" style="margin-top:8px"></div>
       </div>
       <div id="drawingList"></div>
     </div>
@@ -198,7 +233,10 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
       <div class="card">
         <div class="between" style="margin-bottom:8px">
           <strong>随堂结构化笔记（Session Notes）</strong>
-          <button class="primary" onclick="saveNote()">保存笔记</button>
+          <div class="row">
+            <button onclick="exportNoteMd()">导出笔记 .md</button>
+            <button class="primary" onclick="saveNote()">保存笔记</button>
+          </div>
         </div>
         <input id="noteTitle" placeholder="笔记标题" style="margin-bottom:8px"/>
         <textarea id="noteBody" style="min-height:260px" placeholder="# 记录你的推导与反例..."></textarea>
@@ -227,22 +265,10 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
               <option value="true">开启（使用所选 Provider）</option>
             </select>
           </div>
-          <div>
-            <label class="muted">Base URL（自定义兼容接口必填）</label>
-            <input id="setBaseUrl" placeholder="https://api.openai.com/v1"/>
-          </div>
-          <div>
-            <label class="muted">模型名称（Model ID）</label>
-            <input id="setModel" placeholder="claude-sonnet-4-20250514 / gpt-4.1-mini / qwen2.5:7b"/>
-          </div>
-          <div>
-            <label class="muted">本地 CLI 可执行文件（Claude Code / Ollama）</label>
-            <input id="setCliBin" placeholder="claude"/>
-          </div>
-          <div>
-            <label class="muted">自定义请求头 JSON（可选）</label>
-            <input id="setHeaders" placeholder='{"X-Custom-Header":"value"}'/>
-          </div>
+          <div><label class="muted">Base URL</label><input id="setBaseUrl" placeholder="https://api.openai.com/v1"/></div>
+          <div><label class="muted">模型名称</label><input id="setModel" placeholder="claude-sonnet-4-20250514"/></div>
+          <div><label class="muted">本地 CLI 路径</label><input id="setCliBin" placeholder="claude"/></div>
+          <div><label class="muted">自定义请求头 JSON</label><input id="setHeaders" placeholder='{"X-Custom-Header":"value"}'/></div>
         </div>
         <div class="row" style="margin-top:10px">
           <button class="primary" onclick="saveProviderSettings()">保存 Provider 设置</button>
@@ -255,7 +281,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
       <div class="card">
         <strong>官方 API Key（加密写入 Nexa OS Keyring / Vault，绝不回显明文）</strong>
         <div class="row" style="margin-top:8px">
-          <input id="setApiKey" type="password" placeholder="粘贴 sk-ant-... / sk-... / AIza...（保存后自动清空输入框）" style="flex:1"/>
+          <input id="setApiKey" type="password" placeholder="粘贴 API Key（保存后自动清空输入框）" style="flex:1"/>
           <button class="primary" onclick="saveApiKey()">存入加密保险库</button>
         </div>
         <div class="muted" id="vaultStatus" style="margin-top:6px"></div>
@@ -263,329 +289,76 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 
       <div class="grid2">
         <div class="card">
-          <strong>外观主题与语音听写（STT）</strong>
-          <label class="muted">主题</label>
-          <select id="setTheme" style="margin-bottom:8px">
+          <strong>外观主题、配色、字号与语音听写（STT）</strong>
+          <select id="setTheme" style="margin:6px 0">
             <option value="obsidian_dark">Obsidian Dark（暗曜石）</option>
             <option value="paper_light">Paper Light（亮纸张）</option>
             <option value="nord_frost">Nord Frost（极光灰）</option>
           </select>
-          <label class="muted">语音听写引擎</label>
+          <div class="row" style="margin-bottom:6px">
+            <label class="muted">强调色</label><input id="setAccent" type="color" value="#38bdf8" style="width:54px;padding:2px"/>
+            <label class="muted">字号倍率</label><input id="setFontScale" type="number" step="0.05" min="0.85" max="1.35" value="1.0" style="width:74px"/>
+          </div>
           <select id="setSttEngine" style="margin-bottom:6px">
             <option value="web_speech">浏览器 Web Speech API（零配置）</option>
-            <option value="openai_whisper">OpenAI Whisper API</option>
-            <option value="local_http">本地 STT HTTP 服务</option>
+            <option value="openai_whisper">OpenAI Whisper API (/api/v1/stt/transcribe)</option>
+            <option value="local_http">本地 STT HTTP 服务 (/api/v1/stt/transcribe)</option>
           </select>
           <input id="setSttUrl" placeholder="本地 STT Endpoint" style="margin-bottom:6px"/>
           <button class="primary" onclick="saveAppearanceAndStt()">保存外观与语音配置</button>
         </div>
         <div class="card">
-          <strong>内置插件开关（Plugins）</strong>
-          <div id="pluginList" style="margin-top:6px"></div>
+          <strong>插件管理与自定义扩展注册</strong>
+          <div id="pluginList" style="margin:6px 0"></div>
+          <div class="row" style="margin-top:8px">
+            <input id="newPlugId" placeholder="插件 ID" style="width:90px"/>
+            <input id="newPlugName" placeholder="插件名称" style="flex:1"/>
+            <button onclick="registerPlugin()">注册插件</button>
+          </div>
         </div>
       </div>
 
       <div class="card">
-        <strong>System Prompt Overrides（按教学角色在线覆写系统提示词）</strong>
+        <strong>单会话与全局费用 / 上下文压缩明细</strong>
+        <div id="costTableWrap" style="margin-top:6px"></div>
+      </div>
+
+      <div class="card">
+        <strong>System Prompt Overrides（支持按角色在线覆写与一键恢复默认）</strong>
         <div id="promptList" style="margin-top:8px"></div>
       </div>
     </div>
   </section>
 
   <aside class="right">
-    <strong>侧边追问（Side Questions）</strong>
-    <div class="muted" style="margin-bottom:8px">独立持久化支线问答，不打断当前步骤主线</div>
-    <textarea id="sideQInput" placeholder="对当前步骤有任何疑问，随时在这里追问..."></textarea>
-    <button class="primary" style="width:100%;margin:6px 0 10px 0" onclick="askSide()">发送侧边追问</button>
+    <div class="between">
+      <strong>侧边追问（Side Chats）</strong>
+      <button onclick="createSideThread()">+ 新支线</button>
+    </div>
+    <div id="sideThreadBar" class="row" style="margin:6px 0"></div>
+    <div id="sideBudgetWrap" class="muted" style="margin-bottom:6px"></div>
+    <textarea id="sideQInput" placeholder="锚定当前步骤或支线独立追问，不打断主线..."></textarea>
+    <div class="row" style="margin:6px 0 10px 0">
+      <button class="primary" style="flex:1" onclick="askSide()">发送追问</button>
+      <button class="danger" onclick="stopSideThread()">停止支线</button>
+    </div>
     <div id="sideQList"></div>
   </aside>
 </main>
-<script>
-const TOKEN = new URLSearchParams(location.search).get('token') || '';
-let activeSessionId = null, filterKind = '', strokes = [], drawing = false, curPath = [];
 
-async function api(path, method='GET', body=null){
-  const headers = {'Content-Type':'application/json'};
-  if(TOKEN) headers['Authorization'] = 'Bearer ' + TOKEN;
-  const r = await fetch(path, {method, headers, body: body?JSON.stringify(body):null});
-  if(!r.ok) throw new Error(await r.text());
-  const ct = r.headers.get('content-type') || '';
-  return ct.includes('application/json') ? r.json() : r.text();
-}
-
-document.querySelectorAll('.tab').forEach(btn=>btn.onclick=()=>{
-  document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
-  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
-  btn.classList.add('active');
-  document.getElementById('view-'+btn.dataset.view).classList.add('active');
-  if(btn.dataset.view==='graph') reloadGraph();
-  if(btn.dataset.view==='flashcards') loadFlashcards();
-  if(btn.dataset.view==='coding') loadCoding();
-  if(btn.dataset.view==='drawing') loadDrawings();
-  if(btn.dataset.view==='notes') loadNote();
-  if(btn.dataset.view==='settings') loadSettings();
-});
-function openSettings(){ document.querySelector('[data-view="settings"]').click(); }
-
-async function boot(){
-  await loadSettings();
-  await loadSessions();
-}
-async function loadSessions(){
-  const data = await api('/api/v1/sessions' + (filterKind ? '?kind='+filterKind : ''));
-  const a = data.analytics;
-  document.getElementById('costPill').textContent = `${a.total_propositions} 命题 · ${a.total_tokens} tok · $${a.estimated_cost_usd.toFixed(4)}`;
-  const wrap = document.getElementById('sessionList');
-  wrap.innerHTML = '';
-  data.sessions.forEach(s=>{
-    const el = document.createElement('div');
-    el.className = 'sess-item' + (s.id===activeSessionId?' active':'');
-    el.innerHTML = `<div><strong>#${s.id} ${esc(s.title)}</strong></div><div class="muted">${s.phase} · 掌握 ${s.mastery_pct}% · ${s.verified_steps}/${s.step_count}</div>`;
-    el.onclick = ()=>{ activeSessionId = s.id; loadSessionDetail(s.id); loadSessions(); };
-    wrap.appendChild(el);
-  });
-  if(!activeSessionId && data.sessions.length){ activeSessionId = data.sessions[0].id; loadSessionDetail(activeSessionId); }
-}
-async function loadSessionDetail(id){
-  const d = await api(`/api/v1/sessions/${id}`);
-  document.getElementById('sessTitle').textContent = `#${d.session.id} ${d.session.title}`;
-  document.getElementById('sessGoal').textContent = `目标：${d.session.goal} · 掌握度 ${d.session.mastery_pct}%`;
-  const stp = document.getElementById('stepper'); stp.innerHTML='';
-  let activeStep = d.steps.find(x=>x.status==='active'||x.status==='repairing') || d.steps[0];
-  d.steps.forEach(st=>{
-    const b = document.createElement('div');
-    b.className = 'step-box ' + st.status;
-    b.innerHTML = `<div><strong>#${st.ord} ${esc(st.phase)}</strong></div><div class="muted">${esc(st.title)}</div>`;
-    stp.appendChild(b);
-  });
-  document.getElementById('activeStepCard').innerHTML = activeStep ? `
-    <div class="between"><strong>当前节点：${esc(activeStep.title)}</strong><span class="badge">${esc(activeStep.status)}</span></div>
-    <p><strong>预测引导：</strong>${esc(activeStep.prediction_prompt)}</p>
-    <p class="muted"><strong>检验问题：</strong>${esc(activeStep.check_question)}</p>` : '暂无步骤';
-  document.getElementById('turnHistory').innerHTML = d.turns.map(t=>`
-    <div class="card"><div class="between"><strong>置信度 ${t.confidence}/5</strong><span class="muted">${t.repaired_misconception?'触发修复':'验证通过'} · ${t.tokens_used} tok</span></div>
-    <div style="margin:4px 0">${esc(t.thinking_out_loud)}</div><div class="muted">${esc(t.ai_feedback)}</div></div>`).join('');
-  document.getElementById('sideQList').innerHTML = d.side_questions.map(q=>`
-    <div class="card"><div><strong>问：</strong>${esc(q.question)}</div><div class="muted" style="margin-top:4px"><strong>答：</strong>${esc(q.answer)}</div></div>`).join('');
-}
-function setFilter(k){ filterKind=k; loadSessions(); }
-async function createLesson(){
-  const goal = prompt('输入你想攻克的硬核学习目标：','理解卡尔曼滤波如何融合预测与观测不确定性');
-  if(!goal) return;
-  const r = await api('/api/v1/sessions','POST',{goal});
-  activeSessionId = r.session_id;
-  await loadSessions(); await loadSessionDetail(activeSessionId);
-}
-async function genPractice(){
-  const r = await api('/api/v1/practice/generate','POST',{});
-  activeSessionId = r.session_id;
-  await loadSessions(); await loadSessionDetail(activeSessionId);
-}
-async function submitTurn(){
-  if(!activeSessionId) return;
-  const thinking = document.getElementById('thinkInput').value.trim();
-  const confidence = parseInt(document.getElementById('confidenceSel').value,10);
-  const path = document.getElementById('filePathInput').value.trim();
-  await api(`/api/v1/sessions/${activeSessionId}/turn`,'POST',{thinking_out_loud:thinking,confidence,attached_paths:path?[path]:[]});
-  document.getElementById('thinkInput').value='';
-  await loadSessions(); await loadSessionDetail(activeSessionId);
-}
-async function steerSession(){
-  if(!activeSessionId) return;
-  const dir = prompt('输入纠偏指令（例如：跳过推导直接给工程反例）：');
-  if(!dir) return;
-  await api(`/api/v1/sessions/${activeSessionId}/steer`,'POST',{instruction:dir});
-  await loadSessionDetail(activeSessionId);
-}
-async function exportSessionMd(){
-  if(!activeSessionId) return;
-  const md = await api(`/api/v1/sessions/${activeSessionId}/markdown`);
-  const blob = new Blob([md],{type:'text/markdown'}); const a=document.createElement('a');
-  a.href=URL.createObjectURL(blob); a.download=`nexa-learn-session-${activeSessionId}.md`; a.click();
-}
-async function askSide(){
-  if(!activeSessionId) return;
-  const q = document.getElementById('sideQInput').value.trim();
-  if(!q) return;
-  await api(`/api/v1/sessions/${activeSessionId}/side-questions`,'POST',{question:q});
-  document.getElementById('sideQInput').value='';
-  await loadSessionDetail(activeSessionId);
-}
-async function inspectFile(){
-  const p = document.getElementById('filePathInput').value.trim();
-  if(!p) return;
-  try{
-    const r = await api('/api/v1/files/inspect','POST',{path:p});
-    document.getElementById('filePreview').textContent = r.kind==='dir' ? `目录共 ${r.entries.length} 项` : (r.preview||'').slice(0,220);
-  }catch(e){ document.getElementById('filePreview').textContent = e.message; }
-}
-async function reloadGraph(){
-  const svg = await api('/graph.svg');
-  document.getElementById('graphSvgWrap').innerHTML = svg;
-  const g = await api('/api/v1/graph');
-  document.getElementById('nodeList').innerHTML = g.nodes.map(n=>`<div class="between" style="padding:4px 0;border-bottom:1px solid var(--line)"><span>P#${n.id} [${esc(n.domain)}] ${esc(n.claim)}</span><button class="danger" onclick="delNode(${n.id})">删除</button></div>`).join('');
-  document.getElementById('folderList').innerHTML = (g.folders||[]).map(f=>`<div>${esc(f.name)} · ${esc(f.root_path)} (${f.imported_count} 命题 · 覆盖 ${f.coverage_pct}%)</div>`).join('');
-}
-async function delNode(id){ await api(`/api/v1/graph/nodes/${id}`,'DELETE'); reloadGraph(); }
-async function importNotes(){
-  const domain = document.getElementById('mdDomain').value.trim()||'notes';
-  const markdown = document.getElementById('mdInput').value;
-  await api('/api/v1/graph/import','POST',{domain,markdown});
-  document.getElementById('mdInput').value=''; reloadGraph(); loadSessions();
-}
-async function importFolder(){
-  const name = document.getElementById('folderName').value.trim()||'local-docs';
-  const root_path = document.getElementById('folderPath').value.trim();
-  if(!root_path) return;
-  await api('/api/v1/graph/sources','POST',{name,root_path}); reloadGraph();
-}
-async function saveGraphSettings(){
-  await api('/api/v1/graph/render-settings','POST',{layout:document.getElementById('graphLayoutSel').value,show_edge_labels:true,show_confidence_rings:true,cluster_by_domain:true});
-  reloadGraph();
-}
-async function loadFlashcards(){
-  const list = await api('/api/v1/flashcards');
-  document.getElementById('flashcardList').innerHTML = list.map(c=>`
-    <div class="card"><div><strong>Q:</strong> ${esc(c.front)}</div>
-    <details style="margin:6px 0"><summary class="muted">点击翻面查看答案</summary><div style="margin-top:4px">${esc(c.back)}</div></details>
-    <div class="row"><span class="muted">间隔 ${c.interval_days} 天 · EF ${c.ease_factor.toFixed(2)}</span>
-      <button onclick="reviewCard(${c.id},'again')">重来</button><button onclick="reviewCard(${c.id},'hard')">困难</button>
-      <button class="primary" onclick="reviewCard(${c.id},'good')">掌握</button><button onclick="reviewCard(${c.id},'easy')">轻松</button>
-    </div></div>`).join('');
-}
-async function reviewCard(id,rating){ await api(`/api/v1/flashcards/${id}/review`,'POST',{rating}); loadFlashcards(); }
-async function genFlashcards(){ await api('/api/v1/flashcards/generate','POST',{}); loadFlashcards(); }
-async function loadCoding(){
-  const list = await api('/api/v1/coding');
-  document.getElementById('codingList').innerHTML = list.map(p=>`
-    <div class="card"><div class="between"><strong>${esc(p.title)} (${esc(p.language)})</strong><span class="badge">${p.passed?'已通过':'待提交'}</span></div>
-    <p class="muted">${esc(p.prompt)}</p>
-    <textarea id="code_${p.id}" style="font-family:monospace;min-height:110px">${esc(p.last_submission||p.starter_code)}</textarea>
-    <div class="between" style="margin-top:6px"><span class="muted">${esc(p.feedback)}</span><button class="primary" onclick="submitCode(${p.id})">运行检查</button></div></div>`).join('');
-}
-async function submitCode(id){ const code=document.getElementById('code_'+id).value; await api(`/api/v1/coding/${id}/submit`,'POST',{code}); loadCoding(); }
-
-const pad = document.getElementById('pad'), ctx = pad.getContext('2d');
-pad.onpointerdown = e=>{ drawing=true; const r=pad.getBoundingClientRect(); curPath=[[e.clientX-r.left,e.clientY-r.top]]; };
-pad.onpointermove = e=>{ if(!drawing)return; const r=pad.getBoundingClientRect(); const pt=[e.clientX-r.left,e.clientY-r.top]; curPath.push(pt); ctx.strokeStyle='#38bdf8'; ctx.lineWidth=2; ctx.beginPath(); const prev=curPath[curPath.length-2]; ctx.moveTo(prev[0],prev[1]); ctx.lineTo(pt[0],pt[1]); ctx.stroke(); };
-pad.onpointerup = ()=>{ if(drawing&&curPath.length>1) strokes.push(curPath); drawing=false; };
-function clearPad(){ ctx.clearRect(0,0,pad.width,pad.height); strokes=[]; }
-async function saveDrawing(){
-  if(!activeSessionId) return;
-  const d = strokes.map(s=>'M'+s.map(p=>p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' L')).join(' ');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 260"><path d="${d}" fill="none" stroke="#38bdf8" stroke-width="2"/></svg>`;
-  const title = document.getElementById('drawTitle').value.trim()||'推导草图';
-  await api(`/api/v1/sessions/${activeSessionId}/drawings`,'POST',{title,svg_data:svg});
-  clearPad(); loadDrawings();
-}
-async function loadDrawings(){
-  if(!activeSessionId) return;
-  const list = await api(`/api/v1/sessions/${activeSessionId}/drawings`);
-  document.getElementById('drawingList').innerHTML = list.map(x=>`<div class="card"><strong>${esc(x.title)}</strong><div style="margin-top:6px">${x.svg_data}</div></div>`).join('');
-}
-async function loadNote(){
-  if(!activeSessionId) return;
-  const n = await api(`/api/v1/sessions/${activeSessionId}/notes`);
-  document.getElementById('noteTitle').value = n.title||'';
-  document.getElementById('noteBody').value = n.markdown||'';
-}
-async function saveNote(){
-  if(!activeSessionId) return;
-  await api(`/api/v1/sessions/${activeSessionId}/notes`,'POST',{title:document.getElementById('noteTitle').value,markdown:document.getElementById('noteBody').value});
-}
-
-async function loadSettings(){
-  const s = await api('/api/v1/settings');
-  document.body.className = s.theme.active_theme || 'obsidian_dark';
-  document.getElementById('setProvider').value = s.ai.provider;
-  document.getElementById('setEnabled').value = String(s.ai.enabled);
-  document.getElementById('setBaseUrl').value = s.ai.base_url||'';
-  document.getElementById('setModel').value = s.ai.model||'';
-  document.getElementById('setCliBin').value = s.ai.cli_binary||'claude';
-  document.getElementById('setHeaders').value = s.ai.custom_headers_json||'{}';
-  document.getElementById('setTheme').value = s.theme.active_theme||'obsidian_dark';
-  document.getElementById('setSttEngine').value = s.stt.engine||'web_speech';
-  document.getElementById('setSttUrl').value = s.stt.endpoint_url||'';
-  document.getElementById('graphLayoutSel').value = s.graph_render.layout||'layered';
-  document.getElementById('vaultStatus').textContent = `保险库后端：${s.vault_backend} · API Key 状态：${s.api_key_configured ? '已加密保存' : '未配置'}`;
-  document.getElementById('providerHint').textContent = `当前引擎：${s.ai.enabled ? s.ai.provider + ' / ' + s.ai.model : '本地 0-Token 引擎'}`;
-  document.getElementById('pluginList').innerHTML = s.plugins.map(p=>`<div class="between" style="padding:4px 0"><span>${esc(p.name)}</span><input type="checkbox" style="width:auto" ${p.enabled?'checked':''} onchange="togglePlugin('${p.id}',this.checked)"/></div>`).join('');
-  document.getElementById('promptList').innerHTML = s.prompts.map(pr=>`<div style="margin-bottom:8px"><div class="between"><strong>${esc(pr.title)}</strong><button onclick="savePrompt('${pr.role_key}')">保存</button></div><textarea id="pr_${pr.role_key}" style="min-height:54px;margin-top:4px">${esc(pr.content)}</textarea></div>`).join('');
-}
-function onProviderChange(){
-  const p = document.getElementById('setProvider').value;
-  if(p==='anthropic_claude'){ document.getElementById('setBaseUrl').value='https://api.anthropic.com/v1'; document.getElementById('setModel').value='claude-sonnet-4-20250514'; }
-  if(p==='open_ai_compat'){ document.getElementById('setBaseUrl').value='https://api.openai.com/v1'; document.getElementById('setModel').value='gpt-4.1-mini'; }
-  if(p==='google_gemini'){ document.getElementById('setBaseUrl').value='https://generativelanguage.googleapis.com/v1beta/openai'; document.getElementById('setModel').value='gemini-2.5-flash'; }
-  if(p==='ollama_local'){ document.getElementById('setBaseUrl').value='http://127.0.0.1:11434/v1'; document.getElementById('setModel').value='qwen2.5:7b'; }
-  if(p==='claude_code_cli'){ document.getElementById('setBaseUrl').value=''; document.getElementById('setCliBin').value='claude'; document.getElementById('setModel').value='sonnet'; }
-}
-async function saveProviderSettings(){
-  await api('/api/v1/settings/providers','POST',{
-    enabled: document.getElementById('setEnabled').value==='true',
-    provider: document.getElementById('setProvider').value,
-    base_url: document.getElementById('setBaseUrl').value.trim(),
-    model: document.getElementById('setModel').value.trim(),
-    cli_binary: document.getElementById('setCliBin').value.trim(),
-    custom_headers_json: document.getElementById('setHeaders').value.trim()||'{}'
-  });
-  await loadSettings();
-  document.getElementById('providerTestMsg').textContent='已保存 Provider 设置';
-}
-async function saveApiKey(){
-  const k = document.getElementById('setApiKey').value.trim();
-  if(!k) return;
-  const r = await api('/api/v1/settings/keys','POST',{api_key:k});
-  document.getElementById('setApiKey').value='';
-  document.getElementById('vaultStatus').textContent = r.message;
-  await loadSettings();
-}
-async function testProvider(){
-  const r = await api('/api/v1/settings/test-provider','POST',{});
-  document.getElementById('providerTestMsg').textContent = r.message;
-}
-async function discoverModels(){
-  const r = await api('/api/v1/settings/discover-models','POST',{});
-  if(r.models && r.models.length){
-    document.getElementById('setModel').value = r.models[0];
-    document.getElementById('providerTestMsg').textContent = `发现 ${r.models.length} 个模型：${r.models.slice(0,4).join(', ')}`;
-  } else {
-    document.getElementById('providerTestMsg').textContent = r.error || '未拉取到模型';
-  }
-}
-async function saveAppearanceAndStt(){
-  await api('/api/v1/settings','POST',{
-    theme:{active_theme:document.getElementById('setTheme').value,accent_hex:'#38bdf8',font_scale:1.0},
-    stt:{engine:document.getElementById('setSttEngine').value,endpoint_url:document.getElementById('setSttUrl').value,model:'whisper-1',language:'zh-CN'}
-  });
-  await loadSettings();
-}
-async function togglePlugin(id,enabled){ await api(`/api/v1/plugins/${id}`,'POST',{enabled}); }
-async function savePrompt(key){ await api(`/api/v1/settings/prompts/${key}`,'POST',{content:document.getElementById('pr_'+key).value}); }
-
-let recog = null;
-function toggleDictation(){
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if(!SR){ alert('当前浏览器不支持 Web Speech API，请在设置中心配置 Whisper 或本地 STT'); return; }
-  if(recog){ recog.stop(); recog=null; document.getElementById('sttBtn').textContent='语音听写 STT'; return; }
-  recog = new SR(); recog.lang='zh-CN'; recog.continuous=true;
-  recog.onresult = e=>{ const t = Array.from(e.results).map(r=>r[0].transcript).join(''); document.getElementById('thinkInput').value += t; };
-  recog.start(); document.getElementById('sttBtn').textContent='停止听写...';
-}
-
-document.getElementById('globalSearch').addEventListener('keydown', async e=>{
-  if(e.key==='Enter'){
-    const hits = await api('/api/v1/search?q='+encodeURIComponent(e.target.value));
-    document.getElementById('searchResults').innerHTML = hits.map(h=>`<div class="card"><span class="badge">${esc(h.kind)}</span> <strong>${esc(h.title)}</strong><div class="muted">${esc(h.snippet)}</div></div>`).join('') || '<div class="muted">无匹配结果</div>';
-  }
-});
-document.addEventListener('keydown', e=>{
-  if(e.key==='/' && document.activeElement.tagName!=='INPUT' && document.activeElement.tagName!=='TEXTAREA'){ e.preventDefault(); document.getElementById('globalSearch').focus(); }
-  if((e.ctrlKey||e.metaKey) && e.key==='Enter'){ submitTurn(); }
-});
-function esc(s){ return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-boot();
-</script>
+<div class="modal-bg" id="shortcutsModal" onclick="toggleShortcuts()">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div class="between"><strong>快捷键速查（Keyboard Shortcuts）</strong><button onclick="toggleShortcuts()">关闭</button></div>
+    <table style="margin-top:8px">
+      <tr><td><code>/</code></td><td>聚焦全局跨会话/图谱/对话正文检索</td></tr>
+      <tr><td><code>Ctrl + Enter</code></td><td>提交当前 Thinking-Out-Loud 思考</td></tr>
+      <tr><td><code>1 ~ 7</code></td><td>快速切换 7 大工作区标签页</td></tr>
+      <tr><td><code>?</code></td><td>打开/关闭本快捷键速查面板</td></tr>
+      <tr><td><code>Esc</code></td><td>关闭弹窗或中止当前操作</td></tr>
+    </table>
+  </div>
+</div>
+<script>/*__NEXA_LEARN_JS__*/</script>
 </body>
 </html>
 "##;

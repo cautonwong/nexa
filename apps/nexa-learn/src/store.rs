@@ -536,18 +536,27 @@ impl LearnStore {
     pub fn import_source_folder(&self, name: &str, root_path: &str) -> Result<(i64, usize)> {
         let mut total = 0usize;
         let p = Path::new(root_path);
-        if p.is_file() {
-            if let Ok(content) = std::fs::read_to_string(p) {
-                total += self.import_markdown_notes(name, &content)?;
+        let import_one = |fp: &Path| -> Result<usize> {
+            let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if ext == "pdf" {
+                if let Ok((_, txt)) = crate::extras::extract_pdf_text(fp) {
+                    return self.import_markdown_notes(name, &txt);
+                }
+            } else if matches!(ext.as_str(), "md" | "txt") {
+                if let Ok(content) = std::fs::read_to_string(fp) {
+                    return self.import_markdown_notes(name, &content);
+                }
             }
+            Ok(0)
+        };
+        if p.is_file() {
+            total += import_one(p)?;
         } else if p.is_dir() {
             if let Ok(entries) = std::fs::read_dir(p) {
-                for entry in entries.flatten().take(12) {
+                for entry in entries.flatten().take(16) {
                     let ep = entry.path();
-                    if ep.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e, "md" | "txt")) {
-                        if let Ok(content) = std::fs::read_to_string(&ep) {
-                            total += self.import_markdown_notes(name, &content)?;
-                        }
+                    if ep.is_file() {
+                        total += import_one(&ep)?;
                     }
                 }
             }
@@ -630,7 +639,23 @@ impl LearnStore {
                 hits.push(SearchHit { kind: "flashcard".into(), id: c.id, title: c.front, snippet: c.back });
             }
         }
-        hits.truncate(24);
+        for s in self.list_sessions(None, "")? {
+            for t in self.list_turns(s.id)? {
+                if t.thinking_out_loud.to_ascii_lowercase().contains(&q) || t.ai_feedback.to_ascii_lowercase().contains(&q) {
+                    hits.push(SearchHit { kind: "turn".into(), id: t.id, title: format!("会话 #{} 思考轮次", s.id), snippet: t.thinking_out_loud });
+                }
+            }
+            for sq in self.list_side_questions(s.id)? {
+                if sq.question.to_ascii_lowercase().contains(&q) || sq.answer.to_ascii_lowercase().contains(&q) {
+                    hits.push(SearchHit { kind: "side_question".into(), id: sq.id, title: sq.question, snippet: sq.answer });
+                }
+            }
+            let note = self.get_session_note(s.id)?;
+            if note.markdown.to_ascii_lowercase().contains(&q) || note.title.to_ascii_lowercase().contains(&q) {
+                hits.push(SearchHit { kind: "note".into(), id: s.id, title: note.title, snippet: note.markdown.chars().take(120).collect() });
+            }
+        }
+        hits.truncate(40);
         Ok(hits)
     }
 
@@ -707,6 +732,30 @@ impl LearnStore {
     }
     pub fn save_ai_enabled(&self, enabled: bool) -> Result<()> {
         store_ext::set_setting_json(&self.conn, "ai_enabled", &Some(enabled))
+    }
+    pub fn register_custom_plugin(&self, id: &str, name: &str, desc: &str, ver: &str) -> Result<()> {
+        store_ext::register_custom_plugin(&self.conn, id, name, desc, ver)
+    }
+    pub fn reset_prompt_override(&self, role_key: &str) -> Result<String> {
+        store_ext::reset_prompt_override(&self.conn, role_key)
+    }
+    pub fn list_side_threads(&self, session_id: i64) -> Result<Vec<serde_json::Value>> {
+        store_ext::list_side_threads(&self.conn, session_id)
+    }
+    pub fn create_side_thread(&self, session_id: i64, anchor: &str) -> Result<String> {
+        store_ext::create_side_thread(&self.conn, session_id, anchor)
+    }
+    pub fn stop_side_thread(&self, thread_id: &str) -> Result<()> {
+        store_ext::stop_side_thread(&self.conn, thread_id)
+    }
+    pub fn bump_side_thread_tokens(&self, thread_id: &str, delta: usize) -> Result<()> {
+        store_ext::bump_side_thread_tokens(&self.conn, thread_id, delta)
+    }
+    pub fn save_learner_image(&self, sid: i64, step_id: Option<i64>, title: &str, data_url: &str, svg: &str) -> Result<i64> {
+        store_ext::save_learner_image(&self.conn, sid, step_id, title, data_url, svg)
+    }
+    pub fn list_learner_images(&self, sid: i64) -> Result<Vec<serde_json::Value>> {
+        store_ext::list_learner_images(&self.conn, sid)
     }
 }
 

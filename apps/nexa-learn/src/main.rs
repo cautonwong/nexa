@@ -6,11 +6,13 @@
 //! - MCP `2026-07-28` JSON-RPC stdio server (`--mcp-stdio`)
 
 mod agent;
+mod extras;
 mod http_server;
 mod models;
 mod store;
 mod store_ext;
 mod web_ui;
+mod web_ui_js;
 mod workspace;
 
 use std::io::{self, BufRead, Write};
