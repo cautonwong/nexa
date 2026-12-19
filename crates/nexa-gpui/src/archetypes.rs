@@ -889,11 +889,13 @@ fn render_contextual_inspector_card(
                         InspectorFieldKind::Badge => {
                             let is_alarm = f.value.contains("ALARM") || f.value.contains("HIGH");
                             let (bg, fg) = if is_alarm {
-                                (0x7f1d1d, 0xfca5a5)
+                                (0x4c1d24, 0xfca5a5)
+                            } else if f.value.len() <= 8 {
+                                (0x143322, 0x4ade80)
                             } else {
-                                (0x1b4721, 0x22c55e)
+                                (0x242424, 0xd4d4d4)
                             };
-                            badge(f.value.clone(), bg, fg).into_any_element()
+                            div().max_w(px(170.0)).overflow_hidden().truncate().child(badge(f.value.clone(), bg, fg)).into_any_element()
                         }
                         InspectorFieldKind::NumericTabular => div()
                             .text_xs()
@@ -1076,7 +1078,7 @@ fn render_live_data_view(
                 .child(line.clone())
         }));
     } else {
-        if data.chart_points.len() >= 2 && data.chart_points.iter().any(|p| p.value.abs() > 1e-6) {
+        if data.chart_points.len() >= 8 && data.chart_points.iter().any(|p| p.value.abs() > 1e-6) {
             let pts: Vec<LiveChartPoint> = data.chart_points.clone();
             let chart_title = data
                 .chart_title
@@ -1089,40 +1091,40 @@ fn render_live_data_view(
             let chart = LineChart::new(pts)
                 .x(|p: &LiveChartPoint| SharedString::from(p.label.clone()))
                 .y(|p: &LiveChartPoint| p.value)
-                .stroke(rgb(0xe8e8e8))
-                .dot()
-                .tick_margin(1);
+                .stroke(rgb(0xd97706))
+                .tick_margin(8);
 
             center_col = center_col.child(
                 v_flex()
-                    .h(px(160.0))
-                    .p_2()
-                    .gap_1()
-                    .rounded_sm()
-                    .border_1()
+                    .w_full()
+                    .flex_shrink_0()
+                    .px_4()
+                    .py_3()
+                    .gap_2()
+                    .border_b_1()
                     .border_color(border_col)
                     .bg(rgb(row_bg))
                     .child(
                         h_flex()
+                            .w_full()
                             .min_w_0()
-                            .flex_wrap()
+                            .flex_shrink_0()
                             .gap_2()
                             .justify_between()
                             .items_center()
                             .child(div().min_w_0().truncate().child(section_title(chart_title, muted)))
                             .child(
                                 h_flex()
-                                    .min_w_0()
-                                    .flex_wrap()
+                                    .flex_shrink_0()
                                     .gap_2()
                                     .items_center()
                                     .when_some(data.waveform_summary.clone(), |this, summary| {
-                                        this.child(badge(summary, if is_dark { 0x451a03 } else { 0xfef3c7 }, if is_dark { 0xfcd34d } else { 0x92400e }))
+                                        this.child(badge(summary, if is_dark { 0x3b2e13 } else { 0xfef3c7 }, if is_dark { 0xfcd34d } else { 0x92400e }))
                                     })
                                     .child(badge(chart_badge, if is_dark { 0x262626 } else { 0xeae8e0 }, if is_dark { 0xd4d4d4 } else { 0x171716 })),
                             ),
                     )
-                    .child(div().flex_1().w_full().child(chart)),
+                    .child(div().w_full().h(px(120.0)).overflow_hidden().child(chart)),
             );
         }
 
@@ -1430,7 +1432,7 @@ fn render_oscilloscope_panel(
         );
     }
 
-    let mut cursor_strip = h_flex().gap_2().items_center().justify_between();
+    let mut cursor_strip = h_flex().w_full().min_w_0().flex_wrap().gap_2().items_center().justify_between();
     if let Some(m) = scope.measure_cursors() {
         let freq_txt = m
             .freq_hz
@@ -1463,7 +1465,7 @@ fn render_oscilloscope_panel(
     }
 
     let ctrl_bg = if is_dark { 0x1c1c1c } else { 0xe6e4dc };
-    let mut scope_ctrls = h_flex().gap_1().items_center();
+    let mut scope_ctrls = h_flex().flex_shrink_0().flex_wrap().gap_1().items_center();
     let ctrl_specs: &[(&str, &str, &str)] = &[
         ("scope-ctrl-zin", "放大", "scope-zoom-in"),
         ("scope-ctrl-zout", "缩小", "scope-zoom-out"),
@@ -1532,6 +1534,8 @@ fn render_hex_disasm_link_panel(
 
     let mut sec_col = v_flex()
         .flex_1()
+        .min_w_0()
+        .overflow_hidden()
         .p_2()
         .gap_1()
         .rounded_sm()
@@ -1554,8 +1558,13 @@ fn render_hex_disasm_link_panel(
             .rounded_sm()
             .cursor_pointer()
             .bg(rgb(if is_active { active_bg } else { pane_bg }))
+            .gap_2()
+            .min_w_0()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_xs()
                     .font_weight(if is_active {
                         FontWeight::SEMIBOLD
@@ -1567,6 +1576,7 @@ fn render_hex_disasm_link_panel(
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_xs()
                     .text_color(muted)
                     .child(format!("0x{:06X}", entry.file_offset)),
@@ -1596,6 +1606,8 @@ fn render_hex_disasm_link_panel(
 
     let hex_col = v_flex()
         .flex_1()
+        .min_w_0()
+        .overflow_hidden()
         .p_2()
         .gap_1()
         .rounded_sm()
@@ -1626,6 +1638,8 @@ fn render_hex_disasm_link_panel(
 
     let disasm_col = v_flex()
         .flex_1()
+        .min_w_0()
+        .overflow_hidden()
         .p_2()
         .gap_1()
         .rounded_sm()
@@ -1680,5 +1694,5 @@ fn render_hex_disasm_link_panel(
                 ))
                 .child(badge(link.summary_line(), if is_dark { 0x242424 } else { 0xe6e4dc }, if is_dark { 0xd4d4d4 } else { 0x171716 })),
         )
-        .child(h_flex().gap_2().w_full().child(sec_col).child(hex_col).child(disasm_col))
+        .child(h_flex().gap_2().w_full().min_w_0().overflow_hidden().child(sec_col).child(hex_col).child(disasm_col))
 }

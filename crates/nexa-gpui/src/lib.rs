@@ -279,7 +279,7 @@ impl ShellViewModel {
             show_inspector: true,
             show_dev_tools: false,
             show_more_actions: false,
-            show_bottom_drawer: true,
+            show_bottom_drawer: false,
             is_dark,
             pending_mcp_approval: None,
             last_approval_decision: None,
@@ -631,7 +631,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .unwrap_or_else(|| "loopback".into());
 
             let filter_input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Filter rows (key, label, value, alarm)...")
+                InputState::new(window, cx).placeholder("搜索编号、名称或状态…")
             });
             let connection_input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -1155,6 +1155,9 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .border_color(cx.theme().border)
                 .child(
                     h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
                         .gap_4()
                         .items_center()
                         .children(left_status)
@@ -1196,7 +1199,8 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 )
                 .child(
                     h_flex()
-                        .gap_4()
+                        .flex_shrink_0()
+                        .gap_3()
                         .items_center()
                         .when(self.vm.show_dev_tools, |this| {
                             this.child(

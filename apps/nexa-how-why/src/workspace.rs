@@ -786,7 +786,7 @@ impl HowWhyWorkspaceState {
                     primary: false,
                 },
             ],
-            filter_query: if self.active_mode == QueryMode::Arch { String::new() } else { rep.query.clone() },
+            filter_query: String::new(),
             chart_title,
             chart_badge,
             waveform_summary: Some(format!(

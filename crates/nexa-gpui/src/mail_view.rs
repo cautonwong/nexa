@@ -656,7 +656,7 @@ fn render_mail_3pane(
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(msg.preview.chars().take(54).collect::<String>()),
+                            .truncate().child(msg.preview.clone()),
                     )
                     .child(badges),
             );
@@ -815,7 +815,7 @@ fn render_reading_pane(
                 .gap_1()
                 .child(click_btn(
                     "rd-reader",
-                    if mail.reader_mode { "Reader: ON" } else { "Reader Mode" },
+                    if mail.reader_mode { "Reader: ON" } else { "阅读模式" },
                     "mail:toggle-reader".into(),
                     if mail.reader_mode { accent } else { card_bg },
                     if mail.reader_mode { 0xffffff } else { fg_u32 },
@@ -824,7 +824,7 @@ fn render_reading_pane(
                 ))
                 .child(click_btn(
                     "rd-tab",
-                    "Open in Tab",
+                    "新标签页",
                     format!("mail:tab-open:{}", msg.id),
                     card_bg,
                     fg_u32,
@@ -1027,7 +1027,7 @@ fn render_reading_pane(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(accent))
+                                .text_color(rgb(if is_dark { 0xf59e0b } else { 0xb45309 }))
                                 .child(text.clone()),
                         )
                         .child(div().text_xs().text_color(muted).child(format!("({href})"))),
@@ -1144,7 +1144,7 @@ fn render_reading_pane(
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted)
-                    .child(format!("CONVERSATION THREAD ({} MESSAGES)", thread_msgs.len())),
+                    .child(format!("会话往来（{} 封）", thread_msgs.len())),
             );
         for tm in thread_msgs {
             let active = tm.id == msg.id;
@@ -1160,13 +1160,19 @@ fn render_reading_pane(
                 .border_color(if active { rgb(accent).into() } else { border_col })
                 .bg(rgb(card_bg))
                 .cursor_pointer()
+                .gap_2()
+                .min_w_0()
+                .overflow_hidden()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_xs()
                         .text_color(fg)
                         .child(format!("{}: {}", tm.sender_name, tm.preview)),
                 )
-                .child(div().text_xs().text_color(muted).child(tm.date_short.clone()));
+                .child(div().flex_shrink_0().text_xs().text_color(muted).child(tm.date_short.clone()));
             if let Some(cb) = on_cb {
                 item = item.on_click(move |_, window, cx| cb(sel_act.clone(), window, cx));
             }
