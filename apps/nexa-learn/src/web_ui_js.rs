@@ -1,21 +1,47 @@
 //! Client-side interaction engine for Nexa Learn's editorial study studio.
-//! Zero window.prompt()/alert(): uses in-app modals, Command Palette (Cmd+K / /),
-//! tactile 5-segment confidence bar, interactive study flashcards, ink swatches + undo,
-//! collapsible Side-Chat drawer, and toast notifications.
+//! Features: localized phase/status labels, clickable step inspection, lightweight Markdown
+//! prose renderer, single-editor coding workspace, provider-aware Settings visibility,
+//! loading feedback on submission, interactive Command Palette navigation, and zero native dialogs.
 
 pub const WEB_UI_JS: &str = r##"
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 let activeSessionId = null, activeSideThread = 'default', filterKind = '', selectedConfidence = 3;
-let strokes = [], drawing = false, curPath = [], inkColor = '#e6e6e6', activeAbort = null;
+let activeStepsCache = [], viewedStepIdx = -1;
+let strokes = [], drawing = false, curPath = [], inkColor = '#e8e8e8', activeAbort = null;
 let imgDataUrl = '', imgStrokes = [], imgDrawing = false, imgCur = [];
 let flashcardsCache = [], cardIdx = 0, cardFlipped = false, modalHandler = null;
+
+const PHASE_LABEL = {predict:'直觉预测', intuition:'概念建构', verify:'推导验证', transfer:'迁移应用'};
+const STATUS_LABEL = {active:'进行中', verified:'已掌握', repairing:'修复中', pending:'待解锁'};
+function phaseZh(p){ return PHASE_LABEL[p] || p; }
+function statusZh(s){ return STATUS_LABEL[s] || s; }
+
+function renderMd(raw){
+  let s = esc(raw||'');
+  s = s.replace(/```([\s\S]*?)```/g, (_,c)=>`<pre><code>${c.trim()}</code></pre>`);
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  const lines = s.split('\n');
+  let out = [], inUl = false;
+  for(const ln of lines){
+    if(ln.startsWith('- ')){
+      if(!inUl){ out.push('<ul>'); inUl=true; }
+      out.push(`<li>${ln.slice(2)}</li>`);
+    }else{
+      if(inUl){ out.push('</ul>'); inUl=false; }
+      if(ln.trim()) out.push(`<p>${ln}</p>`);
+    }
+  }
+  if(inUl) out.push('</ul>');
+  return out.join('');
+}
 
 function toast(msg){
   const wrap = document.getElementById('toastWrap');
   const el = document.createElement('div');
   el.className = 'toast'; el.textContent = msg;
   wrap.appendChild(el);
-  setTimeout(()=>{ el.style.opacity='0'; setTimeout(()=>el.remove(), 220); }, 2500);
+  setTimeout(()=>{ el.style.opacity='0'; setTimeout(()=>el.remove(), 220); }, 2600);
 }
 
 async function api(path, method='GET', body=null, signal=null){
@@ -27,18 +53,17 @@ async function api(path, method='GET', body=null, signal=null){
   return ct.includes('application/json') ? r.json() : r.text();
 }
 
-document.querySelectorAll('.tab').forEach(btn=>btn.onclick=()=>{
-  document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
-  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
-  btn.classList.add('active');
-  document.getElementById('view-'+btn.dataset.view).classList.add('active');
-  if(btn.dataset.view==='graph') reloadGraph();
-  if(btn.dataset.view==='flashcards') loadFlashcards();
-  if(btn.dataset.view==='coding') loadCoding();
-  if(btn.dataset.view==='drawing'){ loadDrawings(); loadImages(); }
-  if(btn.dataset.view==='notes') loadNote();
-  if(btn.dataset.view==='settings') loadSettings();
-});
+function switchView(name){
+  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active', b.dataset.view===name));
+  document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active', v.id==='view-'+name));
+  if(name==='graph') reloadGraph();
+  if(name==='flashcards') loadFlashcards();
+  if(name==='coding') loadCoding();
+  if(name==='drawing'){ loadDrawings(); loadImages(); }
+  if(name==='notes') loadNote();
+  if(name==='settings') loadSettings();
+}
+document.querySelectorAll('.tab').forEach(btn=>btn.onclick=()=>switchView(btn.dataset.view));
 
 document.querySelectorAll('.snav-btn').forEach(btn=>btn.onclick=()=>{
   document.querySelectorAll('.snav-btn').forEach(b=>b.classList.remove('active'));
@@ -76,7 +101,7 @@ async function confirmActionModal(){
 function openNewLessonModal(){
   openActionModal('新建学习课程', '输入你想攻克的硬核学习目标...', '理解卡尔曼滤波如何融合预测与观测不确定性', async goal=>{
     const r = await api('/api/v1/sessions','POST',{goal});
-    activeSessionId = r.session_id;
+    activeSessionId = r.session_id; viewedStepIdx = -1;
     toast('已生成 4 阶段学习路径');
     await loadSessions(); await loadSessionDetail(activeSessionId);
   });
@@ -104,55 +129,66 @@ async function boot(){ await loadSettings(); await loadSessions(); }
 async function loadSessions(){
   const data = await api('/api/v1/sessions' + (filterKind ? '?kind='+filterKind : ''));
   const a = data.analytics;
-  document.getElementById('costPill').textContent = `${a.total_propositions} 命题 · ${a.total_tokens} tok · $${a.estimated_cost_usd.toFixed(4)}`;
+  document.getElementById('costPill').innerHTML = `<span>${a.total_propositions} 命题</span><span>${a.total_tokens} tok · $${a.estimated_cost_usd.toFixed(4)}</span>`;
   const wrap = document.getElementById('sessionList'); wrap.innerHTML = '';
   data.sessions.forEach(s=>{
     const el = document.createElement('div');
     el.className = 'sess-item' + (s.id===activeSessionId?' active':'');
     el.innerHTML = `<div class="sess-title">${esc(s.title)}</div>
-      <div class="sess-sub"><span>${esc(s.phase)}</span><span>${s.mastery_pct}% · ${s.verified_steps}/${s.step_count}</span></div>
+      <div class="sess-sub"><span>${esc(phaseZh(s.phase))}</span><span>${s.mastery_pct}% · ${s.verified_steps}/${s.step_count}</span></div>
       <div class="mini-bar"><span style="width:${s.mastery_pct}%"></span></div>`;
-    el.onclick = ()=>{ activeSessionId = s.id; loadSessionDetail(s.id); loadSessions(); };
+    el.onclick = ()=>{ activeSessionId = s.id; viewedStepIdx = -1; loadSessionDetail(s.id); loadSessions(); };
     wrap.appendChild(el);
   });
   if(!activeSessionId && data.sessions.length){ activeSessionId = data.sessions[0].id; loadSessionDetail(activeSessionId); }
+}
+
+function renderStepTrackAndSheet(){
+  const stp = document.getElementById('stepper'); stp.innerHTML='';
+  const defaultIdx = Math.max(0, activeStepsCache.findIndex(x=>x.status==='active'||x.status==='repairing'));
+  const curIdx = (viewedStepIdx >= 0 && viewedStepIdx < activeStepsCache.length) ? viewedStepIdx : defaultIdx;
+  activeStepsCache.forEach((st, idx)=>{
+    const b = document.createElement('button');
+    b.className = 'step-node ' + st.status + (idx===curIdx ? ' selected' : '');
+    b.innerHTML = `<div class="step-head"><span class="step-head-l"><span class="dot ${st.status}"></span><span>${esc(phaseZh(st.phase))}</span></span><span>${esc(statusZh(st.status))}</span></div><div class="step-caption">${esc(st.title)}</div>`;
+    b.onclick = ()=>{ viewedStepIdx = idx; renderStepTrackAndSheet(); };
+    stp.appendChild(b);
+  });
+  const step = activeStepsCache[curIdx];
+  document.getElementById('activeStepCard').innerHTML = step ? `
+    <div class="between"><h2 style="font-size:18px">${esc(step.title)}</h2><span class="muted">${esc(phaseZh(step.phase))} · ${esc(statusZh(step.status))}</span></div>
+    <div class="callout"><div class="callout-label">先预测再看结论</div><div class="md-prose">${renderMd(step.prediction_prompt)}</div></div>
+    <div class="check-box"><strong style="color:var(--fg)">检验问题：</strong>${renderMd(step.check_question)}</div>` : '<div class="muted">暂无步骤</div>';
 }
 
 async function loadSessionDetail(id){
   const d = await api(`/api/v1/sessions/${id}`);
   document.getElementById('sessTitle').textContent = d.session.title;
   document.getElementById('sessGoal').textContent = `${d.session.goal} · 掌握度 ${d.session.mastery_pct}%`;
-  const stp = document.getElementById('stepper'); stp.innerHTML='';
-  const activeStep = d.steps.find(x=>x.status==='active'||x.status==='repairing') || d.steps[0];
-  d.steps.forEach(st=>{
-    const b = document.createElement('div');
-    b.className = 'step-node ' + st.status;
-    b.innerHTML = `<div class="step-head"><span class="dot ${st.status}"></span><span>${esc(st.phase)}</span></div><div class="step-caption">${esc(st.title)}</div>`;
-    stp.appendChild(b);
-  });
-  document.getElementById('activeStepCard').innerHTML = activeStep ? `
-    <div class="between"><h3>${esc(activeStep.title)}</h3><span class="muted">${esc(activeStep.status)}</span></div>
-    <div class="callout"><div class="callout-label">先预测再看结论</div><div class="reading-prose" style="margin-top:2px">${esc(activeStep.prediction_prompt)}</div></div>
-    <div class="reading-prose" style="color:var(--muted);font-size:14px;margin-top:14px"><strong style="color:var(--fg)">检验问题：</strong>${esc(activeStep.check_question)}</div>` : '<div class="muted">暂无步骤</div>';
+  activeStepsCache = d.steps || [];
+  renderStepTrackAndSheet();
   document.getElementById('turnHistory').innerHTML = d.turns.map(t=>`
     <div class="turn-item">
       <div class="turn-meta"><span>思考轮次 · 置信度 ${t.confidence}/5</span><span>${t.repaired_misconception?'触发概念修复':'验证通过'} · ${t.tokens_used} tok</span></div>
-      <div class="turn-user">${esc(t.thinking_out_loud)}</div>
-      <div class="turn-ai">${esc(t.ai_feedback)}</div>
+      <div class="turn-user md-prose">${renderMd(t.thinking_out_loud)}</div>
+      <div class="turn-ai md-prose">${renderMd(t.ai_feedback)}</div>
     </div>`).join('');
-  document.getElementById('sideQList').innerHTML = d.side_questions.length ? d.side_questions.map(q=>`
-    <div style="padding:10px 0;border-bottom:1px solid var(--line)">
-      <div style="font-weight:500;margin-bottom:4px">${esc(q.question)}</div>
-      <div class="muted" style="line-height:1.55">${esc(q.answer)}</div>
+  const qCount = d.side_questions.length;
+  document.getElementById('sideToggleBtn').textContent = qCount ? `侧边追问 (${qCount})` : '侧边追问';
+  document.getElementById('sideQList').innerHTML = qCount ? d.side_questions.map(q=>`
+    <div style="padding:12px 0;border-bottom:1px solid var(--line)">
+      <div style="font-weight:600;margin-bottom:6px">${esc(q.question)}</div>
+      <div class="md-prose" style="font-size:13.5px;color:var(--fg-soft)">${renderMd(q.answer)}</div>
     </div>`).join('') : '<div class="muted">暂无侧边追问，随时在下方输入疑问。</div>';
   loadSideThreads();
 }
 
 async function loadPlanTree(){
   if(!activeSessionId) return;
-  const pt = await api(`/api/v1/sessions/${activeSessionId}/plan-tree`);
   const card = document.getElementById('planTreeCard');
-  card.style.display = card.style.display==='none' ? 'block' : 'none';
+  if(card.style.display==='block'){ card.style.display='none'; return; }
+  const pt = await api(`/api/v1/sessions/${activeSessionId}/plan-tree`);
+  card.style.display = 'block';
   card.innerHTML = `<div class="between"><strong>计划树与 Mermaid 大纲</strong><button class="ghost" onclick="document.getElementById('planTreeCard').style.display='none'">收起</button></div><pre class="code">${esc(pt.mermaid)}</pre>`;
 }
 async function loadDemo(){
@@ -173,15 +209,18 @@ function setFilter(k, btn){
 }
 async function genPractice(){
   const r = await api('/api/v1/practice/generate','POST',{});
-  activeSessionId = r.session_id;
+  activeSessionId = r.session_id; viewedStepIdx = -1;
   toast('已基于知识图谱生成无标签迁移题');
   await loadSessions(); await loadSessionDetail(activeSessionId);
 }
 async function submitTurn(){
   if(!activeSessionId) return;
-  activeAbort = new AbortController();
-  document.getElementById('abortBtn').style.display='inline-block';
   const thinking = document.getElementById('thinkInput').value.trim();
+  if(!thinking){ toast('请先写下你的推导或直觉预测'); return; }
+  activeAbort = new AbortController();
+  const subBtn = document.getElementById('submitTurnBtn');
+  subBtn.disabled = true; subBtn.textContent = '验证中...';
+  document.getElementById('abortBtn').style.display='inline-block';
   const path = document.getElementById('filePathInput').value.trim();
   try{
     const res = await api(`/api/v1/sessions/${activeSessionId}/turn`,'POST',{thinking_out_loud:thinking,confidence:selectedConfidence,attached_paths:path?[path]:[]},activeAbort.signal);
@@ -189,7 +228,7 @@ async function submitTurn(){
     toast(res.needs_repair ? '置信度偏低或存疑：已触发概念修复' : '验证通过，已写入知识图谱');
     await loadSessions(); await loadSessionDetail(activeSessionId);
   }catch(e){ if(e.name!=='AbortError') toast(e.message); }
-  finally{ activeAbort = null; document.getElementById('abortBtn').style.display='none'; }
+  finally{ activeAbort = null; subBtn.disabled = false; subBtn.textContent = '提交思考 ⌘↵'; document.getElementById('abortBtn').style.display='none'; }
 }
 async function abortTurn(){
   if(activeAbort) activeAbort.abort();
@@ -206,7 +245,7 @@ async function exportSessionMd(){
 async function loadSideThreads(){
   if(!activeSessionId) return;
   const list = await api(`/api/v1/sessions/${activeSessionId}/side-threads`);
-  document.getElementById('sideThreadBar').innerHTML = list.map(t=>`<button class="${t.id===activeSideThread?'primary':'ghost'}" style="padding:3px 7px" onclick="selectSideThread('${t.id}')">${esc(t.anchor_label)}${t.stopped?' · 已停':''}</button>`).join('');
+  document.getElementById('sideThreadBar').innerHTML = list.map(t=>`<button class="${t.id===activeSideThread?'primary':'ghost'}" style="padding:4px 8px;font-size:12px" onclick="selectSideThread('${t.id}')">${esc(t.anchor_label)}${t.stopped?' · 已停':''}</button>`).join('');
   if(list.length){
     const cur = list.find(x=>x.id===activeSideThread) || list[0];
     activeSideThread = cur.id;
@@ -247,8 +286,8 @@ async function reloadGraph(){
   const wrap = document.getElementById('graphSvgWrap'); wrap.innerHTML = svg;
   bindGraphDrag(wrap.querySelector('svg'));
   const g = await api('/api/v1/graph');
-  document.getElementById('nodeList').innerHTML = g.nodes.map(n=>`<div class="between" style="padding:7px 0;border-bottom:1px solid var(--line)"><span><span class="muted">P#${n.id} · ${esc(n.domain)}</span> &nbsp;${esc(n.claim)}</span><button class="danger" onclick="delNode(${n.id})">删除</button></div>`).join('');
-  document.getElementById('folderList').innerHTML = (g.folders||[]).map(f=>`<div style="padding:3px 0">${esc(f.name)} · ${esc(f.root_path)}（${f.imported_count} 命题 · 覆盖 ${f.coverage_pct}%）</div>`).join('');
+  document.getElementById('nodeList').innerHTML = g.nodes.map(n=>`<div class="between" style="padding:9px 0;border-bottom:1px solid var(--line)"><span><span class="muted">P#${n.id} · ${esc(n.domain)}</span> &nbsp;${esc(n.claim)}</span><button class="danger" onclick="delNode(${n.id})">删除</button></div>`).join('');
+  document.getElementById('folderList').innerHTML = (g.folders||[]).map(f=>`<div style="padding:4px 0">${esc(f.name)} · ${esc(f.root_path)}（${f.imported_count} 命题 · 覆盖 ${f.coverage_pct}%）</div>`).join('');
 }
 function bindGraphDrag(svg){
   if(!svg) return;
@@ -298,10 +337,10 @@ function renderFlashcardStage(){
   if(!flashcardsCache.length){ stage.innerHTML='<div class="panel-block muted">暂无闪卡，点击右上角从知识图谱生成。</div>'; return; }
   const c = flashcardsCache[cardIdx];
   stage.innerHTML = `<div class="flash-stage" onclick="flipCard()">
-    <div><div class="muted" style="margin-bottom:8px">间隔 ${c.interval_days} 天 · 难度因子 ${c.ease_factor.toFixed(2)}</div>
+    <div><div class="muted" style="margin-bottom:10px">间隔 ${c.interval_days} 天 · 难度因子 ${c.ease_factor.toFixed(2)}</div>
     <div class="flash-q">${esc(c.front)}</div>
-    ${cardFlipped ? `<div class="flash-a">${esc(c.back)}</div>` : `<div class="muted" style="margin-top:24px">点击卡片或按 Space 查看答案</div>`}</div>
-    <div class="row" style="margin-top:20px" onclick="event.stopPropagation()">
+    ${cardFlipped ? `<div class="flash-a md-prose">${renderMd(c.back)}</div>` : `<div class="muted" style="margin-top:28px">点击卡片或按 Space 查看答案</div>`}</div>
+    <div class="row" style="margin-top:24px" onclick="event.stopPropagation()">
       <button onclick="reviewCard(${c.id},'again')">1 · 重来</button>
       <button onclick="reviewCard(${c.id},'hard')">2 · 困难</button>
       <button class="primary" onclick="reviewCard(${c.id},'good')">3 · 掌握</button>
@@ -319,11 +358,15 @@ async function genFlashcards(){ const r = await api('/api/v1/flashcards/generate
 async function loadCoding(){
   const list = await api('/api/v1/coding');
   document.getElementById('codingList').innerHTML = list.map(p=>`
-    <div class="panel-block"><div class="between" style="margin-bottom:6px"><strong>${esc(p.title)} · ${esc(p.language)}</strong><div class="row"><button class="ghost" onclick="copyCode(${p.id})">复制代码</button><span class="muted" style="color:${p.passed?'var(--ok)':'var(--muted)'}">${p.passed?'已通过':'待提交'}</span></div></div>
-    <div class="muted" style="margin-bottom:8px">${esc(p.prompt)}</div>
-    <pre class="code">${esc(p.last_submission||p.starter_code)}</pre>
-    <textarea id="code_${p.id}" style="font-family:ui-monospace,monospace;min-height:104px">${esc(p.last_submission||p.starter_code)}</textarea>
-    <div class="between" style="margin-top:8px"><span class="muted">${esc(p.feedback)}</span><button class="primary" onclick="submitCode(${p.id})">运行检查</button></div></div>`).join('');
+    <div class="panel-block">
+      <div class="between" style="margin-bottom:6px"><strong>${esc(p.title)}</strong><span class="muted" style="color:${p.passed?'var(--ok)':'var(--muted)'}">${p.passed?'已通过':'待提交'}</span></div>
+      <div class="muted" style="margin-bottom:8px">${esc(p.prompt)}</div>
+      <div class="code-editor-wrap">
+        <div class="code-editor-bar"><span>${esc(p.language)}</span><div class="row"><button class="ghost" style="padding:4px 8px" onclick="copyCode(${p.id})">复制代码</button><button class="primary" style="padding:5px 10px" onclick="submitCode(${p.id})">运行检查</button></div></div>
+        <textarea id="code_${p.id}">${esc(p.last_submission||p.starter_code)}</textarea>
+      </div>
+      <div class="muted" style="margin-top:8px">${esc(p.feedback)}</div>
+    </div>`).join('');
 }
 function copyCode(id){ navigator.clipboard && navigator.clipboard.writeText(document.getElementById('code_'+id).value); toast('已复制到剪贴板'); }
 async function submitCode(id){
@@ -396,9 +439,23 @@ async function saveNote(){
 }
 function exportNoteMd(){ downloadText((document.getElementById('noteTitle').value||'session-note')+'.md', document.getElementById('noteBody').value); toast('已导出笔记 .md'); }
 
+function syncProviderFields(){
+  const p = document.getElementById('setProvider').value;
+  const isLocal = p === 'local_zero_token';
+  const isCli = p === 'claude_code_cli';
+  const isOllama = p === 'ollama_local';
+  document.getElementById('fieldBaseUrl').classList.toggle('hidden', isLocal || isCli);
+  document.getElementById('fieldModel').classList.toggle('hidden', isLocal);
+  document.getElementById('fieldCliBin').classList.toggle('hidden', !isCli);
+  document.getElementById('fieldHeaders').classList.toggle('hidden', isLocal || isCli || isOllama);
+  document.getElementById('vaultSection').classList.toggle('hidden', isLocal || isCli || isOllama);
+  document.getElementById('btnDiscoverModels').classList.toggle('hidden', isLocal || isCli);
+}
+
 async function loadSettings(){
   const s = await api('/api/v1/settings');
   document.body.className = s.theme.active_theme || 'obsidian_dark';
+  if(s.theme.active_theme === 'paper_light' && inkColor === '#e8e8e8') inkColor = '#171716';
   if(s.theme.accent_hex && s.theme.accent_hex !== '#38bdf8') document.documentElement.style.setProperty('--acc', s.theme.accent_hex);
   document.documentElement.style.setProperty('--fs', (14 * (s.theme.font_scale||1.0)).toFixed(1) + 'px');
   document.getElementById('setProvider').value = s.ai.provider;
@@ -407,18 +464,19 @@ async function loadSettings(){
   document.getElementById('setModel').value = s.ai.model||'';
   document.getElementById('setCliBin').value = s.ai.cli_binary||'claude';
   document.getElementById('setHeaders').value = s.ai.custom_headers_json||'{}';
+  syncProviderFields();
   document.getElementById('setTheme').value = s.theme.active_theme||'obsidian_dark';
-  document.getElementById('setAccent').value = s.theme.accent_hex||'#e6e6e6';
+  document.getElementById('setAccent').value = s.theme.accent_hex||'#e8e8e8';
   document.getElementById('setFontScale').value = s.theme.font_scale||1.0;
   document.getElementById('setSttEngine').value = s.stt.engine||'web_speech';
   document.getElementById('setSttUrl').value = s.stt.endpoint_url||'';
   document.getElementById('graphLayoutSel').value = s.graph_render.layout||'layered';
   document.getElementById('vaultStatus').textContent = `保险库后端：${s.vault_backend} · API Key：${s.api_key_configured ? '已加密保存' : '未配置'}`;
-  document.getElementById('providerHint').textContent = s.ai.enabled ? `${s.ai.provider} · ${s.ai.model}` : '本地 0-Token 引擎';
-  document.getElementById('pluginList').innerHTML = s.plugins.map(p=>`<div class="between" style="padding:8px 0;border-bottom:1px solid var(--line)"><div><strong>${esc(p.name)}</strong><div class="muted">${esc(p.description)} · v${esc(p.version)}</div></div><input type="checkbox" style="width:auto" ${p.enabled?'checked':''} onchange="togglePlugin('${p.id}',this.checked)"/></div>`).join('');
-  document.getElementById('promptList').innerHTML = s.prompts.map(pr=>`<div style="margin-bottom:14px"><div class="between" style="margin-bottom:4px"><strong>${esc(pr.title)}</strong><div class="row"><button class="ghost" onclick="resetPrompt('${pr.role_key}')">恢复默认</button><button onclick="savePrompt('${pr.role_key}')">保存</button></div></div><textarea id="pr_${pr.role_key}" style="min-height:60px">${esc(pr.content)}</textarea></div>`).join('');
+  document.getElementById('providerHint').textContent = s.ai.enabled ? `${s.ai.provider} · ${s.ai.model}` : '本地 0-Token';
+  document.getElementById('pluginList').innerHTML = s.plugins.map(p=>`<div class="between" style="padding:10px 0;border-bottom:1px solid var(--line)"><div><strong>${esc(p.name)}</strong><div class="muted">${esc(p.description)} · v${esc(p.version)}</div></div><input type="checkbox" style="width:auto" ${p.enabled?'checked':''} onchange="togglePlugin('${p.id}',this.checked)"/></div>`).join('');
+  document.getElementById('promptList').innerHTML = s.prompts.map(pr=>`<div style="margin-bottom:16px"><div class="between" style="margin-bottom:6px"><strong>${esc(pr.title)}</strong><div class="row"><button class="ghost" onclick="resetPrompt('${pr.role_key}')">恢复默认</button><button onclick="savePrompt('${pr.role_key}')">保存</button></div></div><textarea id="pr_${pr.role_key}" style="min-height:68px">${esc(pr.content)}</textarea></div>`).join('');
   const c = await api('/api/v1/costs');
-  document.getElementById('costTableWrap').innerHTML = `<table><tr><th>课程</th><th>阶段</th><th>Tokens</th><th>估算费用</th></tr>` + c.sessions.map(x=>`<tr><td>${esc(x.title)}</td><td class="muted">${esc(x.phase)}</td><td>${x.total_tokens}</td><td>$${x.estimated_cost_usd.toFixed(4)}</td></tr>`).join('') + `</table>`;
+  document.getElementById('costTableWrap').innerHTML = `<table><tr><th>课程</th><th>阶段</th><th>Tokens</th><th>估算费用</th></tr>` + c.sessions.map(x=>`<tr><td>${esc(x.title)}</td><td class="muted">${esc(phaseZh(x.phase))}</td><td>${x.total_tokens}</td><td>$${x.estimated_cost_usd.toFixed(4)}</td></tr>`).join('') + `</table>`;
 }
 function onProviderChange(){
   const p = document.getElementById('setProvider').value;
@@ -427,6 +485,7 @@ function onProviderChange(){
   if(p==='google_gemini'){ document.getElementById('setBaseUrl').value='https://generativelanguage.googleapis.com/v1beta/openai'; document.getElementById('setModel').value='gemini-2.5-flash'; }
   if(p==='ollama_local'){ document.getElementById('setBaseUrl').value='http://127.0.0.1:11434/v1'; document.getElementById('setModel').value='qwen2.5:7b'; }
   if(p==='claude_code_cli'){ document.getElementById('setBaseUrl').value=''; document.getElementById('setCliBin').value='claude'; document.getElementById('setModel').value='sonnet'; }
+  syncProviderFields();
 }
 async function saveProviderSettings(){
   await api('/api/v1/settings/providers','POST',{
@@ -478,17 +537,23 @@ async function toggleDictation(){
   }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if(!SR){ toast('浏览器不支持 Web Speech，可在设置中切换 Whisper 或本地 STT'); return; }
-  if(recog){ recog.stop(); recog=null; document.getElementById('sttBtn').textContent='语音听写'; return; }
+  if(recog){ recog.stop(); recog=null; document.getElementById('sttBtn').textContent='语音'; return; }
   recog = new SR(); recog.lang='zh-CN'; recog.continuous=true;
   recog.onresult = e=>{ document.getElementById('thinkInput').value += Array.from(e.results).map(r=>r[0].transcript).join(''); };
-  recog.start(); document.getElementById('sttBtn').textContent='停止听写...';
+  recog.start(); document.getElementById('sttBtn').textContent='听写中...';
 }
 
+function jumpSearchHit(kind){
+  closeModals();
+  if(kind==='命题' || kind==='node') switchView('graph');
+  else if(kind==='随堂笔记' || kind==='note') switchView('notes');
+  else switchView('learn');
+}
 async function runCmdSearch(q){
   const wrap = document.getElementById('cmdResults');
-  if(!q.trim()){ wrap.innerHTML='<div class="muted" style="padding:8px">输入关键词搜索课程、命题、对话正文、侧边追问或随堂笔记...</div>'; return; }
+  if(!q.trim()){ wrap.innerHTML='<div class="muted" style="padding:10px">输入关键词搜索课程、命题、对话正文、侧边追问或随堂笔记...</div>'; return; }
   const hits = await api('/api/v1/search?q='+encodeURIComponent(q));
-  wrap.innerHTML = hits.length ? hits.map(h=>`<div class="cmd-hit" onclick="closeModals()"><div><strong>${esc(h.title)}</strong><div class="muted">${esc(h.snippet).slice(0,80)}</div></div><span class="muted">${esc(h.kind)}</span></div>`).join('') : '<div class="muted" style="padding:8px">无匹配结果</div>';
+  wrap.innerHTML = hits.length ? hits.map(h=>`<div class="cmd-hit" onclick="jumpSearchHit('${esc(h.kind)}')"><div><strong>${esc(h.title)}</strong><div class="muted">${esc(h.snippet).slice(0,80)}</div></div><span class="muted">${esc(h.kind)}</span></div>`).join('') : '<div class="muted" style="padding:10px">无匹配结果</div>';
 }
 document.getElementById('cmdInput').addEventListener('input', e=>runCmdSearch(e.target.value));
 document.getElementById('actionModalInput').addEventListener('keydown', e=>{ if(e.key==='Enter') confirmActionModal(); });
