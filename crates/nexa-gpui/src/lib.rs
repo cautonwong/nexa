@@ -214,7 +214,7 @@ impl ShellViewModel {
             .first()
             .cloned()
             .unwrap_or_else(|| "home".into());
-        let is_dark = !matches!(archetype, AppArchetype::EnterpriseApp);
+        let is_dark = true;
         let engine_label = if cfg!(feature = "gpui-fast") {
             "Engine: GPUI-Fast"
         } else if cfg!(feature = "gpui-host") {
