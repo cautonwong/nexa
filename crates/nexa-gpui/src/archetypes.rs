@@ -92,7 +92,7 @@ fn render_workbench(
     show_bottom: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x1c1c1c } else { 0xf6f8fa };
+    let surface = if is_dark { 0x1c1c1c } else { 0xf5f4ef };
     let editor_bg = if is_dark { 0x141414 } else { 0xffffff };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
@@ -100,8 +100,8 @@ fn render_workbench(
     let code_lines: &[(&str, &str, u32)] = &[
         ("01", "use nexa_sdk::{NexaAppBuilder, core::AppArchetype};", 0xb8b8b8),
         ("02", "use nexa_sdk::storage::SqliteDocumentStore;", 0xb8b8b8),
-        ("03", "", 0x8b949e),
-        ("04", "// Microkernel service wiring + FTS5 full-text index", 0x8b949e),
+        ("03", "", 0x888888),
+        ("04", "// Microkernel service wiring + FTS5 full-text index", 0x888888),
         ("05", "pub fn boot_workbench() -> anyhow::Result<()> {", 0xff7b72),
         ("06", "    let app = NexaAppBuilder::new(\"com.nexa.ide\", \"Nexa IDE\",", 0xe8e8e8),
         ("07", "        AppArchetype::Workbench).build()?;", 0xd2a8ff),
@@ -126,9 +126,9 @@ fn render_workbench(
                 .bg(rgb(surface))
                 .border_b_1()
                 .border_color(border_col)
-                .child(badge("lib.rs  ●", 0x1f6feb, 0xffffff))
-                .child(badge("sqlite.rs", 0x21262d, 0x8b949e))
-                .child(badge("process_host.rs", 0x21262d, 0x8b949e)),
+                .child(badge("lib.rs  ●", 0x2c2c2c, 0xffffff))
+                .child(badge("sqlite.rs", 0x242424, 0x888888))
+                .child(badge("process_host.rs", 0x242424, 0x888888)),
         )
         .child(
             v_flex()
@@ -250,7 +250,7 @@ fn render_dashboard(
     show_bottom: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x1c1c1c } else { 0xf6f8fa };
+    let surface = if is_dark { 0x1c1c1c } else { 0xf5f4ef };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
 
@@ -401,7 +401,7 @@ fn render_ai_workspace(
     show_bottom: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x1c1c1c } else { 0xf6f8fa };
+    let surface = if is_dark { 0x1c1c1c } else { 0xf5f4ef };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
 
@@ -568,7 +568,7 @@ fn render_hardware_console(
     show_bottom: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x1c1c1c } else { 0xf6f8fa };
+    let surface = if is_dark { 0x1c1c1c } else { 0xf5f4ef };
     let term_bg = if is_dark { 0x141414 } else { 0xffffff };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
@@ -766,7 +766,7 @@ fn render_enterprise_app(
             h_flex()
                 .justify_between()
                 .child(section_title("APPROVAL WORKFLOW QUEUE", muted))
-                .child(badge("4 Records · Deep-Link Active", 0xdbeafe, 0x1e40af)),
+                .child(badge("4 Records · Deep-Link Active", 0xeae8e0, 0x171716)),
         )
         .children(tickets.iter().map(|(id, title, amt, status, bg, fg)| {
             h_flex()
@@ -966,9 +966,9 @@ fn render_live_data_view(
     cx: &App,
 ) -> impl IntoElement {
     let surface = if is_dark { 0x191919 } else { 0xf5f4ef };
-    let row_bg = if is_dark { 0x141c2b } else { 0xffffff };
-    let row_bg_alt = if is_dark { 0x162032 } else { 0xefeee8 };
-    let code_bg = if is_dark { 0x141414 } else { 0xeff3f8 };
+    let row_bg = if is_dark { 0x181818 } else { 0xffffff };
+    let row_bg_alt = if is_dark { 0x1b1b1b } else { 0xefeee8 };
+    let code_bg = if is_dark { 0x141414 } else { 0xefeee8 };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
@@ -1021,7 +1021,7 @@ fn render_live_data_view(
                     h_flex()
                         .justify_between()
                         .child(section_title(card.title.clone(), muted))
-                        .child(badge(card.badge.clone(), 0x1f6feb, 0xffffff)),
+                        .child(badge(card.badge.clone(), 0x2c2c2c, 0xffffff)),
                 )
                 .children(card.rows.iter().map(|(k, v)| {
                     h_flex()
@@ -1087,7 +1087,7 @@ fn render_live_data_view(
                                     .when_some(data.waveform_summary.clone(), |this, summary| {
                                         this.child(badge(summary, if is_dark { 0x451a03 } else { 0xfef3c7 }, if is_dark { 0xfcd34d } else { 0x92400e }))
                                     })
-                                    .child(badge(chart_badge, if is_dark { 0x1e3a5f } else { 0xdbeafe }, if is_dark { 0xd4d4d4 } else { 0x1e40af })),
+                                    .child(badge(chart_badge, if is_dark { 0x262626 } else { 0xeae8e0 }, if is_dark { 0xd4d4d4 } else { 0x171716 })),
                             ),
                     )
                     .child(div().flex_1().w_full().child(chart)),
@@ -1135,7 +1135,7 @@ fn render_live_data_view(
                         let (idx, ref row) = owned_rows[display_pos];
                         let is_selected = selected_row == Some(idx);
                         let bg = if is_selected {
-                            if is_dark { 0x1b2638 } else { 0xdbeafe }
+                            if is_dark { 0x262626 } else { 0xeae8e0 }
                         } else if display_pos % 2 == 1 {
                             row_bg_alt
                         } else {
@@ -1162,7 +1162,7 @@ fn render_live_data_view(
                             .border_b_1()
                             .border_color(border_col)
                             .bg(rgb(bg))
-                            .hover(move |s| s.bg(rgb(if is_dark { 0x172133 } else { 0xefeee8 })))
+                            .hover(move |s| s.bg(rgb(if is_dark { 0x222222 } else { 0xefeee8 })))
                             .child(div().w(px(2.0)).h(px(20.0)).flex_shrink_0().rounded_xs().bg(rgb(accent)))
                             .child(div().w(px(64.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(rgb(0xc8c8c8)).child(row.key.clone()))
                             .child(div().flex_1().min_w_0().overflow_hidden().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
@@ -1175,7 +1175,7 @@ fn render_live_data_view(
                                 } else if t.contains("OK") || t.contains("MET") || t.contains("PASS") || t.contains("RESOLVED") {
                                     0x22c55e
                                 } else {
-                                    0x6b7788
+                                    0x7a7a7a
                                 };
                                 this.child(
                                     h_flex().w(px(96.0)).flex_shrink_0().gap(px(6.0)).items_center().overflow_hidden()
@@ -1197,7 +1197,7 @@ fn render_live_data_view(
         .size_full();
 
         let col_hdr = h_flex().w_full().h(px(30.0)).px_4().gap_3().items_center()
-            .bg(rgb(if is_dark { 0x0d121c } else { 0xefeee8 })).border_b_1().border_color(border_col)
+            .bg(rgb(if is_dark { 0x161616 } else { 0xefeee8 })).border_b_1().border_color(border_col)
             .child(div().w(px(2.0)).flex_shrink_0())
             .child(div().w(px(64.0)).flex_shrink_0().text_xs().text_color(muted).child("编号"))
             .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("名称 / 主题"))
@@ -1309,9 +1309,9 @@ fn render_oscilloscope_panel(
             .map(|(lo, hi)| format!("{:.1}–{:.1}{}", lo, hi, ch.unit))
             .unwrap_or_else(|| "empty".into());
         let pill_bg = if ch.visible {
-            if is_dark { 0x162231 } else { 0xe2e8f0 }
+            if is_dark { 0x1c1c1c } else { 0xe6e4dc }
         } else if is_dark {
-            0x14181f
+            0x161616
         } else {
             0xf5f4ef
         };
@@ -1418,14 +1418,14 @@ fn render_oscilloscope_panel(
                     "{}: {:.1}→{:.1}{} ({:+.2})",
                     d.channel_id, d.v1, d.v2, d.unit, d.delta_v
                 ),
-                0x17253d,
+                0x222222,
                 0xb8b8b8,
             ));
         }
         cursor_strip = cursor_strip.child(left);
     }
 
-    let ctrl_bg = if is_dark { 0x162231 } else { 0xe2e8f0 };
+    let ctrl_bg = if is_dark { 0x1c1c1c } else { 0xe6e4dc };
     let mut scope_ctrls = h_flex().gap_1().items_center();
     let ctrl_specs: &[(&str, &str, &str)] = &[
         ("scope-ctrl-zin", "Zoom +", "scope-zoom-in"),
@@ -1490,7 +1490,7 @@ fn render_hex_disasm_link_panel(
     on_trigger_action: Option<ActionTriggerCallback>,
 ) -> impl IntoElement {
     let pane_bg = if is_dark { 0x141414 } else { 0xf5f4ef };
-    let active_bg = if is_dark { 0x17253d } else { 0xdbeafe };
+    let active_bg = if is_dark { 0x222222 } else { 0xeae8e0 };
     let active = link.active_entry();
 
     let mut sec_col = v_flex()
@@ -1571,7 +1571,7 @@ fn render_hex_disasm_link_panel(
             div()
                 .p_2()
                 .rounded_sm()
-                .bg(rgb(if is_dark { 0x1c1c1c } else { 0xe2e8f0 }))
+                .bg(rgb(if is_dark { 0x1c1c1c } else { 0xe6e4dc }))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
@@ -1606,7 +1606,7 @@ fn render_hex_disasm_link_panel(
             div()
                 .p_2()
                 .rounded_sm()
-                .bg(rgb(if is_dark { 0x1c1c1c } else { 0xe2e8f0 }))
+                .bg(rgb(if is_dark { 0x1c1c1c } else { 0xe6e4dc }))
                 .text_xs()
                 .text_color(fg)
                 .child(disasm_txt),
@@ -1616,7 +1616,7 @@ fn render_hex_disasm_link_panel(
                 .w_full()
                 .h(px(5.0))
                 .rounded_sm()
-                .bg(rgb(if is_dark { 0x21262d } else { 0xcbd5e1 }))
+                .bg(rgb(if is_dark { 0x242424 } else { 0xd8d5cb }))
                 .child(
                     div()
                         .w(px(bar_pct * 1.4))
@@ -1641,7 +1641,7 @@ fn render_hex_disasm_link_panel(
                     format!("3-PANE LINKED INSPECTOR · {}", link.file_label),
                     muted,
                 ))
-                .child(badge(link.summary_line(), 0x2b1f44, 0xd2a8ff)),
+                .child(badge(link.summary_line(), 0x242424, 0xd2a8ff)),
         )
         .child(h_flex().gap_2().w_full().child(sec_col).child(hex_col).child(disasm_col))
 }

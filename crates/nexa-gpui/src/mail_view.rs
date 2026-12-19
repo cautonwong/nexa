@@ -71,19 +71,19 @@ pub fn render_mail_suite_view(
     compose_inputs: Option<&MailComposeInputs>,
     cx: &App,
 ) -> impl IntoElement {
-    let rail_bg = if is_dark { 0x141414 } else { 0xe9eef5 };
-    let sidebar_bg = if is_dark { 0x11161f } else { 0xf3f6fa };
-    let list_bg = if is_dark { 0x0e131b } else { 0xf9fbfd };
-    let reader_bg = if is_dark { 0x141a24 } else { 0xffffff };
-    let card_bg = if is_dark { 0x19212e } else { 0xf4f7fb };
-    let tabbar_bg = if is_dark { 0x0d121a } else { 0xe5ebf2 };
-    let tab_active_bg = if is_dark { 0x1a2230 } else { 0xffffff };
-    let accent = 0x2563eb;
+    let rail_bg = if is_dark { 0x141414 } else { 0xf2f1ec };
+    let sidebar_bg = if is_dark { 0x171717 } else { 0xf5f4ef };
+    let list_bg = if is_dark { 0x151515 } else { 0xfaf9f6 };
+    let reader_bg = if is_dark { 0x141414 } else { 0xffffff };
+    let card_bg = if is_dark { 0x1c1c1c } else { 0xf5f4ef };
+    let tabbar_bg = if is_dark { 0x141414 } else { 0xefeee8 };
+    let tab_active_bg = if is_dark { 0x222222 } else { 0xffffff };
+    let accent = 0x3a3a3a;
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
-    let fg_u32 = if is_dark { 0xe8e8e8 } else { 0x0f172a };
-    let muted_u32 = if is_dark { 0x8b949e } else { 0x475569 };
+    let fg_u32 = if is_dark { 0xe8e8e8 } else { 0x171716 };
+    let muted_u32 = if is_dark { 0x888888 } else { 0x6e6d67 };
 
     // 1. Browser-style persistent tab bar (Flectar Beta 1)
     let mut tab_strip = h_flex().gap_1().items_center().flex_1().overflow_hidden();
@@ -138,14 +138,14 @@ pub fn render_mail_suite_view(
     } else if is_dark {
         0x242424
     } else {
-        0xdbeafe
+        0xeae8e0
     };
     let tray_fg = if mail.memory_status.tray_trimmed {
         0xffffff
     } else if is_dark {
         0xd4d4d4
     } else {
-        0x1e40af
+        0x171716
     };
 
     let tab_bar = h_flex().w_full().flex_wrap().px_2().py(px(5.0)).gap_2().items_center()
@@ -233,7 +233,7 @@ pub fn render_mail_suite_view(
             if n > 0 {
                 tile = tile.child(pill(
                     n.to_string(),
-                    if active { 0x1d4ed8 } else { 0x2563eb },
+                    if active { 0x2e2e2e } else { 0x3a3a3a },
                     0xffffff,
                 ));
             }
@@ -1328,7 +1328,7 @@ fn render_calendar_surface(
                         .child(pill(
                             format!("{} Events Cached Offline", mail.calendar_events.len()),
                             card_bg,
-                            if _is_dark { 0xe8e8e8 } else { 0x0f172a },
+                            if _is_dark { 0xe8e8e8 } else { 0x171716 },
                         ))
                         .child(click_btn(
                             "cal-quick-add",

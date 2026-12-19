@@ -10,6 +10,7 @@ pub const WEB_UI_HTML: &str = r##"<!doctype html>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Nexa Learn</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23141414'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='18' font-weight='800' fill='%23e8e8e8'%3EN%3C/text%3E%3C/svg%3E"/>
 <style>
 :root{
   --bg:#141414;--surface:#1b1b1b;--elev:#222222;--hover:#262626;--active:#2d2d2d;
@@ -31,7 +32,8 @@ body.nord_frost{
   --canvas-bg:#262b36;
 }
 *{box-sizing:border-box}
-*:focus,*:focus-visible{outline:none}
+*:focus:not(:focus-visible){outline:none}
+*:focus-visible{outline:2px solid var(--line-strong);outline-offset:2px}
 body{
   margin:0;background:var(--bg);color:var(--fg);height:100vh;overflow:hidden;
   font:var(--fs)/1.6 "Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
@@ -68,7 +70,7 @@ main{display:grid;grid-template-columns:256px 1fr 340px;height:100%;overflow:hid
 main.side-collapsed{grid-template-columns:256px 1fr 0px}
 aside.left{border-right:1px solid var(--line);background:var(--bg);display:flex;flex-direction:column;overflow:hidden}
 aside.right{border-left:1px solid var(--line);background:var(--bg);display:flex;flex-direction:column;overflow:hidden}
-main.side-collapsed aside.right{border-left:none;opacity:0;pointer-events:none}
+main.side-collapsed aside.right{display:none}
 section.stage{overflow-y:auto;padding:32px 40px 64px}
 
 .rail-head{padding:14px 14px 10px;display:flex;flex-direction:column;gap:10px}
@@ -122,9 +124,10 @@ input,textarea,select{
 input:focus,textarea:focus,select:focus{border-color:var(--line-strong)}
 textarea{min-height:88px;resize:vertical;line-height:1.65}
 
-.step-track{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:22px 0 24px}
+.step-track{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:22px 0 24px}
+@media (max-width:960px){.step-track{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .step-node{
-  padding:11px 13px;border-radius:9px;background:var(--surface);border:1px solid var(--line);
+  min-width:0;overflow:hidden;padding:11px 13px;border-radius:9px;background:var(--surface);border:1px solid var(--line);
   cursor:pointer;text-align:left;transition:border-color 140ms ease,background-color 140ms ease;
 }
 .step-node:hover{background:var(--hover);border-color:var(--line-strong)}

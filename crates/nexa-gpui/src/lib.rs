@@ -1197,58 +1197,66 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         .children(right_status),
                 );
 
-            let input_bar = h_flex()
-                .px_4()
-                .py(px(6.0))
-                .gap_3()
-                .items_center()
-                .bg(if self.vm.is_dark { rgb(0x141414) } else { rgb(0xffffff) })
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(
-                    h_flex().gap_2().items_center().flex_1().min_w_0()
-                        .child(div().text_xs().flex_shrink_0().text_color(cx.theme().muted_foreground).child("目标"))
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.connection_input).small())),
-                )
-                .child(
-                    h_flex().gap_2().items_center().flex_1().min_w_0()
-                        .child(div().text_xs().flex_shrink_0().text_color(cx.theme().muted_foreground).child("搜索 / 输入"))
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.filter_input).small())),
-                );
-
-            let max_inline = 6usize;
+            let is_mail_suite = live_snapshot.as_ref().and_then(|d| d.mail_suite.as_ref()).is_some();
+            let show_target_input = self.vm.show_dev_tools
+                || matches!(self.vm.archetype, nexa_core::AppArchetype::HardwareConsole | nexa_core::AppArchetype::Workbench);
+            let max_inline = 5usize;
             let has_overflow = live_actions.len() > max_inline;
             let visible_count = if self.vm.show_more_actions || !has_overflow { live_actions.len() } else { max_inline };
             let overflow_count = live_actions.len().saturating_sub(max_inline);
             let mut primary_used = false;
-            let action_strip = h_flex().w_full().min_w_0().flex_wrap().px_4().py(px(6.0)).gap(px(6.0)).items_center()
+            let command_bar = h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .px_4()
+                .py_2()
+                .gap_3()
+                .justify_between()
+                .items_center()
                 .bg(if self.vm.is_dark { rgb(0x181818) } else { rgb(0xf5f4ef) })
-                .border_b_1().border_color(cx.theme().border)
-                .children(live_actions.iter().take(visible_count).map(|act| {
-                    let action_id = act.id.clone();
-                    let mut btn = Button::new(SharedString::from(format!("live-act-{}", act.id))).small().label(act.label.clone());
-                    if act.primary && !primary_used {
-                        primary_used = true;
-                        btn = btn.primary();
-                    }
-                    btn.on_click(cx.listener(move |this, _, _, cx| { let _ = this.vm.trigger_live_action(&action_id); cx.notify(); }))
-                }))
-                .when(has_overflow, |this| {
-                    let label = if self.vm.show_more_actions { "收起 ▴".to_string() } else { format!("更多 (+{overflow_count}) ▾") };
-                    this.child(
-                        Button::new("toggle-more-actions").small().label(label)
-                            .on_click(cx.listener(|this, _, _, cx| { this.vm.show_more_actions = !this.vm.show_more_actions; cx.notify(); })),
-                    )
-                });
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    h_flex().flex_wrap().gap(px(6.0)).items_center().min_w_0()
+                        .children(live_actions.iter().take(visible_count).map(|act| {
+                            let action_id = act.id.clone();
+                            let mut btn = Button::new(SharedString::from(format!("live-act-{}", act.id))).small().label(act.label.clone());
+                            if act.primary && !primary_used {
+                                primary_used = true;
+                                btn = btn.primary();
+                            }
+                            btn.on_click(cx.listener(move |this, _, _, cx| { let _ = this.vm.trigger_live_action(&action_id); cx.notify(); }))
+                        }))
+                        .when(has_overflow, |this| {
+                            let label = if self.vm.show_more_actions { "收起 ▴".to_string() } else { format!("更多 (+{overflow_count}) ▾") };
+                            this.child(
+                                Button::new("toggle-more-actions").small().label(label)
+                                    .on_click(cx.listener(|this, _, _, cx| { this.vm.show_more_actions = !this.vm.show_more_actions; cx.notify(); })),
+                            )
+                        }),
+                )
+                .child(
+                    h_flex().gap_2().items_center().flex_shrink_0()
+                        .when(show_target_input, |this| {
+                            this.child(
+                                h_flex().gap_1().items_center().w(px(200.0))
+                                    .child(div().text_xs().flex_shrink_0().text_color(cx.theme().muted_foreground).child("目标"))
+                                    .child(div().flex_1().min_w_0().child(Input::new(&self.connection_input).small())),
+                            )
+                        })
+                        .child(
+                            div().w(px(220.0)).child(Input::new(&self.filter_input).small()),
+                        ),
+                );
             let main_column = v_flex().flex_1().size_full()
                 .bg(if self.vm.is_dark { rgb(0x141414) } else { rgb(0xf5f4ef) })
                 .child(topbar)
                 .when(self.vm.show_dev_tools, |this| this.child(dev_drawer))
-                .when(collapsed, |this| {
+                .when(collapsed && !is_mail_suite, |this| {
                     this.child(h_flex().w_full().min_w_0().px_4().py(px(4.0)).items_center().border_b_1().border_color(cx.theme().border).child(div().min_w_0().child(tab_bar)))
                 })
-                .when(!live_actions.is_empty(), |this| this.child(action_strip))
-                .child(input_bar)
+                .when(!is_mail_suite, |this| this.child(command_bar))
                 .child(div().flex_1().min_h_0().p_4().flex().flex_col().child(body))
                 .child(status_bar);
 

@@ -599,52 +599,75 @@ fn render_help_center_html(store: &DeskStore) -> Result<String> {
         ));
     }
     Ok(format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Nexa Desk — Help Center</title>
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nexa Desk — Help Center</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23141414'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='18' font-weight='800' fill='%23e8e8e8'%3EN%3C/text%3E%3C/svg%3E">
 <style>
-body{{margin:0;font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;background:#141414;color:#e8e8e8;padding:48px 28px;max-width:820px;margin-inline:auto;-webkit-font-smoothing:antialiased}}
-h1{{margin:0 0 8px;color:#e8e8e8;font-size:26px;font-weight:700;letter-spacing:-0.02em}} .sub{{color:#888888;margin-bottom:28px;font-size:14px}}
-.card{{background:#1c1c1c;border:1px solid #2c2c2c;border-radius:10px;padding:20px 22px;margin-bottom:12px}}
+*{{box-sizing:border-box}}
+body{{margin:0;font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;background:#141414;color:#e8e8e8;padding:48px 28px 64px;max-width:820px;margin-inline:auto;-webkit-font-smoothing:antialiased}}
+.top{{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:24px;flex-wrap:wrap}}
+h1{{margin:0 0 6px;color:#e8e8e8;font-size:26px;font-weight:700;letter-spacing:-0.02em}} .sub{{color:#888888;margin:0;font-size:14px}}
+.cta{{display:inline-flex;align-items:center;padding:8px 14px;border-radius:8px;background:#e8e8e8;color:#141414;text-decoration:none;font-size:13px;font-weight:600}}
+.cta:hover{{opacity:.88}}
+.search{{width:100%;padding:11px 14px;margin-bottom:20px;border-radius:9px;border:1px solid #2c2c2c;background:#1b1b1b;color:#e8e8e8;font:inherit;font-size:14px}}
+.search:focus{{outline:none;border-color:#444444}}
+.card{{background:#1b1b1b;border:1px solid #282828;border-radius:10px;padding:20px 22px;margin-bottom:12px;transition:border-color 140ms ease}}
+.card:hover{{border-color:#3f3f3f}}
 .cat{{font-size:12px;color:#888888;font-weight:500}}
-h3{{margin:6px 0 8px;color:#e8e8e8;font-size:16px;font-weight:600}} p{{margin:0;color:#b8b8b8;line-height:1.65;font-size:14.5px}}
-a{{color:#e8e8e8;text-decoration:underline;text-underline-offset:3px}}
+h3{{margin:6px 0 8px;color:#e8e8e8;font-size:16px;font-weight:600}} p{{margin:0;color:#b8b8b8;line-height:1.68;font-size:14.5px}}
 </style></head><body>
-<h1>Nexa Desk Help Center</h1>
-<p class="sub">Self-hosted Knowledge Base · <a href="/widget">Open Live Chat Widget</a></p>
-{cards}
+<div class="top"><div><h1>Nexa Desk Help Center</h1><p class="sub">Self-hosted Knowledge Base</p></div><a class="cta" href="/widget">Live Chat</a></div>
+<input class="search" id="kbSearch" placeholder="Search articles..." oninput="filterKb(this.value)">
+<div id="kbList">{cards}</div>
+<script>function filterKb(q){{q=q.trim().toLowerCase();document.querySelectorAll('#kbList .card').forEach(c=>{{c.style.display=!q||c.innerText.toLowerCase().includes(q)?'':'none';}});}}</script>
 </body></html>"#
     ))
 }
 
 fn render_widget_html() -> String {
-    r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Nexa Desk — Live Chat Widget</title>
+    r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nexa Desk — Live Chat Widget</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23141414'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='18' font-weight='800' fill='%23e8e8e8'%3EN%3C/text%3E%3C/svg%3E">
 <style>
-body{margin:0;font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;background:#141414;color:#e8e8e8;display:flex;justify-content:center;padding:32px;-webkit-font-smoothing:antialiased}
-.shell{width:420px;background:#1c1c1c;border:1px solid #2c2c2c;border-radius:12px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.5)}
-.hdr{background:#181818;border-bottom:1px solid #2c2c2c;padding:16px 18px;color:#e8e8e8}
-.hdr h2{margin:0;font-size:16px;font-weight:650;letter-spacing:-0.01em} .hdr small{color:#888888;font-size:12.5px}
-.body{padding:14px;display:flex;flex-direction:column;gap:10px}
-input,textarea,button{font:inherit;border-radius:7px;border:1px solid #2c2c2c;background:#141414;color:#e8e8e8;padding:9px 11px;font-size:13.5px}
-button{background:#e8e8e8;border-color:#e8e8e8;color:#141414;font-weight:600;cursor:pointer}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;background:#141414;color:#e8e8e8;display:flex;justify-content:center;align-items:flex-start;min-height:100vh;padding:36px 16px;-webkit-font-smoothing:antialiased}
+.shell{width:440px;max-width:100%;background:#1b1b1b;border:1px solid #282828;border-radius:12px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.48)}
+.hdr{background:#181818;border-bottom:1px solid #282828;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+.hdr h2{margin:0;font-size:15.5px;font-weight:650;letter-spacing:-0.01em;color:#e8e8e8} .hdr small{display:block;color:#888888;font-size:12px;margin-top:2px}
+.hdr a{color:#b8b8b8;font-size:12.5px;text-decoration:none;padding:5px 10px;border:1px solid #2c2c2c;border-radius:6px}
+.hdr a:hover{color:#e8e8e8;border-color:#444444}
+.body{padding:16px;display:flex;flex-direction:column;gap:10px}
+.meta-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+input,textarea,button{font:inherit;border-radius:8px;border:1px solid #2c2c2c;background:#141414;color:#e8e8e8;padding:9px 11px;font-size:13.5px}
+input:focus,textarea:focus{outline:none;border-color:#444444}
+textarea{resize:vertical;line-height:1.55}
+button{background:#e8e8e8;border-color:#e8e8e8;color:#141414;font-weight:600;cursor:pointer;transition:opacity 140ms ease}
 button:hover{opacity:.88}
-.feed{height:240px;overflow-y:auto;background:#141414;border:1px solid #2c2c2c;border-radius:9px;padding:10px;display:flex;flex-direction:column;gap:8px}
-.msg{padding:8px 11px;border-radius:8px;font-size:13.5px;line-height:1.5}
+.feed{height:256px;overflow-y:auto;background:#141414;border:1px solid #282828;border-radius:9px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.msg{padding:9px 12px;border-radius:8px;font-size:13.5px;line-height:1.55;max-width:88%}
 .msg.customer{background:#2a2a2a;color:#e8e8e8;align-self:flex-end}
-.msg.agent_public,.msg.ai_assistant{background:#1c1c1c;border:1px solid #2c2c2c;color:#d4d4d4;align-self:flex-start}
-.csat{display:flex;gap:6px;align-items:center;font-size:12px;color:#888888}
-.csat button{padding:4px 8px;background:#242424;color:#e8e8e8;border-color:#333333}
+.msg.agent_public,.msg.ai_assistant{background:#1c1c1c;border:1px solid #282828;color:#d4d4d4;align-self:flex-start}
+.csat{display:flex;gap:6px;align-items:center;justify-content:space-between;font-size:12px;color:#888888;padding-top:6px;border-top:1px solid #282828}
+.csat-btns{display:flex;gap:4px}
+.csat button{padding:4px 9px;background:#222222;color:#e8e8e8;border-color:#303030;font-weight:500;font-size:12px}
+.csat button:hover{background:#2d2d2d;opacity:1}
 </style></head><body>
 <div class="shell">
-  <div class="hdr"><h2>💬 Nexa Desk Live Chat</h2><small>Powered by single-binary SQLite · <a href="/help" style="color:#dbeafe">Help Center</a></small></div>
+  <div class="hdr"><div><h2>Nexa Desk Live Chat</h2><small>Direct to local SQLite inbox</small></div><a href="/help">Help Center</a></div>
   <div class="body">
-    <input id="name" placeholder="Your name" value="Guest Customer">
-    <input id="email" placeholder="Email (optional)" value="guest@example.com">
+    <div class="meta-row">
+      <input id="name" placeholder="Your name">
+      <input id="email" placeholder="Email (optional)">
+    </div>
     <div id="feed" class="feed"><div class="msg ai_assistant">Hi! Ask anything — messages land directly in the Nexa Desk GPUI inbox.</div></div>
-    <textarea id="msg" rows="2" placeholder="Type your question (try: OIDC login or webhook retry)..."></textarea>
+    <textarea id="msg" rows="2" placeholder="Type your question (Enter to send)..."></textarea>
     <button onclick="sendMsg()">Send Message</button>
-    <div class="csat">Rate support:
-      <button onclick="rate(5)">⭐⭐⭐⭐⭐</button>
-      <button onclick="rate(4)">⭐⭐⭐⭐</button>
-      <button onclick="rate(3)">⭐⭐⭐</button>
+    <div class="csat">
+      <div class="csat-btns"><span>Rate:</span>
+        <button onclick="rate(5)">5</button>
+        <button onclick="rate(4)">4</button>
+        <button onclick="rate(3)">3</button>
+        <button onclick="rate(2)">2</button>
+        <button onclick="rate(1)">1</button>
+      </div>
       <span id="status"></span>
     </div>
   </div>
@@ -652,10 +675,15 @@ button:hover{opacity:.88}
 <script>
 let convId = null;
 let visitorToken = null;
+document.getElementById('msg').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); }
+});
 async function sendMsg(){
   const message = document.getElementById('msg').value.trim();
   if(!message) return;
-  const payload = {name: document.getElementById('name').value, email: document.getElementById('email').value, message};
+  const name = document.getElementById('name').value.trim() || 'Guest';
+  const email = document.getElementById('email').value.trim();
+  const payload = {name, email, message};
   const headers = {'Content-Type':'application/json'};
   if(convId) payload.conversation_id = convId;
   if(visitorToken) headers['X-Visitor-Token'] = visitorToken;
@@ -679,7 +707,7 @@ async function refreshFeed(){
 async function rate(score){
   if(!convId || !visitorToken) return;
   await fetch('/api/v1/conversations/' + convId + '/csat', {method:'POST', headers:{'Content-Type':'application/json','X-Visitor-Token': visitorToken}, body:JSON.stringify({score, comment:'Rated from widget'})});
-  document.getElementById('status').textContent = 'Thanks! Rated ' + score + '/5';
+  document.getElementById('status').textContent = 'Rated ' + score + '/5';
 }
 setInterval(refreshFeed, 2500);
 </script></body></html>"#.into()
