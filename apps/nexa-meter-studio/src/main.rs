@@ -627,8 +627,8 @@ fn build_live_studio_session(
         inspector_cards: vec![
             InspectorCardData {
                 id: "mcp-gate".into(),
-                title: "MCP 2026-07-28 GATE".into(),
-                badge: "CONSENT ACTIVE".into(),
+                title: "MCP 2026-07-28 门禁".into(),
+                badge: "已授权".into(),
                 priority: 100,
                 rows: vec![
                     ("Tool".into(), "dlt645/write_calibration".into()),
@@ -638,7 +638,7 @@ fn build_live_studio_session(
             },
             InspectorCardData {
                 id: "protocols".into(),
-                title: "REGISTERED CODECS".into(),
+                title: "已注册协议编解码器".into(),
                 badge: format!("{} ACTIVE", protos_arc.list_descriptors().len()),
                 priority: 90,
                 rows: protos_arc

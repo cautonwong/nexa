@@ -484,12 +484,12 @@ fn build_live_view(store: &MailStore, mode: &str) -> anyhow::Result<LiveShellDat
             total_blocked,
             total_scripts
         ),
-        tab_titles: vec!["Unified Inbox".into(), "Calendar".into(), "Contacts".into()],
+        tab_titles: vec!["统一收件箱".into(), "日历".into(), "联系人".into()],
         rows,
         inspector_cards: vec![
             InspectorCardData {
                 id: "mail-privacy-engine".into(),
-                title: "ZERO-WEBVIEW PRIVACY ENGINE".into(),
+                title: "零 WebView 隐私引擎".into(),
                 badge: "NO JS · NO TRACKERS".into(),
                 priority: 10,
                 rows: vec![
@@ -501,7 +501,7 @@ fn build_live_view(store: &MailStore, mode: &str) -> anyhow::Result<LiveShellDat
             },
             InspectorCardData {
                 id: "mail-suite-counts".into(),
-                title: "UNIFIED SUITE COUNTS".into(),
+                title: "套件统计".into(),
                 badge: "MAIL · CAL · CONTACTS".into(),
                 priority: 20,
                 rows: vec![

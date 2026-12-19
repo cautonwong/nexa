@@ -464,7 +464,7 @@ pub fn render_knowledge_graph_svg(
             coords.iter().find(|c| c.0 == edge.to_id),
         ) {
             svg.push_str(&format!(
-                "<line x1=\"{x1:.1}\" y1=\"{y1:.1}\" x2=\"{x2:.1}\" y2=\"{y2:.1}\" stroke=\"#38bdf8\" stroke-opacity=\"0.45\" stroke-width=\"1.6\"/>"
+                "<line x1=\"{x1:.1}\" y1=\"{y1:.1}\" x2=\"{x2:.1}\" y2=\"{y2:.1}\" stroke=\"#525252\" stroke-opacity=\"0.45\" stroke-width=\"1.6\"/>"
             ));
             if settings.show_edge_labels {
                 let mx = (x1 + x2) * 0.5;

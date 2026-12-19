@@ -359,7 +359,7 @@ impl BinaryWorkspaceState {
             format_kind = format!("ELF64 · {}", hdr.machine);
             cards.push(InspectorCardData {
                 id: "elf64".into(),
-                title: "ELF64 BINARY HEADER".into(),
+                title: "ELF64 二进制头".into(),
                 badge: hdr.machine.clone(),
                 priority: 120,
                 rows: vec![
@@ -398,7 +398,7 @@ impl BinaryWorkspaceState {
                 }
                 cards.push(InspectorCardData {
                     id: "flash-ram-map".into(),
-                    title: "FLASH / SRAM MEMORY MAP".into(),
+                    title: "Flash / SRAM 内存映射".into(),
                     badge: if mm.flash_overflow || mm.sram_overflow {
                         "OVERFLOW".into()
                     } else {
@@ -421,7 +421,7 @@ impl BinaryWorkspaceState {
             format_kind = format!("PCAPng · {} blocks / {} pkts", ng.total_blocks, ng.enhanced_packets);
             cards.push(InspectorCardData {
                 id: "pcapng".into(),
-                title: "PCAPNG PROTOCOL DISSECTOR".into(),
+                title: "PCAPNG 协议解析".into(),
                 badge: format!("{} PKTS", ng.enhanced_packets),
                 priority: 120,
                 rows: vec![
@@ -451,7 +451,7 @@ impl BinaryWorkspaceState {
             );
             cards.push(InspectorCardData {
                 id: "pcap".into(),
-                title: "PCAP PROTOCOL DISSECTOR".into(),
+                title: "PCAP 协议解析".into(),
                 badge: format!("{} PKTS", pcap.packets.len()),
                 priority: 120,
                 rows: vec![
@@ -479,7 +479,7 @@ impl BinaryWorkspaceState {
             );
             cards.push(InspectorCardData {
                 id: "pe".into(),
-                title: "WINDOWS PE EXECUTABLE".into(),
+                title: "Windows PE 可执行文件".into(),
                 badge: pe.machine.clone(),
                 priority: 120,
                 rows: vec![
