@@ -213,11 +213,11 @@ pub fn build_interactive_demo(step_title: &str, param_freq: f64, param_gain: f64
     }
     let svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 568 160\" width=\"100%\" height=\"160\">\
-         <rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#0b0f14\"/>\
-         <line x1=\"24\" y1=\"80\" x2=\"544\" y2=\"80\" stroke=\"#263244\" stroke-dasharray=\"4 4\"/>\
-         <polyline fill=\"none\" stroke=\"#8b949e\" stroke-width=\"1.6\" points=\"{}\"/>\
-         <polyline fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2.2\" points=\"{}\"/>\
-         <text x=\"24\" y=\"20\" fill=\"#e6edf3\" font-size=\"12\" font-family=\"monospace\">交互演示：f={freq:.1} Hz · |H(jω)|={gain:.2} · 频率不变仅缩放移相</text>\
+         <rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#141414\"/>\
+         <line x1=\"24\" y1=\"80\" x2=\"544\" y2=\"80\" stroke=\"#2c2c2c\" stroke-dasharray=\"4 4\"/>\
+         <polyline fill=\"none\" stroke=\"#8d8d8d\" stroke-width=\"1.6\" points=\"{}\"/>\
+         <polyline fill=\"none\" stroke=\"#e6e6e6\" stroke-width=\"2.2\" points=\"{}\"/>\
+         <text x=\"24\" y=\"20\" fill=\"#e6e6e6\" font-size=\"12\" font-family=\"monospace\">交互演示：f={freq:.1} Hz · |H(jω)|={gain:.2} · 频率不变仅缩放移相</text>\
          </svg>",
         pts_in.join(" "),
         pts_out.join(" ")

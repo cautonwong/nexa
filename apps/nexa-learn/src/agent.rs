@@ -433,9 +433,9 @@ pub fn render_knowledge_graph_svg(
     let h = 540.0_f64;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\">\
-         <rect width=\"100%\" height=\"100%\" fill=\"#0d1117\"/>\
-         <text x=\"24\" y=\"34\" fill=\"#f0f6fc\" font-family=\"system-ui,sans-serif\" font-size=\"16\" font-weight=\"600\">Nexa Learn 持久化知识图谱</text>\
-         <text x=\"24\" y=\"54\" fill=\"#8b949e\" font-family=\"system-ui,sans-serif\" font-size=\"12\">{} · 布局 {} · {} 命题 · {} 推理边</text>",
+         <rect width=\"100%\" height=\"100%\" fill=\"#141414\"/>\
+         <text x=\"24\" y=\"34\" fill=\"#e6e6e6\" font-family=\"system-ui,sans-serif\" font-size=\"16\" font-weight=\"600\">Nexa Learn 持久化知识图谱</text>\
+         <text x=\"24\" y=\"54\" fill=\"#8d8d8d\" font-family=\"system-ui,sans-serif\" font-size=\"12\">{} · 布局 {} · {} 命题 · {} 推理边</text>",
         xml_escape(badge),
         xml_escape(&settings.layout),
         graph.nodes.len(),
@@ -470,7 +470,7 @@ pub fn render_knowledge_graph_svg(
                 let mx = (x1 + x2) * 0.5;
                 let my = (y1 + y2) * 0.5 - 6.0;
                 svg.push_str(&format!(
-                    "<text x=\"{mx:.1}\" y=\"{my:.1}\" text-anchor=\"middle\" fill=\"#79c0ff\" font-family=\"monospace\" font-size=\"10\">{}</text>",
+                    "<text x=\"{mx:.1}\" y=\"{my:.1}\" text-anchor=\"middle\" fill=\"#8d8d8d\" font-family=\"monospace\" font-size=\"10\">{}</text>",
                     xml_escape(&edge.relation)
                 ));
             }
@@ -479,12 +479,12 @@ pub fn render_knowledge_graph_svg(
 
     for (idx, node) in graph.nodes.iter().enumerate() {
         let (_, x, y) = coords[idx];
-        let stroke = if node.confidence >= 4 { "#3fb950" } else if node.confidence == 3 { "#38bdf8" } else { "#d29922" };
+        let stroke = if node.confidence >= 4 { "#22c55e" } else if node.confidence == 3 { "#e6e6e6" } else { "#f59e0b" };
         let label: String = node.claim.chars().take(22).collect();
         svg.push_str(&format!(
-            "<g><rect x=\"{:.1}\" y=\"{:.1}\" width=\"230\" height=\"64\" rx=\"10\" fill=\"#161b22\" stroke=\"{stroke}\" stroke-width=\"{}\"/>\
-             <text x=\"{:.1}\" y=\"{:.1}\" fill=\"#8b949e\" font-family=\"monospace\" font-size=\"10\">P#{} · {} · 置信 {}/5</text>\
-             <text x=\"{:.1}\" y=\"{:.1}\" fill=\"#e6edf3\" font-family=\"system-ui,sans-serif\" font-size=\"12\">{}</text></g>",
+            "<g><rect x=\"{:.1}\" y=\"{:.1}\" width=\"230\" height=\"64\" rx=\"10\" fill=\"#1c1c1c\" stroke=\"{stroke}\" stroke-width=\"{}\"/>\
+             <text x=\"{:.1}\" y=\"{:.1}\" fill=\"#8d8d8d\" font-family=\"monospace\" font-size=\"10\">P#{} · {} · 置信 {}/5</text>\
+             <text x=\"{:.1}\" y=\"{:.1}\" fill=\"#e6e6e6\" font-family=\"system-ui,sans-serif\" font-size=\"12\">{}</text></g>",
             x - 115.0,
             y - 32.0,
             if settings.show_confidence_rings { "1.8" } else { "1.0" },
