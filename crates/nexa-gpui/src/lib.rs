@@ -1158,6 +1158,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
+                        .pr_6()
                         .gap_4()
                         .items_center()
                         .children(left_status)

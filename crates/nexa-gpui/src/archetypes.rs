@@ -1092,7 +1092,7 @@ fn render_live_data_view(
                 .x(|p: &LiveChartPoint| SharedString::from(p.label.clone()))
                 .y(|p: &LiveChartPoint| p.value)
                 .stroke(rgb(0xd97706))
-                .tick_margin(8);
+                .tick_margin(10);
 
             center_col = center_col.child(
                 v_flex()
@@ -1124,7 +1124,7 @@ fn render_live_data_view(
                                     .child(badge(chart_badge, if is_dark { 0x262626 } else { 0xeae8e0 }, if is_dark { 0xd4d4d4 } else { 0x171716 })),
                             ),
                     )
-                    .child(div().w_full().h(px(120.0)).overflow_hidden().child(chart)),
+                    .child(div().w_full().h(px(86.0)).overflow_hidden().child(chart)),
             );
         }
 
@@ -1412,7 +1412,7 @@ fn render_oscilloscope_panel(
             .tick_margin(4);
         traces = traces.child(
             h_flex()
-                .h(px(76.0))
+                .h(px(58.0))
                 .gap_2()
                 .items_center()
                 .child(
@@ -1692,7 +1692,7 @@ fn render_hex_disasm_link_panel(
                     format!("三栏联动分析 · {}", link.file_label),
                     muted,
                 ))
-                .child(badge(link.summary_line(), if is_dark { 0x242424 } else { 0xe6e4dc }, if is_dark { 0xd4d4d4 } else { 0x171716 })),
+                .child(div().min_w_0().max_w(px(360.0)).overflow_hidden().truncate().child(badge(link.summary_line(), if is_dark { 0x242424 } else { 0xe6e4dc }, if is_dark { 0xd4d4d4 } else { 0x171716 }))),
         )
         .child(h_flex().gap_2().w_full().min_w_0().overflow_hidden().child(sec_col).child(hex_col).child(disasm_col))
 }
