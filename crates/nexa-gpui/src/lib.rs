@@ -924,33 +924,47 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
             let mut dev_toggle_btn = Button::new("toggle-dev-tools").small().label(if self.vm.show_dev_tools { "Dev ON" } else { "⋯ Dev" });
             if self.vm.show_dev_tools { dev_toggle_btn = dev_toggle_btn.primary(); }
 
-            let topbar = h_flex().px_4().py_2().justify_between().items_center()
-                .bg(if self.vm.is_dark { rgb(0x141414) } else { rgb(0xffffff) })
+            let is_mail_hdr = live_snapshot.as_ref().and_then(|d| d.mail_suite.as_ref()).is_some();
+            let _ = dev_toggle_btn;
+            let topbar = h_flex().h(px(42.0)).px_4().justify_between().items_center()
+                .bg(if self.vm.is_dark { rgb(0x111111) } else { rgb(0xfaf9f6) })
                 .border_b_1().border_color(cx.theme().border)
-                .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).text_sm().truncate().child(self.vm.title.clone()))
                 .child(
-                    h_flex().gap_2().flex_shrink_0().items_center()
-                        .child(Button::new("cmd-palette").small().label("⌘K").on_click(cx.listener(|this, _, _, cx| {
-                            if this.vm.palette.open { this.vm.palette.close(); } else { this.vm.open_command_palette(); }
-                            cx.notify();
-                        })))
-                        .child(Button::new("toggle-inspector").small().label(if self.vm.show_inspector { "详情" } else { "详情 +" }).on_click(cx.listener(|this, _, _, cx| {
-                            this.vm.show_inspector = !this.vm.show_inspector;
-                            cx.notify();
-                        })))
+                    h_flex().gap_2().items_center().min_w_0()
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(0xd97706)))
+                        .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).text_sm().truncate().child(self.vm.title.clone()))
+                )
+                .child(
+                    h_flex().gap(px(6.0)).flex_shrink_0().items_center()
+                        .child(
+                            h_flex()
+                                .id("cmd-palette-trigger")
+                                .px_3().py(px(4.0)).gap_2().items_center().rounded_md()
+                                .border_1().border_color(cx.theme().border)
+                                .bg(if self.vm.is_dark { rgb(0x181818) } else { rgb(0xf2f1ec) })
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.vm.palette.open { this.vm.palette.close(); } else { this.vm.open_command_palette(); }
+                                    cx.notify();
+                                }))
+                                .child(div().text_xs().text_color(cx.theme().muted_foreground).child("快速命令"))
+                                .child(div().text_xs().text_color(cx.theme().muted_foreground).child("⌘K"))
+                        )
                         .child(Button::new("toggle-theme").small().label(if self.vm.is_dark { "浅色" } else { "深色" }).on_click(cx.listener(|this, _, _, cx| {
                             this.vm.is_dark = !this.vm.is_dark;
                             Theme::change(if this.vm.is_dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
                             cx.notify();
                         })))
-                        .child(Button::new("toggle-sidebar").small().label(if collapsed { "侧栏 +" } else { "侧栏" }).on_click(cx.listener(|this, _, _, cx| {
-                            this.vm.toggle_sidebar();
-                            cx.notify();
-                        })))
-                        .child(dev_toggle_btn.on_click(cx.listener(|this, _, _, cx| {
-                            this.vm.show_dev_tools = !this.vm.show_dev_tools;
-                            cx.notify();
-                        }))),
+                        .when(!is_mail_hdr, |this| {
+                            this.child(Button::new("toggle-inspector").small().label(if self.vm.show_inspector { "隐藏详情" } else { "显示详情" }).on_click(cx.listener(|this, _, _, cx| {
+                                this.vm.show_inspector = !this.vm.show_inspector;
+                                cx.notify();
+                            })))
+                            .child(Button::new("toggle-sidebar").small().label(if collapsed { "展开侧栏" } else { "收起侧栏" }).on_click(cx.listener(|this, _, _, cx| {
+                                this.vm.toggle_sidebar();
+                                cx.notify();
+                            })))
+                        }),
                 );
 
             let dev_drawer = h_flex().w_full().min_w_0().flex_wrap().px_3().py(px(4.0)).gap_2().items_center()
@@ -1132,10 +1146,11 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 });
 
             let status_bar = h_flex()
+                .h(px(28.0))
                 .px_4()
-                .py_1()
                 .justify_between()
                 .items_center()
+                .bg(if self.vm.is_dark { rgb(0x101010) } else { rgb(0xefeee8) })
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .child(
@@ -1250,17 +1265,19 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                         ),
                 );
             let main_column = v_flex().flex_1().size_full()
-                .bg(if self.vm.is_dark { rgb(0x141414) } else { rgb(0xf5f4ef) })
+                .bg(if self.vm.is_dark { rgb(0x141414) } else { rgb(0xfaf9f6) })
                 .child(topbar)
                 .when(self.vm.show_dev_tools, |this| this.child(dev_drawer))
                 .when(collapsed && !is_mail_suite, |this| {
                     this.child(h_flex().w_full().min_w_0().px_4().py(px(4.0)).items_center().border_b_1().border_color(cx.theme().border).child(div().min_w_0().child(tab_bar)))
                 })
                 .when(!is_mail_suite, |this| this.child(command_bar))
-                .child(div().flex_1().min_h_0().p_4().flex().flex_col().child(body))
+                .child(div().flex_1().min_h_0().flex().flex_col().child(body))
                 .child(status_bar);
 
-            let workspace_split = if collapsed {
+            let workspace_split = if is_mail_suite {
+                main_column.into_any_element()
+            } else if collapsed {
                 h_flex()
                     .flex_1()
                     .size_full()
@@ -1271,9 +1288,9 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 h_resizable("nexa-shell-split")
                     .child(
                         resizable_panel()
-                            .size(px(236.0))
-                            .size_range(px(180.0)..px(360.0))
-                            .child(div().size_full().overflow_hidden().child(sidebar)),
+                            .size(px(216.0))
+                            .size_range(px(176.0)..px(320.0))
+                            .child(div().size_full().overflow_hidden().bg(if self.vm.is_dark { rgb(0x111111) } else { rgb(0xf2f1ec) }).child(sidebar)),
                     )
                     .child(
                         resizable_panel()
@@ -1532,7 +1549,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
         }
     }
 
-    let initial_dark = !matches!(config.archetype, AppArchetype::EnterpriseApp);
+    let initial_dark = true;
     let app_title = config.title.clone();
 
     gpui_kit::application()
@@ -1572,13 +1589,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 Arc::clone(&config.themes),
             );
             vm.attach_live_binding(config.live_data.clone(), config.live_action_handler.clone());
-            vm.notifications.push_toast(
-                ToastSeverity::Info,
-                format!("{} ready · Edit Target/Filter, toggle Auto-Poll, or press ⌘K", config.title),
-                None,
-                1_000,
-                None,
-            );
+            // Clean startup: no boilerplate ready toast.
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some(config.title.clone().into()),

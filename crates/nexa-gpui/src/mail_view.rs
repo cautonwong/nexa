@@ -148,16 +148,17 @@ pub fn render_mail_suite_view(
         0x171716
     };
 
-    let tab_bar = h_flex().w_full().flex_wrap().px_2().py(px(5.0)).gap_2().items_center()
+    let _ = (tray_bg, tray_fg);
+    let tab_bar = h_flex().w_full().flex_wrap().px_3().py(px(6.0)).gap_2().items_center()
         .justify_between().bg(rgb(tabbar_bg)).border_b_1().border_color(border_col)
         .child(tab_strip.flex_1().min_w_0().flex_wrap())
         .child(
-            h_flex().flex_shrink_0().gap_1().items_center()
+            h_flex().flex_shrink_0().gap_2().items_center()
                 .child(click_btn(
                     "flectar-top-compose",
-                    "+ Compose",
+                    "写邮件",
                     "mail:compose".into(),
-                    accent,
+                    0xd97706,
                     0xffffff,
                     border_col,
                     on_trigger.clone(),
@@ -165,25 +166,12 @@ pub fn render_mail_suite_view(
                 .child(click_btn(
                     "flectar-top-layout",
                     match mail.layout_mode {
-                        MailLayoutMode::Full => "Layout: Full",
-                        MailLayoutMode::Minimal => "Layout: Minimal",
+                        MailLayoutMode::Full => "标准视图",
+                        MailLayoutMode::Minimal => "专注视图",
                     },
                     "mail:toggle-layout".into(),
                     tab_active_bg,
                     fg_u32,
-                    border_col,
-                    on_trigger.clone(),
-                ))
-                .child(click_btn(
-                    "flectar-top-tray",
-                    if mail.memory_status.tray_trimmed {
-                        format!("RAM Trimmed · {} KiB Cap", mail.memory_status.cache_cap_kib)
-                    } else {
-                        format!("Trim RAM · {} KiB Cap", mail.memory_status.cache_cap_kib)
-                    },
-                    "mail:tray-trim".into(),
-                    tray_bg,
-                    tray_fg,
                     border_col,
                     on_trigger.clone(),
                 )),
@@ -192,10 +180,10 @@ pub fn render_mail_suite_view(
     // 2. Far-left 52px Vertical App Rail
     let total_unread: usize = mail.accounts.iter().map(|a| a.unread_count).sum();
     let rail_items: [(&str, &str, MailSurface, &str, Option<usize>); 4] = [
-        ("rail-mail", "Mail", MailSurface::Mail, "mail:surface:mail", Some(total_unread)),
-        ("rail-cal", "Cal", MailSurface::Calendar, "mail:surface:calendar", None),
-        ("rail-people", "People", MailSurface::Contacts, "mail:surface:contacts", None),
-        ("rail-set", "Set", MailSurface::Settings, "mail:surface:settings", None),
+        ("rail-mail", "邮件", MailSurface::Mail, "mail:surface:mail", Some(total_unread)),
+        ("rail-cal", "日历", MailSurface::Calendar, "mail:surface:calendar", None),
+        ("rail-people", "联系人", MailSurface::Contacts, "mail:surface:contacts", None),
+        ("rail-set", "设置", MailSurface::Settings, "mail:surface:settings", None),
     ];
 
     let mut app_rail = v_flex()
@@ -317,14 +305,10 @@ pub fn render_mail_suite_view(
         .into_any_element(),
     };
 
-    // 4. Optional status toast strip at bottom
-    let mut root = v_flex()
+    v_flex()
         .flex_1()
         .w_full()
         .h_full()
-        .rounded_md()
-        .border_1()
-        .border_color(border_col)
         .overflow_hidden()
         .child(tab_bar)
         .child(
@@ -334,35 +318,7 @@ pub fn render_mail_suite_view(
                 .overflow_hidden()
                 .child(app_rail)
                 .child(main_surface),
-        );
-
-    if let Some(ref toast) = mail.last_toast {
-        root = root.child(
-            h_flex()
-                .w_full()
-                .px_3()
-                .py(px(4.0))
-                .justify_between()
-                .items_center()
-                .bg(rgb(tabbar_bg))
-                .border_t_1()
-                .border_color(border_col)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(fg)
-                        .child(format!("Nexa Mail · {toast}")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Zero WebView · No JS · Remote Tracking Pixels Blocked by Default"),
-                ),
-        );
-    }
-
-    root
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -398,7 +354,7 @@ fn render_mail_3pane(
 
         sidebar = sidebar.child(click_btn(
             "sidebar-new-msg",
-            "+ New Message",
+            "+ 新建邮件",
             "mail:compose".into(),
             accent,
             0xffffff,
@@ -412,7 +368,7 @@ fn render_mail_3pane(
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
-                .child("FOLDERS"),
+                .child("文件夹"),
         );
 
         for f in &mail.folders {
@@ -474,7 +430,7 @@ fn render_mail_3pane(
                     .text_xs()
                     .font_weight(if all_active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                     .text_color(if all_active { fg } else { muted })
-                    .child("All Accounts (Unified)"),
+                    .child("全部账号"),
             );
         if let Some(cb) = on_all {
             all_row = all_row.on_click(move |_, window, cx| cb("mail:account:all".into(), window, cx));
@@ -560,7 +516,7 @@ fn render_mail_3pane(
                     .gap_1()
                     .child(click_btn(
                         "list-toggle-threads",
-                        if mail.thread_mode { "Threads" } else { "Single" },
+                        if mail.thread_mode { "会话" } else { "单封" },
                         "mail:toggle-threads".into(),
                         if mail.thread_mode { accent } else { card_bg },
                         if mail.thread_mode { 0xffffff } else { fg_u32 },
@@ -569,7 +525,7 @@ fn render_mail_3pane(
                     ))
                     .child(click_btn(
                         "list-toggle-unread",
-                        "Unread",
+                        "仅未读",
                         "mail:toggle-unread".into(),
                         if mail.unread_only { accent } else { card_bg },
                         if mail.unread_only { 0xffffff } else { fg_u32 },
@@ -584,7 +540,7 @@ fn render_mail_3pane(
         *thread_counts.entry(m.thread_id.as_str()).or_insert(0) += 1;
     }
 
-    let mut rows_col = v_flex().flex_1().p_2().gap_1().overflow_hidden();
+    let mut rows_col = v_flex().flex_1().overflow_hidden();
     for msg in &visible {
         let is_sel = selected_id == Some(msg.id);
         let acct_col = crate::parse_hex_rgb(&msg.account_color).unwrap_or(accent);
@@ -624,11 +580,11 @@ fn render_mail_3pane(
         let mut row = h_flex()
             .id(SharedString::from(format!("msg-row-{}", msg.id)))
             .w_full()
-            .p_2()
+            .px_3()
+            .py(px(10.0))
             .gap_2()
-            .rounded_sm()
-            .border_1()
-            .border_color(if is_sel { rgb(accent).into() } else { border_col })
+            .border_b_1()
+            .border_color(border_col)
             .bg(rgb(if is_sel { card_bg } else { list_bg }))
             .cursor_pointer()
             // Account color stripe
@@ -716,7 +672,7 @@ fn render_mail_3pane(
                 .p_4()
                 .text_xs()
                 .text_color(muted)
-                .child("No messages in this view."),
+                .child("当前视图暂无邮件"),
         );
     }
     list_pane = list_pane.child(rows_col);
@@ -745,7 +701,7 @@ fn render_mail_3pane(
             .items_center()
             .justify_center()
             .bg(rgb(reader_bg))
-            .child(div().text_sm().text_color(muted).child("Select a message to read"))
+            .child(div().text_sm().text_color(muted).child("选择一封邮件开始阅读"))
             .into_any_element()
     };
 
@@ -783,7 +739,7 @@ fn render_reading_pane(
                 .gap_1()
                 .child(click_btn(
                     "rd-reply",
-                    "Reply",
+                    "回复",
                     "mail:reply".into(),
                     accent,
                     0xffffff,
@@ -792,7 +748,7 @@ fn render_reading_pane(
                 ))
                 .child(click_btn(
                     "rd-reply-all",
-                    "Reply All",
+                    "回复全部",
                     "mail:reply-all".into(),
                     card_bg,
                     fg_u32,
@@ -801,7 +757,7 @@ fn render_reading_pane(
                 ))
                 .child(click_btn(
                     "rd-fwd",
-                    "Forward",
+                    "转发",
                     "mail:forward".into(),
                     card_bg,
                     fg_u32,
@@ -810,7 +766,7 @@ fn render_reading_pane(
                 ))
                 .child(click_btn(
                     "rd-read-toggle",
-                    if msg.unread { "Mark Read" } else { "Unread" },
+                    if msg.unread { "标为已读" } else { "标为未读" },
                     format!("mail:toggle-read:{}", msg.id),
                     card_bg,
                     fg_u32,
@@ -819,7 +775,7 @@ fn render_reading_pane(
                 ))
                 .child(click_btn(
                     "rd-snooze",
-                    "Snooze",
+                    "稍后处理",
                     format!("mail:snooze:{}", msg.id),
                     card_bg,
                     fg_u32,
@@ -828,7 +784,7 @@ fn render_reading_pane(
                 ))
                 .child(click_btn(
                     "rd-star",
-                    if msg.starred { "★ Starred" } else { "☆ Star" },
+                    if msg.starred { "★ 已星标" } else { "☆ 星标" },
                     format!("mail:star:{}", msg.id),
                     card_bg,
                     fg_u32,
@@ -837,7 +793,7 @@ fn render_reading_pane(
                 ))
                 .child(click_btn(
                     "rd-archive",
-                    "Archive",
+                    "归档",
                     format!("mail:archive:{}", msg.id),
                     card_bg,
                     fg_u32,
@@ -846,7 +802,7 @@ fn render_reading_pane(
                 ))
                 .child(click_btn(
                     "rd-delete",
-                    "Trash",
+                    "删除",
                     format!("mail:delete:{}", msg.id),
                     card_bg,
                     fg_u32,

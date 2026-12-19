@@ -843,12 +843,15 @@ fn render_enterprise_app(
 
 fn render_contextual_inspector_card(
     model: &ContextualInspectorModel,
+    is_dark: bool,
     row_bg: u32,
     code_bg: u32,
     border_col: Hsla,
     muted: Hsla,
     show_dev_tools: bool,
 ) -> impl IntoElement {
+    let num_fg = if is_dark { 0xf0f0f0 } else { 0x171716 };
+    let code_fg = if is_dark { 0xd4d4d4 } else { 0x3f3e39 };
     let sections: Vec<_> = model
         .sections
         .iter()
@@ -895,15 +898,16 @@ fn render_contextual_inspector_card(
                         InspectorFieldKind::NumericTabular => div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xc8c8c8))
+                            .text_color(rgb(num_fg))
                             .child(f.value.clone())
                             .into_any_element(),
                         InspectorFieldKind::ReadOnlyCode => div()
-                            .px_1()
+                            .px_2()
+                            .py(px(1.0))
                             .rounded_xs()
                             .bg(rgb(code_bg))
                             .text_xs()
-                            .text_color(rgb(0xb8b8b8))
+                            .text_color(rgb(code_fg))
                             .child(f.value.clone())
                             .into_any_element(),
                         InspectorFieldKind::Text => div()
@@ -989,24 +993,52 @@ fn render_live_data_view(
         !up.contains("MCP") && !up.contains("GOVERNANCE") && !up.contains("CLI EQUIVALENT")
     }).cloned());
 
-    let mut center_col = v_flex().flex_1().rounded_lg().border_1().border_color(border_col).bg(rgb(surface)).overflow_hidden()
+    let alert_rows = filtered.iter().filter(|(_, r)| {
+        r.highlight || r.tag.as_deref().is_some_and(|t| {
+            t.contains("ALARM") || t.contains("SPIKE") || t.contains("ERROR") || t.contains("BREACH") || t.contains("WARN") || t.contains("RISK")
+        })
+    }).count();
+    let healthy_rows = visible_rows.saturating_sub(alert_rows);
+    let kpi_bg = if is_dark { 0x161616 } else { 0xf5f4ef };
+    let kpi_strip = h_flex().w_full().border_b_1().border_color(border_col).bg(rgb(kpi_bg))
         .child(
-            h_flex().min_w_0().px_4().py_3().gap_3().justify_between().items_center().border_b_1().border_color(border_col)
-                .child(div().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(data.header_subtitle.clone()))
+            v_flex().flex_1().px_4().py(px(10.0)).gap(px(2.0)).border_r_1().border_color(border_col)
+                .child(div().text_xs().text_color(muted).child("当前视图记录"))
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("{visible_rows} / {total_rows}")))
+        )
+        .child(
+            v_flex().flex_1().px_4().py(px(10.0)).gap(px(2.0)).border_r_1().border_color(border_col)
+                .child(div().text_xs().text_color(muted).child("正常项"))
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(rgb(if is_dark { 0x4ade80 } else { 0x15803d })).child(format!("{healthy_rows}")))
+        )
+        .child(
+            v_flex().flex_1().px_4().py(px(10.0)).gap(px(2.0)).border_r_1().border_color(border_col)
+                .child(div().text_xs().text_color(muted).child("告警 / 关注"))
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(if alert_rows > 0 { rgb(if is_dark { 0xfbbf24 } else { 0xb45309 }) } else { rgb(if is_dark { 0xa3a3a3 } else { 0x6e6d67 }) }).child(format!("{alert_rows}")))
+        )
+        .child(
+            v_flex().flex_1().px_4().py(px(10.0)).gap(px(2.0))
+                .child(div().text_xs().text_color(muted).child("运行状态"))
                 .child(
-                    h_flex().gap_3().flex_shrink_0().items_center()
-                        .child(div().text_xs().text_color(muted).child(format!("{visible_rows} / {total_rows}")))
-                        .child(h_flex().gap(px(6.0)).items_center()
-                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(0x22c55e)))
-                            .child(div().text_xs().text_color(muted).child(data.status_badge.clone()))),
-                ),
+                    h_flex().gap(px(6.0)).items_center()
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(0x22c55e)))
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).truncate().child(data.status_badge.clone()))
+                )
         );
+
+    let mut center_col = v_flex().flex_1().bg(rgb(surface)).overflow_hidden()
+        .child(
+            h_flex().min_w_0().px_4().py(px(10.0)).gap_3().justify_between().items_center().border_b_1().border_color(border_col)
+                .child(div().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(data.header_subtitle.clone()))
+                .child(div().text_xs().text_color(muted).flex_shrink_0().child(format!("共 {total_rows} 项"))),
+        )
+        .child(kpi_strip);
 
     let is_workspace_tabs = data.tab_titles.iter().any(|t| t.contains("📂") || t.contains("➕") || t.contains("收件箱"));
     if !is_workspace_tabs && active_tab_index == 1 && (!all_cards.is_empty() || data.contextual_inspector.is_some()) {
         if let Some(ref model) = data.contextual_inspector {
             center_col = center_col.child(render_contextual_inspector_card(
-                model, row_bg, code_bg, border_col, muted, show_dev_tools,
+                model, is_dark, row_bg, code_bg, border_col, muted, show_dev_tools,
             ));
         }
         center_col = center_col.children(all_cards.iter().map(|card| {
@@ -1134,20 +1166,21 @@ fn render_live_data_view(
                     .map(|display_pos| {
                         let (idx, ref row) = owned_rows[display_pos];
                         let is_selected = selected_row == Some(idx);
+                        let _ = row_bg_alt;
                         let bg = if is_selected {
-                            if is_dark { 0x262626 } else { 0xeae8e0 }
-                        } else if display_pos % 2 == 1 {
-                            row_bg_alt
+                            if is_dark { 0x222222 } else { 0xefeee8 }
                         } else {
                             row_bg
                         };
                         let accent = if is_selected {
-                            0xe8e8e8
+                            0xd97706
                         } else if row.highlight {
                             0xf59e0b
                         } else {
                             bg
                         };
+                        let key_bg = if is_dark { 0x202020 } else { 0xefeee8 };
+                        let key_fg = if is_dark { 0xb5b5b5 } else { 0x4b4a45 };
                         let cb = on_sel.clone();
                         let mut row_el = h_flex()
                             .id(SharedString::from(format!("live-row-{idx}")))
@@ -1164,9 +1197,13 @@ fn render_live_data_view(
                             .bg(rgb(bg))
                             .hover(move |s| s.bg(rgb(if is_dark { 0x222222 } else { 0xefeee8 })))
                             .child(div().w(px(2.0)).h(px(20.0)).flex_shrink_0().rounded_xs().bg(rgb(accent)))
-                            .child(div().w(px(64.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(rgb(0xc8c8c8)).child(row.key.clone()))
-                            .child(div().flex_1().min_w_0().overflow_hidden().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
-                            .child(div().w(px(152.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(muted).child(row.value.clone()))
+                            .child(
+                                div().w(px(76.0)).flex_shrink_0().overflow_hidden().child(
+                                    div().px(px(6.0)).py(px(2.0)).rounded_xs().bg(rgb(key_bg)).text_xs().text_color(rgb(key_fg)).truncate().child(row.key.clone())
+                                )
+                            )
+                            .child(div().flex_1().min_w_0().overflow_hidden().truncate().text_sm().font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(fg).child(row.label.clone()))
+                            .child(div().w(px(176.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().font_weight(FontWeight::MEDIUM).text_color(if is_dark { rgb(0xd4d4d4) } else { rgb(0x3f3e39) }).child(row.value.clone()))
                             .when_some(row.tag.clone(), |this, t| {
                                 let dot_col = if t.contains("ALARM") || t.contains("SPIKE") || t.contains("ERROR") || t.contains("BREACH") {
                                     0xef4444
@@ -1196,13 +1233,13 @@ fn render_live_data_view(
         .flex_1()
         .size_full();
 
-        let col_hdr = h_flex().w_full().h(px(30.0)).px_4().gap_3().items_center()
-            .bg(rgb(if is_dark { 0x161616 } else { 0xefeee8 })).border_b_1().border_color(border_col)
+        let col_hdr = h_flex().w_full().h(px(32.0)).px_4().gap_3().items_center()
+            .bg(rgb(if is_dark { 0x151515 } else { 0xf2f1ec })).border_b_1().border_color(border_col)
             .child(div().w(px(2.0)).flex_shrink_0())
-            .child(div().w(px(64.0)).flex_shrink_0().text_xs().text_color(muted).child("编号"))
-            .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("名称 / 主题"))
-            .child(div().w(px(152.0)).flex_shrink_0().text_xs().text_color(muted).child("摘要"))
-            .child(div().w(px(96.0)).flex_shrink_0().text_xs().text_color(muted).child("状态"));
+            .child(div().w(px(76.0)).flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("编号"))
+            .child(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("名称 / 主题"))
+            .child(div().w(px(176.0)).flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("实时读数 / 摘要"))
+            .child(div().w(px(96.0)).flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("状态"));
         center_col = center_col.child(col_hdr).child(if row_count == 0 {
             v_flex().flex_1().items_center().justify_center().gap_1().p_6()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("暂无匹配记录"))
@@ -1241,12 +1278,12 @@ fn render_live_data_view(
 
     if show_inspector && (!all_cards.is_empty() || data.contextual_inspector.is_some()) {
         let mut inspector = v_flex().id("live-inspector-scroll").size_full().p_4().gap_3()
-            .rounded_lg().border_1().border_color(border_col)
-            .bg(rgb(if is_dark { 0x181818 } else { 0xffffff })).overflow_y_scroll();
+            .border_l_1().border_color(border_col)
+            .bg(rgb(if is_dark { 0x161616 } else { 0xf5f4ef })).overflow_y_scroll();
 
         if let Some(ref model) = data.contextual_inspector {
             inspector = inspector.child(render_contextual_inspector_card(
-                model, surface, code_bg, border_col, muted, show_dev_tools,
+                model, is_dark, surface, code_bg, border_col, muted, show_dev_tools,
             ));
         }
 
@@ -1297,7 +1334,7 @@ fn render_oscilloscope_panel(
     fg: Hsla,
     on_trigger_action: Option<ActionTriggerCallback>,
 ) -> impl IntoElement {
-    let canvas_bg = if is_dark { 0x090d12 } else { 0xefeee8 };
+    let canvas_bg = if is_dark { 0x0e0e0e } else { 0xefeee8 };
     let (t0, t1) = scope.time_window_ms;
     let span_t = (t1 - t0).max(1e-6);
 
@@ -1428,14 +1465,14 @@ fn render_oscilloscope_panel(
     let ctrl_bg = if is_dark { 0x1c1c1c } else { 0xe6e4dc };
     let mut scope_ctrls = h_flex().gap_1().items_center();
     let ctrl_specs: &[(&str, &str, &str)] = &[
-        ("scope-ctrl-zin", "Zoom +", "scope-zoom-in"),
-        ("scope-ctrl-zout", "Zoom −", "scope-zoom-out"),
+        ("scope-ctrl-zin", "放大", "scope-zoom-in"),
+        ("scope-ctrl-zout", "缩小", "scope-zoom-out"),
         ("scope-ctrl-panl", "◀", "scope-pan-left"),
         ("scope-ctrl-panr", "▶", "scope-pan-right"),
         ("scope-ctrl-c1n", "C1▶", "scope-c1-next"),
         ("scope-ctrl-c2p", "C2◀", "scope-c2-prev"),
         ("scope-ctrl-c2n", "C2▶", "scope-c2-next"),
-        ("scope-ctrl-rst", "Reset", "scope-reset"),
+        ("scope-ctrl-rst", "重置", "scope-reset"),
     ];
     for (el_id, label, act_id) in ctrl_specs {
         let act_owned = (*act_id).to_string();
@@ -1502,7 +1539,7 @@ fn render_hex_disasm_link_panel(
         .border_color(border_col)
         .bg(rgb(pane_bg))
         .child(section_title(
-            format!("SECTIONS & SYMBOLS ({})", link.entries.len()),
+            format!("段与符号 ({}", link.entries.len()),
             muted,
         ));
     for (row_idx, entry) in link.entries.iter().take(6).enumerate() {
@@ -1565,7 +1602,7 @@ fn render_hex_disasm_link_panel(
         .border_1()
         .border_color(border_col)
         .bg(rgb(pane_bg))
-        .child(section_title("SYNCED HEX + VADDR", muted))
+        .child(section_title("十六进制与虚拟地址", muted))
         .child(div().text_xs().text_color(muted).child(hex_vaddr))
         .child(
             div()
@@ -1599,7 +1636,7 @@ fn render_hex_disasm_link_panel(
             h_flex()
                 .justify_between()
                 .items_center()
-                .child(section_title("DISASSEMBLY & ENTROPY", muted))
+                .child(section_title("反汇编与信息熵", muted))
                 .child(badge(format!("H={entropy_val:.2} · {ent_tag}"), ent_bg, ent_fg)),
         )
         .child(
@@ -1638,10 +1675,10 @@ fn render_hex_disasm_link_panel(
                 .justify_between()
                 .items_center()
                 .child(section_title(
-                    format!("3-PANE LINKED INSPECTOR · {}", link.file_label),
+                    format!("三栏联动分析 · {}", link.file_label),
                     muted,
                 ))
-                .child(badge(link.summary_line(), 0x242424, 0xd2a8ff)),
+                .child(badge(link.summary_line(), if is_dark { 0x242424 } else { 0xe6e4dc }, if is_dark { 0xd4d4d4 } else { 0x171716 })),
         )
         .child(h_flex().gap_2().w_full().child(sec_col).child(hex_col).child(disasm_col))
 }
