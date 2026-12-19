@@ -35,7 +35,7 @@ fn seed_default_workspace(store: &MailStore) -> anyhow::Result<()> {
             id: "work".into(),
             label: "Work · Engineering".into(),
             email: "lead@nexa-systems.io".into(),
-            color_hex: "#2563EB".into(),
+            color_hex: "#B45309".into(),
             imap_host: "imap.gmail.com:993".into(),
             smtp_host: "smtp.gmail.com:465".into(),
         },
@@ -350,7 +350,7 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
             ),
             location: e.location.clone(),
             account_id: if i % 2 == 0 { "work".into() } else { "personal".into() },
-            account_color: if i % 2 == 0 { "#2563EB".into() } else { "#10B981".into() },
+            account_color: if i % 2 == 0 { "#B45309".into() } else { "#10B981".into() },
             description: "Synced offline via local SQLite CalDAV/ICS cache.".into(),
         })
         .collect();
@@ -361,7 +361,7 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
         .map(|(i, c)| MailContactView {
             full_name: c.full_name.clone(),
             initials: initials_for(&c.full_name),
-            avatar_color: if i % 2 == 0 { "#2563EB".into() } else { "#10B981".into() },
+            avatar_color: if i % 2 == 0 { "#B45309".into() } else { "#10B981".into() },
             email: c.email.clone(),
             phone: c.phone.clone(),
             org: c.org.clone(),

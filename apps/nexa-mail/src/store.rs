@@ -401,7 +401,7 @@ mod tests {
                 id: "work".into(),
                 label: "Work".into(),
                 email: "eng@nexa.dev".into(),
-                color_hex: "#2563EB".into(),
+                color_hex: "#B45309".into(),
                 imap_host: "imap.nexa.dev:993".into(),
                 smtp_host: "smtp.nexa.dev:465".into(),
             })

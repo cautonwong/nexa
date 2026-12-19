@@ -549,7 +549,7 @@ Subject: {}
                         .cloned();
                     let (acct_label, acct_color, acct_email) = acct
                         .map(|a| (a.label, a.color_hex, a.email))
-                        .unwrap_or_else(|| ("Work".into(), "#2563EB".into(), "me@nexa.local".into()));
+                        .unwrap_or_else(|| ("Work".into(), "#B45309".into(), "me@nexa.local".into()));
                     let subj = if draft.subject.trim().is_empty() {
                         "(No Subject)".into()
                     } else {
@@ -663,7 +663,7 @@ Subject: {}
                     time_range: "14:00 – 14:30".into(),
                     location: "Local Calendar".into(),
                     account_id: "work".into(),
-                    account_color: "#2563EB".into(),
+                    account_color: "#B45309".into(),
                     description: "Created inline in Nexa Mail Calendar (stored offline).".into(),
                 });
                 self.selected_event_uid = Some(uid);
@@ -911,7 +911,7 @@ mod tests {
                 label: "Work".into(),
                 profile_group: "Work".into(),
                 email: "lead@nexa.io".into(),
-                color_hex: "#2563EB".into(),
+                color_hex: "#B45309".into(),
                 imap_host: "imap.gmail.com:993".into(),
                 smtp_host: "smtp.gmail.com:465".into(),
                 unread_count: 2,
@@ -928,12 +928,12 @@ mod tests {
                     thread_id: "t1".into(),
                     account_id: "work".into(),
                     account_label: "Work".into(),
-                    account_color: "#2563EB".into(),
+                    account_color: "#B45309".into(),
                     folder: "INBOX".into(),
                     sender_name: "Alice".into(),
                     sender_email: "alice@nexa.io".into(),
                     avatar_initials: "AC".into(),
-                    avatar_color: "#2563EB".into(),
+                    avatar_color: "#B45309".into(),
                     to: "lead@nexa.io".into(),
                     subject: "Release CI Green".into(),
                     date_short: "17:10".into(),
@@ -953,7 +953,7 @@ mod tests {
                     thread_id: "t1".into(),
                     account_id: "work".into(),
                     account_label: "Work".into(),
-                    account_color: "#2563EB".into(),
+                    account_color: "#B45309".into(),
                     folder: "INBOX".into(),
                     sender_name: "Bob".into(),
                     sender_email: "bob@nexa.io".into(),

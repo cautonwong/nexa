@@ -460,7 +460,7 @@ fn build_default_oscilloscope(phase_shift: f64, inject_spike: bool) -> MultiChan
         id: "Ua".into(),
         label: "Phase A Voltage".into(),
         unit: "V".into(),
-        color_hex: "#3b82f6".into(),
+        color_hex: "#d97706".into(),
         visible: true,
         samples: ua_samples,
     });

@@ -76,7 +76,7 @@ mod tests {
             id: "Ua".into(),
             label: "Voltage".into(),
             unit: "V".into(),
-            color_hex: "#3b82f6".into(),
+            color_hex: "#d97706".into(),
             visible: true,
             samples: vec![
                 SamplePoint { t_ms: 0.0, value: 220.0 },
