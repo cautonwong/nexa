@@ -153,7 +153,7 @@ fn render_workbench(
         .bg(rgb(surface))
         .p_3()
         .gap_2()
-        .child(section_title("PLUGIN & RUNTIME INSPECTOR", muted))
+        .child(section_title("插件与运行态检查器", muted))
         .child(
             v_flex()
                 .p_2()
@@ -374,7 +374,7 @@ fn render_dashboard(
         .border_color(border_col)
         .bg(rgb(surface))
         .gap_1()
-        .child(section_title("MARKET TELEMETRY STREAM", muted))
+        .child(section_title("实时行情遥测流", muted))
         .child(
             div()
                 .text_xs()
@@ -486,7 +486,7 @@ fn render_ai_workspace(
         .bg(rgb(surface))
         .p_3()
         .gap_2()
-        .child(section_title("MCP TOOL TRACE INSPECTOR", muted))
+        .child(section_title("MCP 工具追踪", muted))
         .child(
             v_flex()
                 .p_2()
@@ -1222,7 +1222,7 @@ fn render_live_data_view(
             .border_1()
             .border_color(border_col)
             .bg(rgb(row_bg))
-            .child(section_title("LIVE PROTOCOL OUTPUT & AUDIT LOG", muted))
+            .child(section_title("实时协议与审计日志", muted))
             .children(data.bottom_log_lines.iter().rev().take(6).map(|line| {
                 div().text_xs().text_color(muted).child(line.clone())
             }));

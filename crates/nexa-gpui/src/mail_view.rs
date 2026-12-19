@@ -454,7 +454,7 @@ fn render_mail_3pane(
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted)
-                .child("PROFILES & ACCOUNTS"),
+                .child("账号与配置文件"),
         );
 
         let all_active = mail.selected_account_id.is_none();
@@ -1739,7 +1739,7 @@ fn render_settings_surface(
                 .border_1()
                 .border_color(border_col)
                 .bg(rgb(card_bg))
-                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("ACCOUNTS & COLOR PROFILES"))
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("账号与色彩配置"))
                 .child(acct_list),
         )
         .child(
@@ -1754,7 +1754,7 @@ fn render_settings_surface(
                         .border_1()
                         .border_color(border_col)
                         .bg(rgb(card_bg))
-                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("PRIVACY & ZERO-WEBVIEW ENGINE"))
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("隐私与零 WebView 引擎"))
                         .child(div().text_xs().text_color(fg).child("• Native Rust HTML block renderer (zero WebView / zero JS)"))
                         .child(div().text_xs().text_color(fg).child("• Remote images & tracking pixels blocked by default"))
                         .child(div().text_xs().text_color(muted).child(format!("• Trusted senders allowlist: {}", mail.trusted_senders.len())))
@@ -1771,7 +1771,7 @@ fn render_settings_surface(
                         .border_1()
                         .border_color(border_col)
                         .bg(rgb(card_bg))
-                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("STORAGE & LOW-RAM BUDGET"))
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("存储与低内存预算"))
                         .child(div().text_xs().text_color(fg).child(format!("• SQLite WAL + FTS5 cache cap: {} KiB", mail.memory_status.cache_cap_kib)))
                         .child(div().text_xs().text_color(fg).child(format!(
                             "• Breakdown: {} msgs · {} events · {} contacts",

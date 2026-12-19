@@ -184,9 +184,9 @@ impl DeskWorkspace {
             ));
         }
         self.status_note = if private_note {
-            format!("🔒 Added private internal note to Ticket #{cid}")
+            format!("Added private internal note to Ticket #{cid}")
         } else {
-            format!("💬 Sent public reply to Ticket #{cid}")
+            format!("Sent public reply to Ticket #{cid}")
         };
         Ok(self.status_note.clone())
     }
@@ -208,7 +208,7 @@ impl DeskWorkspace {
             &kb_hits,
         );
         self.status_note = format!(
-            "🤖 Copilot draft ready for #{cid} ({} tok, {} KB refs)",
+            "Copilot draft ready for #{cid} ({} tok, {} KB refs)",
             out.tokens_used,
             out.kb_sources.len()
         );
@@ -232,7 +232,7 @@ impl DeskWorkspace {
             &kb_hits,
         );
         self.status_note = format!(
-            "📝 Copilot summary ready for #{cid} ({} tok)",
+            "Copilot summary ready for #{cid} ({} tok)",
             out.tokens_used
         );
         self.last_copilot = Some(out);
@@ -252,7 +252,7 @@ impl DeskWorkspace {
             "macro.applied",
             json!({"conversation_id": cid, "macro": name}),
         ));
-        self.status_note = format!("⚡ Applied macro '{name}' to Ticket #{cid}");
+        self.status_note = format!("Applied macro '{name}' to Ticket #{cid}");
         Ok(self.status_note.clone())
     }
 
@@ -260,8 +260,8 @@ impl DeskWorkspace {
         let cid = self.active_conversation_id()?;
         let assigned = self.store.auto_assign_conversation(cid, Some(1))?;
         self.status_note = match assigned {
-            Some(a) => format!("🎯 Auto-assigned #{cid} to {} ({}/{})", a.name, a.active_conversations + 1, a.max_capacity),
-            None => format!("⚠️ No Online agent with free capacity for #{cid}"),
+            Some(a) => format!("Auto-assigned #{cid} to {} ({}/{})", a.name, a.active_conversations + 1, a.max_capacity),
+            None => format!("No online agent with free capacity for #{cid}"),
         };
         Ok(self.status_note.clone())
     }
@@ -344,11 +344,11 @@ impl DeskWorkspace {
                     .rev()
                     .map(|m| {
                         let prefix = match m.kind {
-                            MessageKind::Customer => "👤",
-                            MessageKind::AgentPublic => "🎧",
-                            MessageKind::PrivateNote => "🔒 NOTE",
-                            MessageKind::AiAssistant => "🤖 AI",
-                            MessageKind::SystemEvent => "⚙️ SYS",
+                            MessageKind::Customer => "Customer",
+                            MessageKind::AgentPublic => "Agent",
+                            MessageKind::PrivateNote => "Internal Note",
+                            MessageKind::AiAssistant => "Copilot",
+                            MessageKind::SystemEvent => "System",
                         };
                         (
                             format!("{prefix} {}", m.author_name),
@@ -359,7 +359,7 @@ impl DeskWorkspace {
                 if let Some(ref cop) = self.last_copilot {
                     thread_entries.push((
                         format!(
-                            "✨ Copilot ({} · {})",
+                            "Copilot ({} · {})",
                             cop.mode,
                             if cop.ai_used { "AI" } else { "Local KB" }
                         ),
@@ -368,7 +368,7 @@ impl DeskWorkspace {
                 }
                 cards.push(InspectorCardData {
                     id: format!("ticket-thread-{}", conv.id),
-                    title: format!("💬 TICKET #{} THREAD & COPILOT", conv.id),
+                    title: format!("Ticket #{} · Thread & Copilot", conv.id),
                     badge: conv.status.badge().into(),
                     priority: 180,
                     rows: thread_entries,
@@ -396,7 +396,7 @@ impl DeskWorkspace {
                 }
                 cards.push(InspectorCardData {
                     id: format!("ticket-profile-{}", conv.id),
-                    title: "👤 CONTACT, SLA & ATTRIBUTES".into(),
+                    title: "Contact, SLA & Attributes".into(),
                     badge: conv.sla_state.badge().into(),
                     priority: 150,
                     rows: profile_entries,

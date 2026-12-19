@@ -60,12 +60,12 @@ impl ArchLayer {
 
     pub fn color_hex(self) -> &'static str {
         match self {
-            Self::Domain => "#58a6ff",
+            Self::Domain => "#e8e8e8",
             Self::Port => "#3fb950",
             Self::Application => "#a371f7",
             Self::Adapter => "#d29922",
-            Self::CompositionRoot => "#79c0ff",
-            Self::External => "#8b949e",
+            Self::CompositionRoot => "#d4d4d4",
+            Self::External => "#888888",
         }
     }
 
@@ -642,8 +642,8 @@ pub fn render_arch_graph_svg(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
 <defs>
   <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0%" stop-color="#090d16"/>
-    <stop offset="100%" stop-color="#0f172a"/>
+    <stop offset="0%" stop-color="#141414"/>
+    <stop offset="100%" stop-color="#141414"/>
   </linearGradient>
   <marker id="arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
     <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
@@ -656,16 +656,16 @@ pub fn render_arch_graph_svg(
   </marker>
 </defs>
 <rect width="{width}" height="{height}" fill="url(#bg-grad)" rx="16"/>
-<rect x="24" y="18" width="1232" height="76" fill="#111827" stroke="#243044" stroke-width="1.2" rx="12"/>"##
+<rect x="24" y="18" width="1232" height="76" fill="#1b1b1b" stroke="#2c2c2c" stroke-width="1.2" rx="12"/>"##
     ));
 
     svg.push_str(&format!(
         r##"<g transform="translate(42,38) scale(1.15)" stroke="#38bdf8" fill="none" stroke-width="2">{}</g>
-<text x="82" y="49" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">Nexa /arch — C/C++ Clean Architecture Graph</text>
-<rect x="520" y="30" width="124" height="26" fill="#1e293b" stroke="{score_color}" stroke-width="1.2" rx="13"/>
+<text x="82" y="49" fill="#e8e8e8" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">Nexa /arch — C/C++ Clean Architecture Graph</text>
+<rect x="520" y="30" width="124" height="26" fill="#222222" stroke="{score_color}" stroke-width="1.2" rx="13"/>
 <text x="582" y="47" text-anchor="middle" fill="{score_color}" font-family="monospace" font-size="12" font-weight="bold">Score {}/100</text>
-<text x="82" y="75" fill="#94a3b8" font-family="monospace" font-size="12">Files: {} · Modules: {} · DIP Interfaces: {} · Violations: {} · {:.1} ms</text>
-<rect x="850" y="32" width="388" height="46" fill="#172033" stroke="#f59e0b" stroke-opacity="0.7" rx="10"/>
+<text x="82" y="75" fill="#888888" font-family="monospace" font-size="12">Files: {} · Modules: {} · DIP Interfaces: {} · Violations: {} · {:.1} ms</text>
+<rect x="850" y="32" width="388" height="46" fill="#1c1c1c" stroke="#f59e0b" stroke-opacity="0.7" rx="10"/>
 <g transform="translate(864,43) scale(0.9)" stroke="#fbbf24" fill="none" stroke-width="2">{}</g>
 <text x="894" y="60" fill="#fde68a" font-family="monospace" font-size="11.5">{}</text>"##,
         strip_svg_wrapper(&net_icon.svg_markup),
@@ -684,12 +684,12 @@ pub fn render_arch_graph_svg(
         ("RING 0 · DOMAIN (CORE)", 24, "#38bdf8"),
         ("RING 1 · APP & PORTS", 336, "#a78bfa"),
         ("RING 2 · ADAPTERS / BSP", 648, "#fbbf24"),
-        ("RING 3 · MAIN & VENDOR", 960, "#94a3b8"),
+        ("RING 3 · MAIN & VENDOR", 960, "#888888"),
     ];
     for (title, lx, color) in lanes {
         svg.push_str(&format!(
-            r##"<rect x="{lx}" y="110" width="296" height="{lane_height}" fill="#111827" stroke="#243044" rx="12"/>
-<rect x="{lx}" y="110" width="296" height="32" fill="#172033" stroke="{color}" stroke-opacity="0.6" rx="12"/>
+            r##"<rect x="{lx}" y="110" width="296" height="{lane_height}" fill="#1b1b1b" stroke="#2c2c2c" rx="12"/>
+<rect x="{lx}" y="110" width="296" height="32" fill="#1c1c1c" stroke="{color}" stroke-opacity="0.6" rx="12"/>
 <text x="{}" y="131" fill="{color}" font-family="monospace" font-size="11.5" font-weight="bold">{}</text>"##,
             lx + 14,
             escape_xml(title),
@@ -738,7 +738,7 @@ pub fn render_arch_graph_svg(
             r##"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="#0d1117" stroke="{stroke}" stroke-width="{}" rx="8"/>
 <g transform="translate({},{}) scale(0.8)" stroke="{stroke}" fill="none" stroke-width="2">{badge_icon}</g>
 <text x="{}" y="{}" fill="#f0f6fc" font-family="monospace" font-size="13" font-weight="bold">{}</text>
-<text x="{}" y="{}" fill="#8b949e" font-family="monospace" font-size="11">{}</text>"##,
+<text x="{}" y="{}" fill="#888888" font-family="monospace" font-size="11">{}</text>"##,
             if m.violation_count > 0 { 2.5 } else { 1.5 },
             x + 10,
             y + 12,
@@ -782,7 +782,7 @@ pub fn render_arch_graph_svg(
         let cy = ((y1 + y2) / 2) as i32 + bend;
 
         let (color, width_px, dash, marker) = match e.kind {
-            EdgeKind::Compliant => ("#58a6ff", "1.6", "", "url(#arrow-ok)"),
+            EdgeKind::Compliant => ("#e8e8e8", "1.6", "", "url(#arrow-ok)"),
             EdgeKind::ConsumerInterfaceImpl => ("#3fb950", "2.2", "6,4", "url(#arrow-dip)"),
             EdgeKind::Violation => ("#f85149", "3.2", "", "url(#arrow-viol)"),
         };
@@ -818,7 +818,7 @@ pub fn render_arch_graph_svg(
     svg.push_str(&format!(
         r##"<rect x="24" y="{bottom_y}" width="1232" height="208" fill="#161b22" stroke="#30363d" rx="10"/>
 <text x="42" y="{}" fill="#f85149" font-family="sans-serif" font-size="15" font-weight="bold">Highlighted Dependency Violations &amp; Consumer-Driven Interface (DIP) Fixes</text>
-<text x="720" y="{}" fill="#8b949e" font-family="monospace" font-size="11">Legend: [Red Thick]=Violation · [Green Dashed]=DIP *_ops_t Impl · [Blue]=Compliant</text>"##,
+<text x="720" y="{}" fill="#888888" font-family="monospace" font-size="11">Legend: [Red Thick]=Violation · [Green Dashed]=DIP *_ops_t Impl · [Blue]=Compliant</text>"##,
         bottom_y + 26,
         bottom_y + 26,
     ));
