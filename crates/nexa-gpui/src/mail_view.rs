@@ -71,7 +71,7 @@ pub fn render_mail_suite_view(
     compose_inputs: Option<&MailComposeInputs>,
     cx: &App,
 ) -> impl IntoElement {
-    let rail_bg = if is_dark { 0x0b0f16 } else { 0xe9eef5 };
+    let rail_bg = if is_dark { 0x141414 } else { 0xe9eef5 };
     let sidebar_bg = if is_dark { 0x11161f } else { 0xf3f6fa };
     let list_bg = if is_dark { 0x0e131b } else { 0xf9fbfd };
     let reader_bg = if is_dark { 0x141a24 } else { 0xffffff };
@@ -82,7 +82,7 @@ pub fn render_mail_suite_view(
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
-    let fg_u32 = if is_dark { 0xe6edf3 } else { 0x0f172a };
+    let fg_u32 = if is_dark { 0xe8e8e8 } else { 0x0f172a };
     let muted_u32 = if is_dark { 0x8b949e } else { 0x475569 };
 
     // 1. Browser-style persistent tab bar (Flectar Beta 1)
@@ -136,14 +136,14 @@ pub fn render_mail_suite_view(
     let tray_bg = if mail.memory_status.tray_trimmed {
         0x15803d
     } else if is_dark {
-        0x1f2937
+        0x242424
     } else {
         0xdbeafe
     };
     let tray_fg = if mail.memory_status.tray_trimmed {
         0xffffff
     } else if is_dark {
-        0x93c5fd
+        0xd4d4d4
     } else {
         0x1e40af
     };
@@ -1328,7 +1328,7 @@ fn render_calendar_surface(
                         .child(pill(
                             format!("{} Events Cached Offline", mail.calendar_events.len()),
                             card_bg,
-                            if _is_dark { 0xe6edf3 } else { 0x0f172a },
+                            if _is_dark { 0xe8e8e8 } else { 0x0f172a },
                         ))
                         .child(click_btn(
                             "cal-quick-add",

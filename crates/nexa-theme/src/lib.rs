@@ -43,13 +43,13 @@ impl ThemeTokens {
         Self {
             name: "Nexa Dark".into(),
             mode: ThemeMode::Dark,
-            background: "#0f1117".into(),
-            foreground: "#e6edf3".into(),
-            primary: "#3b82f6".into(),
-            primary_foreground: "#ffffff".into(),
-            muted: "#1c212b".into(),
-            border: "#2b3240".into(),
-            selection_background: "#3b82f644".into(),
+            background: "#141414".into(),
+            foreground: "#e8e8e8".into(),
+            primary: "#e8e8e8".into(),
+            primary_foreground: "#141414".into(),
+            muted: "#1c1c1c".into(),
+            border: "#2c2c2c".into(),
+            selection_background: "#e8e8e828".into(),
         }
     }
 
@@ -57,13 +57,13 @@ impl ThemeTokens {
         Self {
             name: "Nexa Light".into(),
             mode: ThemeMode::Light,
-            background: "#ffffff".into(),
-            foreground: "#111827".into(),
-            primary: "#2563eb".into(),
+            background: "#faf9f6".into(),
+            foreground: "#171716".into(),
+            primary: "#171716".into(),
             primary_foreground: "#ffffff".into(),
-            muted: "#f3f4f6".into(),
-            border: "#e5e7eb".into(),
-            selection_background: "#2563eb33".into(),
+            muted: "#f2f1ec".into(),
+            border: "#e6e4dc".into(),
+            selection_background: "#17171618".into(),
         }
     }
 }

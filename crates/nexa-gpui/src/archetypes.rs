@@ -92,21 +92,21 @@ fn render_workbench(
     show_bottom: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
-    let editor_bg = if is_dark { 0x0d1117 } else { 0xffffff };
+    let surface = if is_dark { 0x1c1c1c } else { 0xf6f8fa };
+    let editor_bg = if is_dark { 0x141414 } else { 0xffffff };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
 
     let code_lines: &[(&str, &str, u32)] = &[
-        ("01", "use nexa_sdk::{NexaAppBuilder, core::AppArchetype};", 0x79c0ff),
-        ("02", "use nexa_sdk::storage::SqliteDocumentStore;", 0x79c0ff),
+        ("01", "use nexa_sdk::{NexaAppBuilder, core::AppArchetype};", 0xb8b8b8),
+        ("02", "use nexa_sdk::storage::SqliteDocumentStore;", 0xb8b8b8),
         ("03", "", 0x8b949e),
         ("04", "// Microkernel service wiring + FTS5 full-text index", 0x8b949e),
         ("05", "pub fn boot_workbench() -> anyhow::Result<()> {", 0xff7b72),
-        ("06", "    let app = NexaAppBuilder::new(\"com.nexa.ide\", \"Nexa IDE\",", 0xe6edf3),
+        ("06", "    let app = NexaAppBuilder::new(\"com.nexa.ide\", \"Nexa IDE\",", 0xe8e8e8),
         ("07", "        AppArchetype::Workbench).build()?;", 0xd2a8ff),
         ("08", "    let db = SqliteDocumentStore::open_in_memory()?;", 0xa5d6ff),
-        ("09", "    let hits = db.search_fts(\"Lavapipe\", 10)?;", 0x7ee787),
+        ("09", "    let hits = db.search_fts(\"Lavapipe\", 10)?;", 0x22c55e),
         ("10", "    app.run()", 0xffa657),
         ("11", "}", 0xff7b72),
     ];
@@ -165,7 +165,7 @@ fn render_workbench(
                     h_flex()
                         .justify_between()
                         .child(Label::new("JS Inspector Panel"))
-                        .child(badge("Active", 0x1b4721, 0x56d364)),
+                        .child(badge("Active", 0x1b4721, 0x22c55e)),
                 )
                 .child(div().text_xs().text_color(muted).child("Cap: DockPanelMount")),
         )
@@ -180,7 +180,7 @@ fn render_workbench(
                     h_flex()
                         .justify_between()
                         .child(Label::new("Out-of-Process RPC"))
-                        .child(badge("Isolated", 0x1c3d5a, 0x58a6ff)),
+                        .child(badge("Isolated", 0x262626, 0xc8c8c8)),
                 )
                 .child(div().text_xs().text_color(muted).child("Crash boundary enabled")),
         )
@@ -212,12 +212,12 @@ fn render_workbench(
             h_flex()
                 .justify_between()
                 .child(section_title("TERMINAL · LIVE TELEMETRY", muted))
-                .child(badge("32 passed · 0 failed", 0x1b4721, 0x56d364)),
+                .child(badge("32 passed · 0 failed", 0x1b4721, 0x22c55e)),
         )
         .child(
             div()
                 .text_xs()
-                .text_color(rgb(0x7ee787))
+                .text_color(rgb(0x22c55e))
                 .child("$ cargo test --workspace"),
         )
         .child(
@@ -229,7 +229,7 @@ fn render_workbench(
         .child(
             div()
                 .text_xs()
-                .text_color(rgb(0x79c0ff))
+                .text_color(rgb(0xb8b8b8))
                 .child("[nexa.inspect_workspace] status=healthy panels=3 plugins=1"),
         );
 
@@ -250,14 +250,14 @@ fn render_dashboard(
     show_bottom: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
+    let surface = if is_dark { 0x1c1c1c } else { 0xf6f8fa };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
 
     let kpis = [
-        ("NVDA", "$142.85", "+3.42%", 0x1b4721, 0x56d364),
-        ("BTC-USD", "$98,420", "+1.85%", 0x1b4721, 0x56d364),
-        ("FEED LATENCY", "3.8 ms", "P99 6.1ms", 0x1c3d5a, 0x58a6ff),
+        ("NVDA", "$142.85", "+3.42%", 0x1b4721, 0x22c55e),
+        ("BTC-USD", "$98,420", "+1.85%", 0x1b4721, 0x22c55e),
+        ("FEED LATENCY", "3.8 ms", "P99 6.1ms", 0x262626, 0xc8c8c8),
         ("ORDERBOOK", "12,000", "Synced", 0x3b2e13, 0xe3b341),
     ];
 
@@ -299,7 +299,7 @@ fn render_dashboard(
         .child(section_title("LIVE WATCHLIST · COMPACT DENSITY", muted))
         .children(watchlist_rows.iter().map(|(sym, name, price, chg, up)| {
             let (bg, fg) = if *up {
-                (0x1b4721, 0x56d364)
+                (0x1b4721, 0x22c55e)
             } else {
                 (0x4c1d24, 0xff7b72)
             };
@@ -355,7 +355,7 @@ fn render_dashboard(
                         .flex_1()
                         .h(px(14.0))
                         .rounded_xs()
-                        .bg(rgb(0x0d1117))
+                        .bg(rgb(0x141414))
                         .child(div().w(px(*w * 0.65)).h_full().rounded_xs().bg(rgb(*col))),
                 )
                 .child(div().w(px(42.0)).child(*qty))
@@ -378,7 +378,7 @@ fn render_dashboard(
         .child(
             div()
                 .text_xs()
-                .text_color(rgb(0x56d364))
+                .text_color(rgb(0x22c55e))
                 .child("[market.subscribe] subscribed=NVDA latency_ms=4 background_job=market-snapshot"),
         )
         .child(
@@ -401,7 +401,7 @@ fn render_ai_workspace(
     show_bottom: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
+    let surface = if is_dark { 0x1c1c1c } else { 0xf6f8fa };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
 
@@ -419,15 +419,15 @@ fn render_ai_workspace(
             h_flex()
                 .justify_between()
                 .child(section_title("SESSION · GPUI ARCHITECTURE REVIEW", muted))
-                .child(badge("gemini-2.5-pro", 0x1c3d5a, 0x58a6ff)),
+                .child(badge("gemini-2.5-pro", 0x262626, 0xc8c8c8)),
         )
         .child(
             v_flex()
                 .p_3()
                 .rounded_md()
-                .bg(rgb(0x1f2937))
+                .bg(rgb(0x242424))
                 .gap_1()
-                .child(div().text_xs().text_color(rgb(0x93c5fd)).child("YOU"))
+                .child(div().text_xs().text_color(rgb(0xd4d4d4)).child("YOU"))
                 .child(Label::new(
                     "Verify SQLite FTS5 indexing and ProcessPluginHost crash isolation.",
                 )),
@@ -439,13 +439,13 @@ fn render_ai_workspace(
                 .rounded_md()
                 .border_1()
                 .border_color(border_col)
-                .bg(rgb(0x0d1117))
+                .bg(rgb(0x141414))
                 .gap_2()
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(div().text_xs().text_color(rgb(0x56d364)).child("NEXA AGENT"))
-                        .child(badge("3 tool calls verified", 0x1b4721, 0x56d364)),
+                        .child(div().text_xs().text_color(rgb(0x22c55e)).child("NEXA AGENT"))
+                        .child(badge("3 tool calls verified", 0x1b4721, 0x22c55e)),
                 )
                 .child(Label::new(
                     "All 11 crates pass (32 tests, 0 warnings). SQLite FTS5 and ProcessPluginHost isolation are active.",
@@ -454,9 +454,9 @@ fn render_ai_workspace(
                     div()
                         .p_2()
                         .rounded_sm()
-                        .bg(rgb(0x161b22))
+                        .bg(rgb(0x1c1c1c))
                         .text_xs()
-                        .text_color(rgb(0x79c0ff))
+                        .text_color(rgb(0xb8b8b8))
                         .child("• nexa-storage::SqliteDocumentStore -> WAL + FTS5 MATCH verified\n• nexa-plugin::ProcessPluginHost -> stdio JSON-RPC + Faulted isolation"),
                 ),
         )
@@ -466,7 +466,7 @@ fn render_ai_workspace(
                 .rounded_md()
                 .border_1()
                 .border_color(border_col)
-                .bg(rgb(0x0d1117))
+                .bg(rgb(0x141414))
                 .justify_between()
                 .items_center()
                 .child(
@@ -498,7 +498,7 @@ fn render_ai_workspace(
                     h_flex()
                         .justify_between()
                         .child(Label::new("sqlite.fts_search"))
-                        .child(badge("4 ms", 0x1b4721, 0x56d364)),
+                        .child(badge("4 ms", 0x1b4721, 0x22c55e)),
                 )
                 .child(div().text_xs().text_color(muted).child("Matched session-001")),
         )
@@ -513,7 +513,7 @@ fn render_ai_workspace(
                     h_flex()
                         .justify_between()
                         .child(Label::new("com.nexa.ai.mcp-card"))
-                        .child(badge("Active", 0x1c3d5a, 0x58a6ff)),
+                        .child(badge("Active", 0x262626, 0xc8c8c8)),
                 )
                 .child(div().text_xs().text_color(muted).child("Panel: tool-trace")),
         )
@@ -550,7 +550,7 @@ fn render_ai_workspace(
                 .border_color(border_col)
                 .bg(rgb(surface))
                 .child(div().text_xs().text_color(muted).child("Context Window: 18% used · Sessions persisted in DocumentStore"))
-                .child(badge("MCP Connected", 0x1b4721, 0x56d364)),
+                .child(badge("MCP Connected", 0x1b4721, 0x22c55e)),
         );
     }
     root
@@ -568,8 +568,8 @@ fn render_hardware_console(
     show_bottom: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x161b22 } else { 0xf6f8fa };
-    let term_bg = if is_dark { 0x0d1117 } else { 0xffffff };
+    let surface = if is_dark { 0x1c1c1c } else { 0xf6f8fa };
+    let term_bg = if is_dark { 0x141414 } else { 0xffffff };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
 
@@ -595,7 +595,7 @@ fn render_hardware_console(
             h_flex()
                 .justify_between()
                 .child(section_title("LIVE AC VOLTAGE WAVEFORM (DL/T645-2007 · 120 FPS GPU)", muted))
-                .child(badge("220.4 V RMS · 50.00 Hz", 0x1c3d5a, 0x58a6ff)),
+                .child(badge("220.4 V RMS · 50.00 Hz", 0x262626, 0xc8c8c8)),
         )
         .child(
             div().flex_1().w_full().child(
@@ -629,7 +629,7 @@ fn render_hardware_console(
             h_flex()
                 .justify_between()
                 .child(section_title("SMART METER REGISTER MAP · /dev/pts · 2400 8E1", muted))
-                .child(badge("CONNECTED · SYNCED", 0x1b4721, 0x56d364)),
+                .child(badge("CONNECTED · SYNCED", 0x1b4721, 0x22c55e)),
         )
         .child(waveform)
         .children(regs.iter().map(|(addr, name, val, modified)| {
@@ -646,7 +646,7 @@ fn render_hardware_console(
                 .child(
                     h_flex()
                         .gap_3()
-                        .child(div().w(px(64.0)).text_color(rgb(0x79c0ff)).child(*addr))
+                        .child(div().w(px(64.0)).text_color(rgb(0xb8b8b8)).child(*addr))
                         .child(div().w(px(110.0)).font_weight(FontWeight::SEMIBOLD).child(*name)),
                 )
                 .child(
@@ -654,7 +654,7 @@ fn render_hardware_console(
                         .gap_2()
                         .items_center()
                         .child(div().text_sm().child(*val))
-                        .when(*modified, |el| el.child(badge("MODIFIED", 0x5a3e0a, 0xf2cc60))),
+                        .when(*modified, |el| el.child(badge("MODIFIED", 0x5a3e0a, 0xf59e0b))),
                 )
         }));
 
@@ -677,7 +677,7 @@ fn render_hardware_console(
                 .gap_1()
                 .child(Label::new("dlt645/write_calibration"))
                 .child(div().text_xs().text_color(muted).child("Task TTL <= 30s · Caller Bound"))
-                .child(badge("Consent Guard Active", 0x1b4721, 0x56d364)),
+                .child(badge("Consent Guard Active", 0x1b4721, 0x22c55e)),
         )
         .child(section_title("UNDO / REDO STACK", muted))
         .child(
@@ -689,7 +689,7 @@ fn render_hardware_console(
                 .gap_1()
                 .child(Label::new("write-register-0x04"))
                 .child(div().text_xs().text_color(muted).child("0x0010 -> 0x00FF · Reversible"))
-                .child(badge("Undo Verified (cmd-z)", 0x1c3d5a, 0x58a6ff)),
+                .child(badge("Undo Verified (cmd-z)", 0x262626, 0xc8c8c8)),
         )
         .child(section_title("LOCAL-FIRST SQLITE SYNC", muted))
         .child(div().text_xs().text_color(muted).child("WAL + HLC · 0 pending ops · WASM Fuel OK"));
@@ -704,9 +704,9 @@ fn render_hardware_console(
         .gap_1()
         .overflow_hidden()
         .child(section_title("PROTOCOL STREAM (DL/T645-2007 · MODBUS RTU · MCP)", muted))
-        .child(div().text_xs().text_color(rgb(0x79c0ff)).child("[DLT645 TX] FE FE FE FE 68 01 00 00 00 00 20 68 11 04 33 34 34 35 B7 16"))
-        .child(div().text_xs().text_color(rgb(0x56d364)).child("[DLT645 RX] 68 ... 91 06 ... -> Phase A = 220.4 V (CS OK · Persisted HLC)"))
-        .child(div().text_xs().text_color(rgb(0xf2cc60)).child("[MODBUS RTU] Slave=0x01 FC=0x03 Reg=0x0004 Val=0x00FF (CRC16=0xA4F2 OK)"));
+        .child(div().text_xs().text_color(rgb(0xb8b8b8)).child("[DLT645 TX] FE FE FE FE 68 01 00 00 00 00 20 68 11 04 33 34 34 35 B7 16"))
+        .child(div().text_xs().text_color(rgb(0x22c55e)).child("[DLT645 RX] 68 ... 91 06 ... -> Phase A = 220.4 V (CS OK · Persisted HLC)"))
+        .child(div().text_xs().text_color(rgb(0xf59e0b)).child("[MODBUS RTU] Slave=0x01 FC=0x03 Reg=0x0004 Val=0x00FF (CRC16=0xA4F2 OK)"));
 
     let top = if show_inspector {
         h_resizable("hw-main-split")
@@ -743,7 +743,7 @@ fn render_enterprise_app(
     show_bottom: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x161b22 } else { 0xffffff };
+    let surface = if is_dark { 0x1c1c1c } else { 0xffffff };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
 
@@ -888,14 +888,14 @@ fn render_contextual_inspector_card(
                             let (bg, fg) = if is_alarm {
                                 (0x7f1d1d, 0xfca5a5)
                             } else {
-                                (0x1b4721, 0x56d364)
+                                (0x1b4721, 0x22c55e)
                             };
                             badge(f.value.clone(), bg, fg).into_any_element()
                         }
                         InspectorFieldKind::NumericTabular => div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x58a6ff))
+                            .text_color(rgb(0xc8c8c8))
                             .child(f.value.clone())
                             .into_any_element(),
                         InspectorFieldKind::ReadOnlyCode => div()
@@ -903,7 +903,7 @@ fn render_contextual_inspector_card(
                             .rounded_xs()
                             .bg(rgb(code_bg))
                             .text_xs()
-                            .text_color(rgb(0x79c0ff))
+                            .text_color(rgb(0xb8b8b8))
                             .child(f.value.clone())
                             .into_any_element(),
                         InspectorFieldKind::Text => div()
@@ -965,10 +965,10 @@ fn render_live_data_view(
     on_trigger_action: Option<ActionTriggerCallback>,
     cx: &App,
 ) -> impl IntoElement {
-    let surface = if is_dark { 0x101622 } else { 0xf8fafc };
+    let surface = if is_dark { 0x191919 } else { 0xf5f4ef };
     let row_bg = if is_dark { 0x141c2b } else { 0xffffff };
-    let row_bg_alt = if is_dark { 0x162032 } else { 0xf1f5f9 };
-    let code_bg = if is_dark { 0x0b0f16 } else { 0xeff3f8 };
+    let row_bg_alt = if is_dark { 0x162032 } else { 0xefeee8 };
+    let code_bg = if is_dark { 0x141414 } else { 0xeff3f8 };
     let border_col = cx.theme().border;
     let muted = cx.theme().muted_foreground;
     let fg = cx.theme().foreground;
@@ -1057,7 +1057,7 @@ fn render_live_data_view(
             let chart = LineChart::new(pts)
                 .x(|p: &LiveChartPoint| SharedString::from(p.label.clone()))
                 .y(|p: &LiveChartPoint| p.value)
-                .stroke(rgb(0x3b82f6))
+                .stroke(rgb(0xe8e8e8))
                 .dot()
                 .tick_margin(1);
 
@@ -1087,7 +1087,7 @@ fn render_live_data_view(
                                     .when_some(data.waveform_summary.clone(), |this, summary| {
                                         this.child(badge(summary, if is_dark { 0x451a03 } else { 0xfef3c7 }, if is_dark { 0xfcd34d } else { 0x92400e }))
                                     })
-                                    .child(badge(chart_badge, if is_dark { 0x1e3a5f } else { 0xdbeafe }, if is_dark { 0x93c5fd } else { 0x1e40af })),
+                                    .child(badge(chart_badge, if is_dark { 0x1e3a5f } else { 0xdbeafe }, if is_dark { 0xd4d4d4 } else { 0x1e40af })),
                             ),
                     )
                     .child(div().flex_1().w_full().child(chart)),
@@ -1142,7 +1142,7 @@ fn render_live_data_view(
                             row_bg
                         };
                         let accent = if is_selected {
-                            0x3b82f6
+                            0xe8e8e8
                         } else if row.highlight {
                             0xf59e0b
                         } else {
@@ -1162,9 +1162,9 @@ fn render_live_data_view(
                             .border_b_1()
                             .border_color(border_col)
                             .bg(rgb(bg))
-                            .hover(move |s| s.bg(rgb(if is_dark { 0x172133 } else { 0xf1f5f9 })))
+                            .hover(move |s| s.bg(rgb(if is_dark { 0x172133 } else { 0xefeee8 })))
                             .child(div().w(px(2.0)).h(px(20.0)).flex_shrink_0().rounded_xs().bg(rgb(accent)))
-                            .child(div().w(px(64.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(rgb(0x60a5fa)).child(row.key.clone()))
+                            .child(div().w(px(64.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(rgb(0xc8c8c8)).child(row.key.clone()))
                             .child(div().flex_1().min_w_0().overflow_hidden().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
                             .child(div().w(px(152.0)).flex_shrink_0().overflow_hidden().truncate().text_xs().text_color(muted).child(row.value.clone()))
                             .when_some(row.tag.clone(), |this, t| {
@@ -1197,7 +1197,7 @@ fn render_live_data_view(
         .size_full();
 
         let col_hdr = h_flex().w_full().h(px(30.0)).px_4().gap_3().items_center()
-            .bg(rgb(if is_dark { 0x0d121c } else { 0xf1f5f9 })).border_b_1().border_color(border_col)
+            .bg(rgb(if is_dark { 0x0d121c } else { 0xefeee8 })).border_b_1().border_color(border_col)
             .child(div().w(px(2.0)).flex_shrink_0())
             .child(div().w(px(64.0)).flex_shrink_0().text_xs().text_color(muted).child("编号"))
             .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("名称 / 主题"))
@@ -1242,7 +1242,7 @@ fn render_live_data_view(
     if show_inspector && (!all_cards.is_empty() || data.contextual_inspector.is_some()) {
         let mut inspector = v_flex().id("live-inspector-scroll").size_full().p_4().gap_3()
             .rounded_lg().border_1().border_color(border_col)
-            .bg(rgb(if is_dark { 0x0e131d } else { 0xffffff })).overflow_y_scroll();
+            .bg(rgb(if is_dark { 0x181818 } else { 0xffffff })).overflow_y_scroll();
 
         if let Some(ref model) = data.contextual_inspector {
             inspector = inspector.child(render_contextual_inspector_card(
@@ -1297,13 +1297,13 @@ fn render_oscilloscope_panel(
     fg: Hsla,
     on_trigger_action: Option<ActionTriggerCallback>,
 ) -> impl IntoElement {
-    let canvas_bg = if is_dark { 0x090d12 } else { 0xf1f5f9 };
+    let canvas_bg = if is_dark { 0x090d12 } else { 0xefeee8 };
     let (t0, t1) = scope.time_window_ms;
     let span_t = (t1 - t0).max(1e-6);
 
     let mut legend = h_flex().gap_2().items_center();
     for ch in &scope.channels {
-        let ch_col = crate::parse_hex_rgb(&ch.color_hex).unwrap_or(0x3b82f6);
+        let ch_col = crate::parse_hex_rgb(&ch.color_hex).unwrap_or(0xe8e8e8);
         let range_txt = ch
             .min_max()
             .map(|(lo, hi)| format!("{:.1}–{:.1}{}", lo, hi, ch.unit))
@@ -1313,7 +1313,7 @@ fn render_oscilloscope_panel(
         } else if is_dark {
             0x14181f
         } else {
-            0xf8fafc
+            0xf5f4ef
         };
         let ch_id_for_click = ch.id.clone();
         let on_act_pill = on_trigger_action.clone();
@@ -1355,7 +1355,7 @@ fn render_oscilloscope_panel(
 
     const SAMPLES: usize = 32;
     for ch in scope.channels.iter().filter(|c| c.visible && !c.samples.is_empty()) {
-        let ch_col = crate::parse_hex_rgb(&ch.color_hex).unwrap_or(0x3b82f6);
+        let ch_col = crate::parse_hex_rgb(&ch.color_hex).unwrap_or(0xe8e8e8);
         let pts: Vec<LiveChartPoint> = (0..SAMPLES)
             .map(|b| {
                 let t = t0 + (b as f64 / (SAMPLES - 1) as f64) * span_t;
@@ -1419,7 +1419,7 @@ fn render_oscilloscope_panel(
                     d.channel_id, d.v1, d.v2, d.unit, d.delta_v
                 ),
                 0x17253d,
-                0x79c0ff,
+                0xb8b8b8,
             ));
         }
         cursor_strip = cursor_strip.child(left);
@@ -1489,7 +1489,7 @@ fn render_hex_disasm_link_panel(
     fg: Hsla,
     on_trigger_action: Option<ActionTriggerCallback>,
 ) -> impl IntoElement {
-    let pane_bg = if is_dark { 0x0d1117 } else { 0xf8fafc };
+    let pane_bg = if is_dark { 0x141414 } else { 0xf5f4ef };
     let active_bg = if is_dark { 0x17253d } else { 0xdbeafe };
     let active = link.active_entry();
 
@@ -1571,7 +1571,7 @@ fn render_hex_disasm_link_panel(
             div()
                 .p_2()
                 .rounded_sm()
-                .bg(rgb(if is_dark { 0x161b22 } else { 0xe2e8f0 }))
+                .bg(rgb(if is_dark { 0x1c1c1c } else { 0xe2e8f0 }))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
@@ -1606,7 +1606,7 @@ fn render_hex_disasm_link_panel(
             div()
                 .p_2()
                 .rounded_sm()
-                .bg(rgb(if is_dark { 0x161b22 } else { 0xe2e8f0 }))
+                .bg(rgb(if is_dark { 0x1c1c1c } else { 0xe2e8f0 }))
                 .text_xs()
                 .text_color(fg)
                 .child(disasm_txt),

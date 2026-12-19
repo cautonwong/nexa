@@ -601,14 +601,14 @@ fn render_help_center_html(store: &DeskStore) -> Result<String> {
     Ok(format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Nexa Desk — Help Center</title>
 <style>
-body{{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f1117;color:#e5e7eb;padding:32px;max-width:860px;margin-inline:auto}}
-h1{{margin:0 0 8px;color:#fff}} .sub{{color:#9ca3af;margin-bottom:24px}}
-.card{{background:#181b23;border:1px solid #2b3040;border-radius:12px;padding:18px;margin-bottom:14px}}
-.cat{{font-size:12px;color:#60a5fa;text-transform:uppercase;letter-spacing:.06em}}
-h3{{margin:6px 0 8px;color:#f9fafb}} p{{margin:0;color:#cbd5e1;line-height:1.55}}
-a{{color:#60a5fa}}
+body{{margin:0;font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;background:#141414;color:#e8e8e8;padding:48px 28px;max-width:820px;margin-inline:auto;-webkit-font-smoothing:antialiased}}
+h1{{margin:0 0 8px;color:#e8e8e8;font-size:26px;font-weight:700;letter-spacing:-0.02em}} .sub{{color:#888888;margin-bottom:28px;font-size:14px}}
+.card{{background:#1c1c1c;border:1px solid #2c2c2c;border-radius:10px;padding:20px 22px;margin-bottom:12px}}
+.cat{{font-size:12px;color:#888888;font-weight:500}}
+h3{{margin:6px 0 8px;color:#e8e8e8;font-size:16px;font-weight:600}} p{{margin:0;color:#b8b8b8;line-height:1.65;font-size:14.5px}}
+a{{color:#e8e8e8;text-decoration:underline;text-underline-offset:3px}}
 </style></head><body>
-<h1>📚 Nexa Desk Help Center</h1>
+<h1>Nexa Desk Help Center</h1>
 <p class="sub">Self-hosted Knowledge Base · <a href="/widget">Open Live Chat Widget</a></p>
 {cards}
 </body></html>"#
@@ -618,20 +618,20 @@ a{{color:#60a5fa}}
 fn render_widget_html() -> String {
     r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Nexa Desk — Live Chat Widget</title>
 <style>
-body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f1117;color:#e5e7eb;display:flex;justify-content:center;padding:24px}
-.shell{width:420px;background:#161a23;border:1px solid #2b3142;border-radius:16px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.45)}
-.hdr{background:linear-gradient(135deg,#2563eb,#4f46e5);padding:16px 18px;color:#fff}
-.hdr h2{margin:0;font-size:17px} .hdr small{opacity:.85}
+body{margin:0;font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;background:#141414;color:#e8e8e8;display:flex;justify-content:center;padding:32px;-webkit-font-smoothing:antialiased}
+.shell{width:420px;background:#1c1c1c;border:1px solid #2c2c2c;border-radius:12px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.5)}
+.hdr{background:#181818;border-bottom:1px solid #2c2c2c;padding:16px 18px;color:#e8e8e8}
+.hdr h2{margin:0;font-size:16px;font-weight:650;letter-spacing:-0.01em} .hdr small{color:#888888;font-size:12.5px}
 .body{padding:14px;display:flex;flex-direction:column;gap:10px}
-input,textarea,button{font:inherit;border-radius:8px;border:1px solid #30374a;background:#0f131c;color:#f3f4f6;padding:9px 11px}
-button{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600;cursor:pointer}
-button:hover{background:#1d4ed8}
-.feed{height:240px;overflow-y:auto;background:#0d1018;border:1px solid #252b3b;border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px}
-.msg{padding:8px 10px;border-radius:8px;font-size:13px;line-height:1.45}
-.msg.customer{background:#1e3a8a;align-self:flex-end}
-.msg.agent_public,.msg.ai_assistant{background:#1f2937;align-self:flex-start}
-.csat{display:flex;gap:6px;align-items:center;font-size:12px;color:#9ca3af}
-.csat button{padding:4px 8px;background:#1f2937;border-color:#374151}
+input,textarea,button{font:inherit;border-radius:7px;border:1px solid #2c2c2c;background:#141414;color:#e8e8e8;padding:9px 11px;font-size:13.5px}
+button{background:#e8e8e8;border-color:#e8e8e8;color:#141414;font-weight:600;cursor:pointer}
+button:hover{opacity:.88}
+.feed{height:240px;overflow-y:auto;background:#141414;border:1px solid #2c2c2c;border-radius:9px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.msg{padding:8px 11px;border-radius:8px;font-size:13.5px;line-height:1.5}
+.msg.customer{background:#2a2a2a;color:#e8e8e8;align-self:flex-end}
+.msg.agent_public,.msg.ai_assistant{background:#1c1c1c;border:1px solid #2c2c2c;color:#d4d4d4;align-self:flex-start}
+.csat{display:flex;gap:6px;align-items:center;font-size:12px;color:#888888}
+.csat button{padding:4px 8px;background:#242424;color:#e8e8e8;border-color:#333333}
 </style></head><body>
 <div class="shell">
   <div class="hdr"><h2>💬 Nexa Desk Live Chat</h2><small>Powered by single-binary SQLite · <a href="/help" style="color:#dbeafe">Help Center</a></small></div>

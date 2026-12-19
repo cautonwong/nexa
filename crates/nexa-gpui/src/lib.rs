@@ -67,11 +67,11 @@ pub struct ThemeColorPalette {
 impl ThemeColorPalette {
     pub fn from_tokens(tokens: &ThemeTokens) -> Self {
         Self {
-            background: parse_hex_rgb(&tokens.background).unwrap_or(0x0f1117),
-            foreground: parse_hex_rgb(&tokens.foreground).unwrap_or(0xe6edf3),
-            primary: parse_hex_rgb(&tokens.primary).unwrap_or(0x3b82f6),
-            muted: parse_hex_rgb(&tokens.muted).unwrap_or(0x1c212b),
-            border: parse_hex_rgb(&tokens.border).unwrap_or(0x2b3240),
+            background: parse_hex_rgb(&tokens.background).unwrap_or(0x141414),
+            foreground: parse_hex_rgb(&tokens.foreground).unwrap_or(0xe8e8e8),
+            primary: parse_hex_rgb(&tokens.primary).unwrap_or(0xe8e8e8),
+            muted: parse_hex_rgb(&tokens.muted).unwrap_or(0x1c1c1c),
+            border: parse_hex_rgb(&tokens.border).unwrap_or(0x2c2c2c),
         }
     }
 }
@@ -915,7 +915,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .w_full()
                 .collapsible(SidebarCollapsible::Icon)
                 .collapsed(collapsed)
-                .header(SidebarHeader::new().child(div().font_weight(FontWeight::SEMIBOLD).text_xs().text_color(cx.theme().muted_foreground).truncate().child("WORKSPACE")))
+                .header(SidebarHeader::new().child(div().font_weight(FontWeight::SEMIBOLD).text_xs().text_color(cx.theme().muted_foreground).truncate().child("工作区")))
                 .child(SidebarMenu::new().children(nav_items));
 
             let preset_buttons = [("meter-debug", "Meter Debug"), ("stress-test", "Stress"), ("packet-capture", "Capture")];
@@ -925,7 +925,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
             if self.vm.show_dev_tools { dev_toggle_btn = dev_toggle_btn.primary(); }
 
             let topbar = h_flex().px_4().py_2().justify_between().items_center()
-                .bg(if self.vm.is_dark { rgb(0x0b0f16) } else { rgb(0xffffff) })
+                .bg(if self.vm.is_dark { rgb(0x141414) } else { rgb(0xffffff) })
                 .border_b_1().border_color(cx.theme().border)
                 .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).text_sm().truncate().child(self.vm.title.clone()))
                 .child(
@@ -954,7 +954,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 );
 
             let dev_drawer = h_flex().w_full().min_w_0().flex_wrap().px_3().py(px(4.0)).gap_2().items_center()
-                .bg(if self.vm.is_dark { rgb(0x101622) } else { rgb(0xf1f5f9) })
+                .bg(if self.vm.is_dark { rgb(0x191919) } else { rgb(0xefeee8) })
                 .border_b_1().border_color(cx.theme().border)
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Developer:"))
                 .children(preset_buttons.into_iter().map(|(pid, label)| {
@@ -1156,25 +1156,25 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                 .gap_2()
                                 .items_center()
                                 .rounded_sm()
-                                .bg(rgb(0x1c3d5a))
+                                .bg(rgb(0x262626))
                                 .child(
                                     div()
                                         .w(px(56.0))
                                         .h(px(6.0))
                                         .rounded_xs()
-                                        .bg(rgb(0x0d1117))
+                                        .bg(rgb(0x141414))
                                         .child(
                                             div()
                                                 .w(px(bar_w))
                                                 .h_full()
                                                 .rounded_xs()
-                                                .bg(rgb(0x58a6ff)),
+                                                .bg(rgb(0xc8c8c8)),
                                         ),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(0xc9d1d9))
+                                        .text_color(rgb(0xd4d4d4))
                                         .child(format!("{} {pct}%{eta}", job.label)),
                                 )
                         })),
@@ -1202,7 +1202,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .py(px(6.0))
                 .gap_3()
                 .items_center()
-                .bg(if self.vm.is_dark { rgb(0x0b0f16) } else { rgb(0xffffff) })
+                .bg(if self.vm.is_dark { rgb(0x141414) } else { rgb(0xffffff) })
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(
@@ -1222,7 +1222,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
             let overflow_count = live_actions.len().saturating_sub(max_inline);
             let mut primary_used = false;
             let action_strip = h_flex().w_full().min_w_0().flex_wrap().px_4().py(px(6.0)).gap(px(6.0)).items_center()
-                .bg(if self.vm.is_dark { rgb(0x0e131d) } else { rgb(0xf8fafc) })
+                .bg(if self.vm.is_dark { rgb(0x181818) } else { rgb(0xf5f4ef) })
                 .border_b_1().border_color(cx.theme().border)
                 .children(live_actions.iter().take(visible_count).map(|act| {
                     let action_id = act.id.clone();
@@ -1241,7 +1241,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     )
                 });
             let main_column = v_flex().flex_1().size_full()
-                .bg(if self.vm.is_dark { rgb(0x0b0f16) } else { rgb(0xf8fafc) })
+                .bg(if self.vm.is_dark { rgb(0x141414) } else { rgb(0xf5f4ef) })
                 .child(topbar)
                 .when(self.vm.show_dev_tools, |this| this.child(dev_drawer))
                 .when(collapsed, |this| {
@@ -1317,7 +1317,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     .w(px(560.0))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(0x3b82f6))
+                    .border_color(rgb(0xe8e8e8))
                     .bg(cx.theme().popover)
                     .p_3()
                     .child(
@@ -1400,9 +1400,9 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     .children(visible_toasts.into_iter().map(|toast| {
                         let (border_hex, badge_hex, label) = match toast.severity {
                             ToastSeverity::Success => (0x238636, 0x1b4721, "OK"),
-                            ToastSeverity::Warning => (0xd29922, 0x3b2e13, "WARN"),
+                            ToastSeverity::Warning => (0xf59e0b, 0x3b2e13, "WARN"),
                             ToastSeverity::Error => (0xf85149, 0x7f1d1d, "ERR"),
-                            ToastSeverity::Info => (0x3b82f6, 0x1c3d5a, "INFO"),
+                            ToastSeverity::Info => (0xe8e8e8, 0x262626, "INFO"),
                         };
                         let toast_id = toast.id;
                         let has_undo = toast.undo_action_id.is_some();
@@ -1477,7 +1477,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                     .w(px(480.0))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(0xd29922))
+                    .border_color(rgb(0xf59e0b))
                     .bg(cx.theme().popover)
                     .p_4()
                     .child(
@@ -1620,8 +1620,8 @@ mod tests {
     fn theme_palette_parses_hex_colors() {
         let dark = ThemeTokens::default_dark();
         let palette = ThemeColorPalette::from_tokens(&dark);
-        assert_eq!(palette.background, 0x0f1117);
-        assert_eq!(palette.primary, 0x3b82f6);
+        assert_eq!(palette.background, 0x141414);
+        assert_eq!(palette.primary, 0xe8e8e8);
         assert_eq!(parse_hex_rgb("#你好"), None);
         assert_eq!(parse_hex_rgb("#你好ab"), None);
     }

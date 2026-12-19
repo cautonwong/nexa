@@ -388,7 +388,7 @@ impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             active_theme: "obsidian_dark".into(),
-            accent_hex: "#38bdf8".into(),
+            accent_hex: "#e8e8e8".into(),
             font_scale: 1.0,
         }
     }
