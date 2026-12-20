@@ -62,7 +62,7 @@ sha2 = "0.10"
 open = "5"
 rusqlite = { version = "0.32", features = ["bundled"] }
 memmap2 = "0.9"
-gpui-kit = "0.13.0"
+gpui-kit = "1.0.0"
 
 [workspace.lints.rust]
 unused_must_use = "deny"
