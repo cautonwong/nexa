@@ -1074,22 +1074,26 @@ fn render_reading_pane(
             MailRenderedBlock::TableRow { cells, is_header } => {
                 let mut row_el = h_flex()
                     .w_full()
-                    .gap_2()
-                    .px_2()
-                    .py(px(4.0))
-                    .rounded_sm()
+                    .min_w_0()
+                    .px_3()
+                    .py(px(7.0))
                     .border_b_1()
+                    .border_x_1()
                     .border_color(border_col)
                     .bg(rgb(if *is_header { card_bg } else { reader_bg }));
-                for cell in cells {
-                    row_el = row_el.child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .font_weight(if *is_header { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                            .text_color(fg)
-                            .child(cell.clone()),
-                    );
+                for (ci, cell) in cells.iter().enumerate() {
+                    let mut cell_el = div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .font_weight(if *is_header { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                        .text_color(if *is_header { muted } else { fg })
+                        .child(cell.clone());
+                    if ci > 0 {
+                        cell_el = cell_el.pl_3().border_l_1().border_color(border_col);
+                    }
+                    row_el = row_el.child(cell_el);
                 }
                 body_box = body_box.child(row_el);
             }

@@ -53,6 +53,17 @@ pub fn render_archetype_body(
 ) -> AnyElement {
     if let Some(data) = live_data {
         if data.is_populated() {
+            if let Some(bespoke) = crate::views::try_render_domain_view(
+                archetype,
+                data,
+                is_dark,
+                show_inspector,
+                on_select_row.clone(),
+                on_trigger_action.clone(),
+                cx,
+            ) {
+                return bespoke;
+            }
             return render_live_data_view(
                 data,
                 active_tab_index,

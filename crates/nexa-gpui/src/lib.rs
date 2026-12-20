@@ -41,6 +41,8 @@ pub use verify::{LayoutAudit, LayoutViolation, ParityReport, PixelParityOracle, 
 #[cfg(feature = "gpui-host")]
 mod archetypes;
 #[cfg(feature = "gpui-host")]
+mod views;
+#[cfg(feature = "gpui-host")]
 mod mail_view;
 
 use std::sync::Arc;

@@ -185,7 +185,15 @@ pub fn render_email_html_safely(html: &str, allow_remote_images: bool) -> SafeRe
 }
 
 fn flush_block(blocks: &mut Vec<RenderedBlock>, kind: &RenderedBlockKind, text: &mut String) {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = if matches!(kind, RenderedBlockKind::TableHeaderRow | RenderedBlockKind::TableRow) {
+        text.split('\t')
+            .map(|cell| cell.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|c| !c.is_empty())
+            .collect::<Vec<_>>()
+            .join("\t")
+    } else {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
     if !collapsed.is_empty() {
         blocks.push(RenderedBlock {
             kind: kind.clone(),
