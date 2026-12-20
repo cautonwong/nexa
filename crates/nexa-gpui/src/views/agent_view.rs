@@ -224,8 +224,8 @@ pub fn render(
             .w(px(370.0))
             .flex_shrink_0()
             .h_full()
-            .p_4()
-            .gap_3()
+            .p_3()
+            .gap_2()
             .border_l_1()
             .border_color(p.border)
             .bg(rgb(p.surface))
@@ -241,10 +241,15 @@ pub fn render(
             } else {
                 (p.emerald_bg, p.emerald)
             };
+            let (sel_actor, sel_tool) = sel_row
+                .label
+                .split_once("->")
+                .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+                .unwrap_or_else(|| (sel_row.label.clone(), String::new()));
             right = right.child(
                 v_flex()
                     .p_3()
-                    .gap(px(6.0))
+                    .gap(px(5.0))
                     .rounded_md()
                     .border_1()
                     .border_color(p.border)
@@ -260,14 +265,15 @@ pub fn render(
                     .child(
                         v_flex()
                             .p_2()
-                            .gap(px(2.0))
+                            .gap(px(3.0))
                             .rounded_sm()
                             .border_1()
                             .border_color(p.border)
                             .bg(rgb(p.inset))
-                            .child(div().font_family("Consolas").text_xs().text_color(rgb(p.amber)).child(format!("event_id : {}", sel_row.key)))
-                            .child(div().font_family("Consolas").text_xs().text_color(rgb(p.fg)).child(format!("route    : {}", sel_row.label)))
-                            .child(div().font_family("Consolas").text_xs().text_color(rgb(p.muted)).child(format!("digest   : {}", sel_row.value))),
+                            .child(kv_row("event_id", sel_row.key.clone(), p))
+                            .child(kv_row("actor", sel_actor, p))
+                            .child(kv_row("tool", sel_tool, p))
+                            .child(kv_row("digest", sel_row.value.clone(), p)),
                     ),
             );
         }

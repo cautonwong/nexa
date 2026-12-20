@@ -134,9 +134,10 @@ pub fn render(
         let mut legend = h_flex().gap_2().items_center().flex_shrink_0();
         let mut traces = v_flex()
             .flex_1()
-            .min_h(px(210.0))
-            .p_3()
-            .gap_3()
+            .min_h(px(164.0))
+            .px_3()
+            .py_2()
+            .gap_2()
             .rounded_md()
             .bg(rgb(p.inset))
             .border_1()
@@ -186,7 +187,7 @@ pub fn render(
             traces = traces.child(
                 h_flex()
                     .flex_1()
-                    .min_h(px(94.0))
+                    .min_h(px(74.0))
                     .gap_3()
                     .items_center()
                     .child(
@@ -310,15 +311,20 @@ pub fn render(
                     .gap_2()
                     .child(
                         h_flex()
+                            .flex_1()
                             .gap_2()
                             .items_center()
                             .min_w_0()
+                            .overflow_hidden()
                             .child(section_hdr(format!("{} · {:.1}–{:.1}ms (AC-AUTO)", scope.title, t0, t1), p))
-                            .child(pill(
-                                data.waveform_summary.clone().unwrap_or_else(|| "50Hz LIVE AC".into()),
-                                p.amber_bg,
-                                p.amber,
-                            )),
+                            .child(
+                                div()
+                                    .max_w(px(190.0))
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .truncate()
+                                    .child(pill("LTTB 2000→24 · 50Hz AC", p.amber_bg, p.amber)),
+                            ),
                     )
                     .child(legend),
             )
@@ -366,8 +372,8 @@ pub fn render(
                 .child(div().w(px(32.0)).flex_shrink_0().font_family("Consolas").text_xs().text_color(rgb(p.subtle)).child("DIR"))
                 .child(div().w(px(96.0)).flex_shrink_0().font_family("Consolas").text_xs().text_color(rgb(p.subtle)).child("PROTOCOL"))
                 .child(div().flex_1().min_w_0().font_family("Consolas").text_xs().text_color(rgb(p.subtle)).child("RAW FRAME (HEX)"))
-                .child(div().w(px(210.0)).flex_shrink_0().font_family("Consolas").text_xs().text_color(rgb(p.subtle)).child("DECODED"))
-                .child(div().w(px(58.0)).flex_shrink_0().font_family("Consolas").text_xs().text_color(rgb(p.subtle)).child("CRC/CS")),
+                .child(div().w(px(250.0)).flex_shrink_0().font_family("Consolas").text_xs().text_color(rgb(p.subtle)).child("DECODED"))
+                .child(div().w(px(48.0)).flex_shrink_0().font_family("Consolas").text_xs().text_color(rgb(p.subtle)).child("CRC")),
         );
 
     for (ts, dir, proto, hex_f, dec, ok) in frames {
@@ -376,7 +382,7 @@ pub fn render(
             h_flex()
                 .w_full()
                 .px_2()
-                .py(px(3.0))
+                .py(px(2.0))
                 .gap_3()
                 .items_center()
                 .border_b_1()
@@ -394,7 +400,7 @@ pub fn render(
                 )
                 .child(div().w(px(96.0)).flex_shrink_0().font_family("Consolas").text_xs().text_color(rgb(p.muted)).child(*proto))
                 .child(div().flex_1().min_w_0().truncate().font_family("Consolas").text_xs().text_color(rgb(p.fg)).child(*hex_f))
-                .child(div().w(px(210.0)).flex_shrink_0().truncate().font_family("Consolas").text_xs().text_color(rgb(p.amber)).child((*dec).to_string()))
+                .child(div().w(px(250.0)).flex_shrink_0().truncate().font_family("Consolas").text_xs().text_color(rgb(p.amber)).child((*dec).to_string()))
                 .child(
                     div()
                         .w(px(58.0))

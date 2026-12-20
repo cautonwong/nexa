@@ -7,6 +7,7 @@
 extern crate gpui_kit as gpui;
 
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::archetypes::{ActionTriggerCallback, RowSelectCallback};
@@ -282,6 +283,8 @@ pub fn render(
                     let mut r_el = h_flex()
                         .id(SharedString::from(format!("sql-row-{idx}")))
                         .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
                         .h(px(32.0))
                         .items_center()
                         .cursor_pointer()
@@ -329,22 +332,24 @@ pub fn render(
                                 "FAIL" | "CRITICAL" | "ALARM_OV" => p.red,
                                 _ => p.fg,
                             };
+                            let is_last = ci + 1 == col_count_dyn;
                             r_el = r_el.child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(90.0))
+                                    .when(is_last, |d| d.flex_grow(2.0).flex_basis(px(180.0)))
+                                    .when(!is_last, |d| d.flex_1())
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .h_full()
                                     .flex()
                                     .items_center()
-                                    .px_3()
+                                    .px_2()
                                     .border_r_1()
                                     .border_color(p.border)
                                     .font_family("Consolas")
                                     .text_xs()
                                     .font_weight(if cell_col != p.fg { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                     .text_color(rgb(cell_col))
-                                    .truncate()
-                                    .child(val),
+                                    .child(div().min_w_0().w_full().truncate().child(val)),
                             );
                         }
                     } else {

@@ -390,15 +390,16 @@ pub fn render(
     // Pane 3: Live ImHex Data Inspector + Multi-Line Disassembly + PE/ELF Metadata
     if show_inspector {
         let mut right = v_flex()
+            .id("binary-right-inspector")
             .w(px(340.0))
             .flex_shrink_0()
             .h_full()
-            .p_4()
-            .gap_3()
+            .p_3()
+            .gap_2()
             .border_l_1()
             .border_color(p.border)
             .bg(rgb(p.surface))
-            .overflow_hidden();
+            .overflow_y_scroll();
 
         // 3a. Live Data Inspector decoded from selected row bytes
         let b0 = selected_row_bytes.first().copied().unwrap_or(0);

@@ -51,8 +51,8 @@ fn load_source_excerpt(key_with_line: &str, fallback_sig: &str) -> Vec<(usize, S
                 if let Ok(content) = fs::read_to_string(&cand) {
                     let lines: Vec<&str> = content.lines().collect();
                     if !lines.is_empty() {
-                        let start = target_line.saturating_sub(5).max(1);
-                        let end = (start + 15).min(lines.len());
+                        let start = target_line.saturating_sub(3).max(1);
+                        let end = (start + 10).min(lines.len());
                         return (start..=end)
                             .map(|ln| (ln, lines[ln - 1].to_string(), ln == target_line))
                             .collect();
@@ -144,7 +144,15 @@ pub fn render(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(if is_sel { p.fg } else { p.muted }))
                                         .truncate()
-                                        .child(row.label.clone()),
+                                        .child(if row.label == "code-match" {
+                                            row.key
+                                                .rsplit('/')
+                                                .next()
+                                                .unwrap_or(&row.key)
+                                                .to_string()
+                                        } else {
+                                            row.label.clone()
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -198,8 +206,8 @@ pub fn render(
         .flex_1()
         .min_w_0()
         .h_full()
-        .p_4()
-        .gap_3()
+        .p_3()
+        .gap_2()
         .bg(rgb(p.canvas))
         .overflow_y_scroll();
 
@@ -207,7 +215,7 @@ pub fn render(
         let excerpt = load_source_excerpt(&row.key, &row.value);
         let mut code_box = v_flex()
             .w_full()
-            .py_2()
+            .py_1()
             .rounded_sm()
             .border_1()
             .border_color(p.border)
@@ -217,7 +225,7 @@ pub fn render(
                 h_flex()
                     .w_full()
                     .px_3()
-                    .py(px(2.0))
+                    .py(px(1.0))
                     .gap_3()
                     .items_center()
                     .bg(rgb(if is_target { p.amber_bg } else { p.inset }))
