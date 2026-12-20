@@ -61,4 +61,12 @@ mod tests {
         let raw = serde_json::to_string(&EnvelopeStatus::WaitingPhysicalInput).unwrap();
         assert_eq!(raw, "\"WAITING_PHYSICAL_INPUT\"");
     }
+
+    #[test]
+    fn rbac_role_serde_roundtrip() {
+        let raw = serde_json::to_string(&RbacRole::FieldOps).unwrap();
+        assert_eq!(raw, "\"FIELD_OPS\"");
+        let parsed: RbacRole = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed, RbacRole::FieldOps);
+    }
 }

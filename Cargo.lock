@@ -4283,6 +4283,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-autoforge"
+version = "18.0.0"
+dependencies = [
+ "anyhow",
+ "nexa-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexa-binary-inspector"
 version = "18.0.0"
 dependencies = [
