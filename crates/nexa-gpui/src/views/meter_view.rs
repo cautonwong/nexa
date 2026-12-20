@@ -119,13 +119,14 @@ pub fn render(
 
     // 2. Hero Dual-Channel Oscilloscope Canvas (AC-scaled so 50Hz waveforms fill full height!)
     let mut main_col = v_flex()
+        .id("meter-main-col")
         .flex_1()
         .min_w_0()
         .h_full()
-        .p_4()
-        .gap_3()
+        .p_3()
+        .gap_2()
         .bg(rgb(p.canvas))
-        .overflow_hidden()
+        .overflow_y_scroll()
         .child(dmm_deck);
 
     if let Some(ref scope) = data.oscilloscope {
@@ -133,8 +134,8 @@ pub fn render(
         let span_t = (t1 - t0).max(0.1);
         let mut legend = h_flex().gap_2().items_center().flex_shrink_0();
         let mut traces = v_flex()
-            .flex_1()
-            .min_h(px(164.0))
+            .w_full()
+            .flex_shrink_0()
             .px_3()
             .py_2()
             .gap_2()
@@ -186,8 +187,9 @@ pub fn render(
                 .tick_margin(8);
             traces = traces.child(
                 h_flex()
-                    .flex_1()
-                    .min_h(px(74.0))
+                    .w_full()
+                    .h(px(108.0))
+                    .flex_shrink_0()
                     .gap_3()
                     .items_center()
                     .child(
@@ -294,8 +296,8 @@ pub fn render(
         footer = footer.child(ctrls);
 
         let scope_card = v_flex()
-            .flex_1()
-            .min_h_0()
+            .w_full()
+            .flex_shrink_0()
             .p_3()
             .gap_2()
             .rounded_md()

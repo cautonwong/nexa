@@ -287,7 +287,7 @@ pub fn render(
     }
 
     // Architecture / Concepts Answer Card
-    if let Some(ans) = data.inspector_cards.iter().find(|c| c.id == "how-why-answer") {
+    if let Some(ans) = data.inspector_cards.iter().find(|c| matches!(c.id.as_str(), "how-overview" | "why-evidence" | "arch-summary")) {
         let mut acard = v_flex()
             .p_3()
             .gap(px(6.0))
@@ -337,7 +337,7 @@ pub fn render(
 
     // Bottom 2-column Telemetry: Token Savings Meter + Repo & AI Connection
     let mut bottom_row = h_flex().w_full().min_w_0().gap_3();
-    if let Some(tok) = data.inspector_cards.iter().find(|c| c.id == "token-budget") {
+    if let Some(tok) = data.inspector_cards.iter().find(|c| c.id == "token-meter") {
         let pct = parse_saved_pct(&tok.badge);
         let mut tcard = v_flex()
             .flex_1()
@@ -361,7 +361,7 @@ pub fn render(
         }
         bottom_row = bottom_row.child(tcard);
     }
-    if let Some(repo) = data.inspector_cards.iter().find(|c| c.id == "repo-context") {
+    if let Some(repo) = data.inspector_cards.iter().find(|c| c.id == "ai-repo-config") {
         let mut rcard = v_flex()
             .flex_1()
             .min_w_0()

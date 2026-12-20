@@ -31,7 +31,20 @@ pub fn render(
     on_select_row: Option<RowSelectCallback>,
     on_trigger_action: Option<ActionTriggerCallback>,
 ) -> impl IntoElement {
-    let intact = data.status_badge.contains("INTACT") || data.status_badge.contains("VERIFIED");
+    let chain_broken = data
+        .inspector_cards
+        .iter()
+        .find(|c| c.id == "audit-status")
+        .and_then(|c| c.rows.iter().find(|(k, _)| k == "Chain Integrity"))
+        .is_some_and(|(_, v)| v.contains("BROKEN") || v.contains("FAIL"));
+    let has_pending = data.status_badge.contains("PENDING");
+    let (banner_lbl, banner_bg, banner_fg) = if chain_broken {
+        ("● CHAIN BROKEN", p.red_bg, p.red)
+    } else if has_pending {
+        ("● SHA-256 INTACT · PENDING", p.amber_bg, p.amber)
+    } else {
+        ("● SHA-256 CHAIN INTACT", p.emerald_bg, p.emerald)
+    };
     let banner = h_flex()
         .w_full()
         .flex_shrink_0()
@@ -48,11 +61,7 @@ pub fn render(
                 .gap_3()
                 .items_center()
                 .min_w_0()
-                .child(pill(
-                    if intact { "● SHA-256 CHAIN INTACT" } else { "● CHAIN ALERT" },
-                    if intact { p.emerald_bg } else { p.red_bg },
-                    if intact { p.emerald } else { p.red },
-                ))
+                .child(pill(banner_lbl, banner_bg, banner_fg))
                 .child(
                     div()
                         .text_sm()
