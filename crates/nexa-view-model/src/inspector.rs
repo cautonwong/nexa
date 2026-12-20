@@ -90,7 +90,11 @@ pub fn build_contextual_inspector(target: &SelectionTarget) -> ContextualInspect
             alarm_state,
         } => ContextualInspectorModel {
             title: format!("Register 0x{address:04X}"),
-            subtitle: format!("DL/T645 DI {di_code}"),
+            subtitle: if di_code.starts_with("DI ") {
+                format!("DL/T645 {di_code}")
+            } else {
+                format!("DL/T645 DI {di_code}")
+            },
             sections: vec![
                 InspectorSection {
                     title: "Live Telemetry".into(),

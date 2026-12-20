@@ -249,7 +249,10 @@ pub fn analyze_local_repo(
                 file_best = Some(CodeAnchor {
                     file: rel.clone(),
                     line: idx + 1,
-                    symbol: sym.unwrap_or_else(|| "code-match".into()),
+                    symbol: sym.unwrap_or_else(|| {
+                        let fname = rel.rsplit('/').next().unwrap_or(&rel);
+                        format!("{fname}:{}", idx + 1)
+                    }),
                     layer: layer.clone(),
                     snippet: truncate_chars(trimmed, 110),
                     excerpt,

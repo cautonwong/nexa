@@ -421,7 +421,16 @@ pub fn render(
                         .child(pill(sel_row.label.clone(), p.amber_bg, p.amber)),
                 );
             for (k, v) in parse_kv_pairs(&sel_row.value) {
-                rec = rec.child(kv_row(k, v, p));
+                if v.len() > 26 {
+                    rec = rec.child(
+                        v_flex()
+                            .gap(px(2.0))
+                            .child(div().text_xs().text_color(rgb(p.muted)).child(k))
+                            .child(div().font_family("Consolas").text_xs().text_color(rgb(p.fg)).child(v)),
+                    );
+                } else {
+                    rec = rec.child(kv_row(k, v, p));
+                }
             }
             right = right.child(rec);
         }

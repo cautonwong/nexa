@@ -85,7 +85,7 @@ impl MissionGuiState {
                     if intact { "VERIFIED (SHA-256)" } else { "BROKEN" }.into(),
                 ),
                 ("Audit Entries".into(), self.mc.audit.len().to_string()),
-                ("Local Pending".into(), self.mc.pending.len().to_string()),
+                ("Live Pending".into(), self.mc.pending.len().to_string()),
                 (
                     "Remote SSE Sync".into(),
                     self.last_remote_sync
@@ -161,6 +161,13 @@ impl MissionGuiState {
             cost_microusd: 80_000,
         });
 
+        let queued_audit = self
+            .mc
+            .audit
+            .entries()
+            .iter()
+            .filter(|e| e.decision == "QUEUED_FOR_CONSENT")
+            .count();
         let pending_total = self.mc.pending.len()
             + self
                 .last_remote_sync
@@ -170,8 +177,9 @@ impl MissionGuiState {
 
         LiveShellData {
             header_subtitle: format!(
-                "MCP 2026-07-28 MISSION CONTROL · {} audited · {} pending",
+                "MCP 2026-07-28 MISSION CONTROL · {} audited · {} queued · {} live pending",
                 self.mc.audit.len(),
+                queued_audit,
                 pending_total
             ),
             status_badge: if !intact {

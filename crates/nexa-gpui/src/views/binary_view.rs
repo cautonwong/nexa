@@ -512,8 +512,9 @@ pub fn render(
                 }
                 right = right.child(
                     v_flex()
-                        .p_3()
-                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .gap(px(5.0))
                         .rounded_md()
                         .border_1()
                         .border_color(p.border)
