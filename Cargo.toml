@@ -24,6 +24,7 @@ members = [
     "apps/nexa-how-why",
     "apps/nexa-desk",
     "apps/nexa-learn",
+    "apps/nexa-suite",
     "examples/workbench-demo",
     "examples/dashboard-demo",
     "examples/ai-workspace-demo",

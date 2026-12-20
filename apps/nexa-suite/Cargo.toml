@@ -1,0 +1,32 @@
+[package]
+name = "nexa-suite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nexa-suite"
+path = "src/main.rs"
+
+[features]
+default = []
+gpui-host = [
+    "nexa-meter-studio/gpui-host",
+    "nexa-binary-inspector/gpui-host",
+    "nexa-data-studio/gpui-host",
+    "nexa-agent-mission-control/gpui-host",
+    "nexa-mail/gpui-host",
+    "nexa-how-why/gpui-host",
+]
+
+[dependencies]
+anyhow.workspace = true
+nexa-meter-studio = { path = "../nexa-meter-studio" }
+nexa-binary-inspector = { path = "../nexa-binary-inspector" }
+nexa-data-studio = { path = "../nexa-data-studio" }
+nexa-agent-mission-control = { path = "../nexa-agent-mission-control" }
+nexa-mail = { path = "../nexa-mail" }
+nexa-how-why = { path = "../nexa-how-why" }
+
+[lints]
+workspace = true

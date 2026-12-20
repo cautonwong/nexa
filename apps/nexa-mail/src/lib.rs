@@ -11,3 +11,5 @@ pub mod protocols;
 pub mod store;
 pub mod tls_net;
 pub mod tray;
+pub mod app;
+pub use app::run_with_args;
