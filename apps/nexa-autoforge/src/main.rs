@@ -1,4 +1,7 @@
+mod ed25519_rfc8032;
+mod hil_bridge;
 mod protocol;
+mod tray;
 
 use std::env;
 
@@ -7,10 +10,27 @@ use nexa_sdk::core::{AppArchetype, InspectorCardData};
 use nexa_sdk::gpui_host::{
     LiveActionSpec, LiveDataRow, LiveShellData, StatusBarJobCapsule,
 };
-use protocol::{EnvelopeStatus, EnvelopeSummary, HardwareBridge, StubHardwareBridge};
+use protocol::{
+    ControlPlaneEvent, ControlPlaneEventKind, EnvelopeStatus, EnvelopeSummary, HardwareBridge,
+};
+use tray::TrayNotifier;
+
+use crate::ed25519_rfc8032::Ed25519Keypair;
+use crate::hil_bridge::{HilBridgeDaemon, SimHilConfig, SimHilDriver};
 
 fn build_shell_data(control_plane_url: &str, envelopes: &[EnvelopeSummary]) -> LiveShellData {
-    let bridge = StubHardwareBridge;
+    let mut notifier = TrayNotifier::new(control_plane_url);
+    notifier.ingest_event(ControlPlaneEvent {
+        event_id: "evt-m3-init-001".into(),
+        envelope_id: "env-m3-seed-001".into(),
+        gate_id: "G1_SPEC_LOCK".into(),
+        kind: ControlPlaneEventKind::PendingLegalSignoff,
+        title: "pending legal/safety signoff".into(),
+        timestamp_utc: "2026-12-20T14:00:00Z".into(),
+    });
+    let badge = notifier.badge_state();
+    let daemon = HilBridgeDaemon::new(SimHilDriver::new(SimHilConfig::default()));
+
     let rows: Vec<LiveDataRow> = envelopes
         .iter()
         .map(|e| LiveDataRow {
@@ -26,27 +46,34 @@ fn build_shell_data(control_plane_url: &str, envelopes: &[EnvelopeSummary]) -> L
         .collect();
 
     LiveShellData {
-        header_subtitle: format!("AutoForge M0 Command Shell · {}", control_plane_url),
-        status_badge: if bridge.is_connected() {
-            "HIL CONNECTED".into()
+        header_subtitle: format!("AutoForge M3-PR1 Command Shell - {}", control_plane_url),
+        status_badge: if daemon.is_connected() {
+            "HIL SIM READY".into()
         } else {
-            "M0 STANDBY (HIL STUB)".into()
+            "HIL DISCONNECTED".into()
         },
         tab_titles: vec![
             format!("Envelopes ({})", rows.len()),
-            "P0 Alerts & Tray".into(),
+            format!("P0 Alerts & Tray ({})", badge.unread_count),
         ],
-        actions: vec![LiveActionSpec {
-            id: "refresh-state".into(),
-            label: "Sync Control Plane".into(),
-            primary: true,
-        }],
+        actions: vec![
+            LiveActionSpec {
+                id: "refresh-state".into(),
+                label: "Sync Control Plane".into(),
+                primary: true,
+            },
+            LiveActionSpec {
+                id: "run-sim-hil".into(),
+                label: "Run Sim HIL".into(),
+                primary: false,
+            },
+        ],
         filter_query: String::new(),
         chart_title: None,
         chart_badge: None,
         waveform_summary: Some(format!(
-            "Control Plane: {} · HardwareBridge: stub (M3)",
-            control_plane_url
+            "WS: {} | HIL Bridge: SimHilDriver + Serial/SCPI slots",
+            notifier.ws_endpoint()
         )),
         oscilloscope: None,
         hex_disasm_link: None,
@@ -57,7 +84,7 @@ fn build_shell_data(control_plane_url: &str, envelopes: &[EnvelopeSummary]) -> L
         contextual_inspector: None,
         active_job: Some(StatusBarJobCapsule {
             job_id: "autoforge-ws".into(),
-            label: "WS Ready (M0)".into(),
+            label: format!("Tray {:?} ({})", badge.severity, badge.unread_count),
             progress_ratio: 1.0,
             eta_ms: None,
             cancellable: false,
@@ -65,20 +92,22 @@ fn build_shell_data(control_plane_url: &str, envelopes: &[EnvelopeSummary]) -> L
         undo_action_id: None,
         connection_target: control_plane_url.into(),
         auto_poll_action_id: Some("refresh-state".into()),
-        pending_approval_prompt: None,
+        pending_approval_prompt: badge.banner_text.map(|msg| ("evt-m3-init-001".into(), "G1_SPEC_LOCK".into(), msg, badge.unread_count as u64)),
         inspector_cards: vec![InspectorCardData {
             id: "autoforge-posture".into(),
-            title: "控制面边界".into(),
-            badge: "M0".into(),
+            title: "M3 Bridge & Tray".into(),
+            badge: "M3-PR1".into(),
             priority: 100,
             rows: vec![
-                ("拖拽画布".into(), "apps/web-console (React Flow)".into()),
-                ("串口 / HIL 桥接".into(), "M3 Stub (HardwareBridge)".into()),
+                ("Canvas".into(), "apps/web-console (React Flow)".into()),
+                ("Tray Alert".into(), "/api/v1/ws/events (RBAC 5 roles)".into()),
+                ("Serial/PSU/HIL".into(), "SimHilDriver + Ed25519 evidence".into()),
             ],
         }],
         bottom_log_lines: vec![format!(
-            "[nexa-autoforge] ready · control_plane={}",
-            control_plane_url
+            "[nexa-autoforge] ready | control_plane={} | ws={}",
+            control_plane_url,
+            notifier.ws_endpoint()
         )],
     }
 }
@@ -86,10 +115,10 @@ fn build_shell_data(control_plane_url: &str, envelopes: &[EnvelopeSummary]) -> L
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let sample = vec![EnvelopeSummary {
-        envelope_id: "env-m0-seed-001".into(),
-        gate_id: "G2_ALPHA".into(),
-        from_role: "backend-role".into(),
-        status: EnvelopeStatus::Verifying,
+        envelope_id: "env-m3-seed-001".into(),
+        gate_id: "G1_SPEC_LOCK".into(),
+        from_role: "ee-schematic-power-role".into(),
+        status: EnvelopeStatus::WaitingPhysicalInput,
     }];
     let control_plane_url = "http://127.0.0.1:8080".to_string();
 
@@ -100,6 +129,18 @@ fn main() -> anyhow::Result<()> {
     }
 
     if args.iter().any(|a| a == "--headless") {
+        if args.iter().any(|a| a == "--sim-hil-evidence") {
+            let mut daemon = HilBridgeDaemon::new(SimHilDriver::new(SimHilConfig::default()));
+            let kp = Ed25519Keypair::from_seed([42u8; 32]);
+            let report = daemon.run_verification_cycle(
+                "HIL-SAMPLE-001",
+                b"autoforge-fw-m3-pr1-demo",
+                "2026-12-20T14:00:00Z",
+                &kp,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
         if args.iter().any(|a| a == "--json") {
             println!("{}", serde_json::to_string_pretty(&sample)?);
         } else {
