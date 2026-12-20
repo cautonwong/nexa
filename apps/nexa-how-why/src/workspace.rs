@@ -109,7 +109,7 @@ impl HowWhyWorkspaceState {
         self.api_key = Some(key.to_string());
         self.keyring_backend = backend.clone();
         self.ai_config.enabled = true;
-        self.status_note = format!("🤖 API key saved to {backend} · AI enabled");
+        self.status_note = format!("API key saved to {backend} · AI enabled");
         Ok(self.status_note.clone())
     }
 
@@ -146,7 +146,7 @@ impl HowWhyWorkspaceState {
                     }
                 }
                 self.status_note = format!(
-                    "⚠️ Live /models unavailable ({err}); loaded {} preset {} models",
+                    "Live /models unavailable ({err}); loaded {} preset {} models",
                     self.ai_config.available_models.len(),
                     self.ai_config.provider.display_name()
                 );
@@ -171,7 +171,7 @@ impl HowWhyWorkspaceState {
             self.ai_config.model = next.clone();
         }
         self.status_note = format!(
-            "🔽 Model selected: {} [{}] ({}/{})",
+            "Model selected: {} [{}] ({}/{})",
             self.ai_config.model,
             self.ai_config.provider.display_name(),
             pos + 1,
@@ -200,7 +200,7 @@ impl HowWhyWorkspaceState {
             let raw_toks = arch.pruned_context_tokens.max(180);
             self.ledger.record_local_instant(raw_toks);
             self.status_note = format!(
-                "🕸️ C/C++ /arch audit in {:.1} ms (0 tok) · Score {}/100 · {} files · {} violations · {} DIP interfaces",
+                "C/C++ /arch audit in {:.1} ms (0 tok) · Score {}/100 · {} files · {} violations · {} DIP interfaces",
                 elapsed,
                 arch.health_score,
                 arch.scanned_cpp_files,
@@ -255,7 +255,7 @@ impl HowWhyWorkspaceState {
                 }
                 self.last_report = cached;
                 self.status_note = format!(
-                    "⚡ Cache hit for {} `{query}` (0 tokens spent · saved {avoided_tokens} tok)",
+                    "Cache hit for {} `{query}` (0 tokens spent · saved {avoided_tokens} tok)",
                     mode.as_slash()
                 );
                 return Ok(self.status_note.clone());
@@ -289,7 +289,7 @@ impl HowWhyWorkspaceState {
                 Err(err) => {
                     self.ledger.record_local_instant(report.raw_context_tokens);
                     self.status_note = format!(
-                        "⚠️ AI fallback to instant local view ({:.1} ms): {err}",
+                        "AI fallback to instant local view ({:.1} ms): {err}",
                         report.elapsed_ms
                     );
                 }
@@ -297,7 +297,7 @@ impl HowWhyWorkspaceState {
         } else {
             self.ledger.record_local_instant(report.raw_context_tokens);
             self.status_note = format!(
-                "⚡ Instant {} visual ready in {:.1} ms (0 tokens · local engine)",
+                "Instant {} visual ready in {:.1} ms (0 tokens · local engine)",
                 mode.as_slash(),
                 report.elapsed_ms
             );
@@ -334,9 +334,9 @@ impl HowWhyWorkspaceState {
             .unwrap_or_else(|| self.repo_root.display().to_string());
 
         let ai_status = if self.ai_config.is_ready(self.api_key.is_some()) {
-            format!("🤖 {} (ON)", self.ai_config.model)
+            format!("{} (ON)", self.ai_config.model)
         } else {
-            "⚡ Local Instant (0 tok)".into()
+            "Local Instant (0 tok)".into()
         };
 
         let (chart_title, chart_badge, chart_points, rows) = match self.active_mode {
@@ -354,15 +354,15 @@ impl HowWhyWorkspaceState {
                     .iter()
                     .enumerate()
                     .map(|(i, a)| LiveDataRow {
-                        key: format!("🧭 #{} {}:{}", i + 1, a.file, a.line),
-                        label: format!("⚙️ {}", a.symbol),
+                        key: format!("#{} {}:{}", i + 1, a.file, a.line),
+                        label: format!("{}", a.symbol),
                         value: a.snippet.clone(),
-                        tag: Some(format!("🧱 {}", a.layer)),
+                        tag: Some(format!("{}", a.layer)),
                         highlight: i == 0,
                     })
                     .collect();
                 (
-                    Some("🧭 /how Architecture Layer Distribution".into()),
+                    Some("/how Architecture Layer Distribution".into()),
                     Some(format!(
                         "{} anchors · {:.1} ms · {} icons",
                         rep.anchors.len(),
@@ -402,8 +402,8 @@ impl HowWhyWorkspaceState {
                         .iter()
                         .enumerate()
                         .map(|(i, c)| LiveDataRow {
-                            key: format!("🌿 {}", c.sha),
-                            label: format!("🕰️ {} · {}", c.date, c.author),
+                            key: format!("{}", c.sha),
+                            label: format!("{} · {}", c.date, c.author),
                             value: c.subject.clone(),
                             tag: c
                                 .pr_number
@@ -415,7 +415,7 @@ impl HowWhyWorkspaceState {
                         .collect()
                 };
                 (
-                    Some("🕰️ /why 7-Source Evidence Coverage (%)".into()),
+                    Some("/why 7-Source Evidence Coverage (%)".into()),
                     Some(format!(
                         "{} commits · {:.1} ms",
                         rep.timeline.len(),
@@ -431,19 +431,19 @@ impl HowWhyWorkspaceState {
                         .violation_counts_by_rule
                         .iter()
                         .map(|(rule, count)| LiveChartPoint {
-                            label: format!("⚠️ {rule}"),
+                            label: format!("{rule}"),
                             value: *count as f64,
                         })
                         .collect();
                     pts.push(LiveChartPoint {
-                        label: "✅ DIP *_ops_t".into(),
+                        label: "DIP *_ops_t".into(),
                         value: arch.consumer_interface_count as f64,
                     });
                     let mut r: Vec<LiveDataRow> = arch
                         .violations
                         .iter()
                         .map(|v| LiveDataRow {
-                            key: format!("🚨 [{}] {}:{}", v.rule_id, v.file, v.line),
+                            key: format!("[{}] {}:{}", v.rule_id, v.file, v.line),
                             label: format!("{} ──▶ {}", v.from_module, v.to_module),
                             value: format!("{} | Fix: {}", v.message, v.fix_hint),
                             tag: Some(v.severity.clone()),
@@ -452,9 +452,9 @@ impl HowWhyWorkspaceState {
                         .collect();
                     for e in arch.edges.iter().filter(|e| e.kind != EdgeKind::Violation).take(12) {
                         let icon = if e.kind == EdgeKind::ConsumerInterfaceImpl {
-                            "✅ DIP"
+                            "DIP"
                         } else {
-                            "🔗 OK"
+                            "OK"
                         };
                         r.push(LiveDataRow {
                             key: format!("{icon} {}:{}", e.file, e.line),
@@ -469,7 +469,7 @@ impl HowWhyWorkspaceState {
                         });
                     }
                     (
-                        Some("🕸️ C/C++ DDD & Clean Architecture Dependency Graph Audit".into()),
+                        Some("C/C++ DDD & Clean Architecture Dependency Graph Audit".into()),
                         Some(format!(
                             "Score {}/100 · {} modules · {} violations · {:.1} ms",
                             arch.health_score,
@@ -482,7 +482,7 @@ impl HowWhyWorkspaceState {
                     )
                 } else {
                     (
-                        Some("🕸️ C/C++ Dependency Graph (Click /arch to scan)".into()),
+                        Some("C/C++ Dependency Graph (Click /arch to scan)".into()),
                         Some("0 files scanned".into()),
                         Vec::new(),
                         Vec::new(),
@@ -494,7 +494,7 @@ impl HowWhyWorkspaceState {
         let mut cards = vec![
             InspectorCardData {
                 id: "token-meter".into(),
-                title: "🪙 REAL-TIME TOKEN METER".into(),
+                title: "REAL-TIME TOKEN METER".into(),
                 badge: format!("SAVED {:.0}%", snap.savings_ratio_pct()),
                 priority: 160,
                 rows: vec![
@@ -547,7 +547,7 @@ impl HowWhyWorkspaceState {
             },
             InspectorCardData {
                 id: "ai-repo-config".into(),
-                title: "🤖 AI CONNECTION & REPO".into(),
+                title: "AI CONNECTION & REPO".into(),
                 badge: self.active_mode.as_slash().to_string(),
                 priority: 150,
                 rows: {
@@ -560,24 +560,24 @@ impl HowWhyWorkspaceState {
                         .collect::<Vec<_>>()
                         .join("  ");
                     vec![
-                        ("📂 Repository".into(), repo_name.clone()),
-                        ("🌿 Git HEAD".into(), rep.repo_head_sha.clone()),
-                        ("⚡ Provider".into(), self.ai_config.provider.display_name().into()),
-                        ("🔗 AI Endpoint".into(), self.ai_config.base_url.clone()),
-                        ("🔽 Active Model".into(), self.ai_config.model.clone()),
+                        ("Repository".into(), repo_name.clone()),
+                        ("Git HEAD".into(), rep.repo_head_sha.clone()),
+                        ("Provider".into(), self.ai_config.provider.display_name().into()),
+                        ("AI Endpoint".into(), self.ai_config.base_url.clone()),
+                        ("Active Model".into(), self.ai_config.model.clone()),
                         (
-                            format!("📋 Model List ({})", self.ai_config.available_models.len()),
+                            format!("Model List ({})", self.ai_config.available_models.len()),
                             dropdown_preview,
                         ),
                         (
-                            "🔐 Keyring".into(),
+                            "Keyring".into(),
                             format!(
                                 "{} ({})",
                                 self.keyring_backend,
                                 if self.api_key.is_some() { "KEY SET" } else { "NO KEY" }
                             ),
                         ),
-                        ("💾 SQLite Cache".into(), format!("{} entries", self.cache.entry_count())),
+                        ("SQLite Cache".into(), format!("{} entries", self.cache.entry_count())),
                     ]
                 },
             },
@@ -587,7 +587,7 @@ impl HowWhyWorkspaceState {
             QueryMode::How => {
                 cards.push(InspectorCardData {
                     id: "how-overview".into(),
-                    title: "🧭 /how OVERVIEW & CONCEPTS".into(),
+                    title: "/how OVERVIEW & CONCEPTS".into(),
                     badge: format!("{} ANCHORS", rep.anchors.len()),
                     priority: 140,
                     rows: std::iter::once(("Overview".into(), rep.overview.clone()))
@@ -601,7 +601,7 @@ impl HowWhyWorkspaceState {
                 });
                 cards.push(InspectorCardData {
                     id: "how-flow".into(),
-                    title: "⚙️ HOW IT WORKS, PLACEMENT & GOTCHAS".into(),
+                    title: "HOW IT WORKS, PLACEMENT & GOTCHAS".into(),
                     badge: "MENTAL MODEL".into(),
                     priority: 130,
                     rows: rep
@@ -614,13 +614,13 @@ impl HowWhyWorkspaceState {
                                 .iter()
                                 .take(4)
                                 .enumerate()
-                                .map(|(i, w)| (format!("📍 Layer {}", i + 1), w.clone())),
+                                .map(|(i, w)| (format!("Layer {}", i + 1), w.clone())),
                         )
                         .chain(
                             rep.gotchas
                                 .iter()
                                 .enumerate()
-                                .map(|(i, g)| (format!("⚠️ Gotcha {}", i + 1), g.clone())),
+                                .map(|(i, g)| (format!("Gotcha {}", i + 1), g.clone())),
                         )
                         .collect(),
                 });
@@ -628,7 +628,7 @@ impl HowWhyWorkspaceState {
             QueryMode::Why => {
                 cards.push(InspectorCardData {
                     id: "why-evidence".into(),
-                    title: "✅ VERIFIED vs 🔍 INFERENCE".into(),
+                    title: "VERIFIED vs INFERENCE".into(),
                     badge: "EPISTEMIC SPLIT".into(),
                     priority: 140,
                     rows: rep
@@ -636,26 +636,26 @@ impl HowWhyWorkspaceState {
                         .iter()
                         .take(3)
                         .enumerate()
-                        .map(|(i, s)| (format!("✅ Found {}", i + 1), s.clone()))
+                        .map(|(i, s)| (format!("Found {}", i + 1), s.clone()))
                         .chain(
                             rep.reasonable_inferences
                                 .iter()
                                 .take(2)
                                 .enumerate()
-                                .map(|(i, s)| (format!("🔍 Infer {}", i + 1), s.clone())),
+                                .map(|(i, s)| (format!("Infer {}", i + 1), s.clone())),
                         )
                         .chain(
                             rep.what_we_dont_know
                                 .iter()
                                 .take(2)
                                 .enumerate()
-                                .map(|(i, s)| (format!("❓ Unknown {}", i + 1), s.clone())),
+                                .map(|(i, s)| (format!("Unknown {}", i + 1), s.clone())),
                         )
                         .collect(),
                 });
                 cards.push(InspectorCardData {
                     id: "why-constraints".into(),
-                    title: "🛡️ CHANGE CONSTRAINTS".into(),
+                    title: "CHANGE CONSTRAINTS".into(),
                     badge: "SAFE REFACTOR".into(),
                     priority: 130,
                     rows: vec![
@@ -670,7 +670,7 @@ impl HowWhyWorkspaceState {
                 if let Some(ref arch) = self.last_arch_report {
                     cards.push(InspectorCardData {
                         id: "arch-summary".into(),
-                        title: "🕸️ C/C++ ARCH HEALTH & DIP".into(),
+                        title: "C/C++ ARCH HEALTH & DIP".into(),
                         badge: format!("SCORE {}/100", arch.health_score),
                         priority: 140,
                         rows: vec![
@@ -687,16 +687,16 @@ impl HowWhyWorkspaceState {
                     });
                     cards.push(InspectorCardData {
                         id: "arch-violations".into(),
-                        title: "🚨 VIOLATIONS & DIP FIXES".into(),
+                        title: "VIOLATIONS & DIP FIXES".into(),
                         badge: format!("{} ISSUES", arch.violations.len()),
                         priority: 130,
                         rows: if arch.violations.is_empty() {
-                            vec![("✅ Clean".into(), "Zero DDD / Clean Architecture dependency violations found.".into())]
+                            vec![("Clean".into(), "Zero DDD / Clean Architecture dependency violations found.".into())]
                         } else {
                             arch.violations
                                 .iter()
                                 .take(5)
-                                .map(|v| (format!("⚠️ {} ({}:{})", v.rule_id, v.file, v.line), v.fix_hint.clone()))
+                                .map(|v| (format!("{} ({}:{})", v.rule_id, v.file, v.line), v.fix_hint.clone()))
                                 .collect()
                         },
                     });
@@ -732,18 +732,18 @@ impl HowWhyWorkspaceState {
 
         LiveShellData {
             header_subtitle: format!(
-                "📂 {repo_name} ({}) · {ai_status} · {} {}",
+                "{repo_name} ({}) · {ai_status} · {} {}",
                 rep.repo_head_sha,
                 self.active_mode.as_slash(),
                 rep.query
             ),
             status_badge: snap.badge_text(),
             tab_titles: vec![
-                "🧭 /how 架构机制".into(),
-                "🕰️ /why 设计考古".into(),
-                "🕸️ /arch 依赖体检".into(),
-                "🪙 Token 实时监控".into(),
-                "🤖 AI 接入配置".into(),
+                "/how 架构机制".into(),
+                "/why 设计考古".into(),
+                "/arch 依赖体检".into(),
+                "Token 实时监控".into(),
+                "AI 接入配置".into(),
             ],
             actions: vec![
                 LiveActionSpec {
@@ -769,9 +769,9 @@ impl HowWhyWorkspaceState {
                 LiveActionSpec {
                     id: "toggle_ai".into(),
                     label: if self.ai_config.enabled {
-                        "🤖 AI: ON".into()
+                        "AI: ON".into()
                     } else {
-                        "⚡ AI: LOCAL 0-TOK".into()
+                        "AI: LOCAL 0-TOK".into()
                     },
                     primary: false,
                 },
@@ -790,7 +790,7 @@ impl HowWhyWorkspaceState {
             chart_title,
             chart_badge,
             waveform_summary: Some(format!(
-                "🪙 {} · Savings {:.0}% · {} SQLite cache entries",
+                "{} · Savings {:.0}% · {} SQLite cache entries",
                 snap.badge_text(),
                 snap.savings_ratio_pct(),
                 self.cache.entry_count()
@@ -805,7 +805,7 @@ impl HowWhyWorkspaceState {
             active_job: Some(StatusBarJobCapsule {
                 job_id: "token-meter".into(),
                 label: format!(
-                    "🪙 Token Saved {:.0}% · Session {} tok · Cache {} hits",
+                    "Token Saved {:.0}% · Session {} tok · Cache {} hits",
                     snap.savings_ratio_pct(),
                     snap.session_total_tokens(),
                     snap.session_cache_hits
@@ -1165,7 +1165,7 @@ impl MultiWorkspaceHub {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| format!("ws-{}", i + 1));
-                format!("{marker} 📂 {name} [{}]", ws.active_mode.as_slash())
+                format!("{marker} {name} [{}]", ws.active_mode.as_slash())
             })
             .collect();
         tabs.push("➕ 新建Workspace".into());
@@ -1210,15 +1210,15 @@ impl MultiWorkspaceHub {
             },
             LiveActionSpec {
                 id: "cycle_model".into(),
-                label: format!("🔽 {}", self.active().ai_config.model),
+                label: format!("{}", self.active().ai_config.model),
                 primary: false,
             },
             LiveActionSpec {
                 id: "toggle_ai".into(),
                 label: if self.active().ai_config.enabled {
-                    format!("🤖 {}: ON", self.active().ai_config.provider.display_name())
+                    format!("{}: ON", self.active().ai_config.provider.display_name())
                 } else {
-                    "⚡ LOCAL 0-TOK".into()
+                    "LOCAL 0-TOK".into()
                 },
                 primary: false,
             },
@@ -1318,7 +1318,7 @@ mod tests {
 
         ws.ask("/how run_sandbox_guard", None).unwrap();
         let shell_how = ws.build_live_shell_data();
-        assert!(shell_how.status_badge.contains("🪙"));
+        assert!(shell_how.status_badge.contains("SAVED"));
         assert!(shell_how.inspector_cards.iter().any(|c| c.id == "token-meter"));
 
         // Second identical query must hit SQLite cache at 0 tokens

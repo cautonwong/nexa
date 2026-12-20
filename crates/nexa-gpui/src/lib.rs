@@ -960,11 +960,15 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                 this.vm.show_inspector = !this.vm.show_inspector;
                                 cx.notify();
                             })))
-                            .child(Button::new("toggle-sidebar").small().label(if collapsed { "展开侧栏" } else { "收起侧栏" }).on_click(cx.listener(|this, _, _, cx| {
+                        })
+                        .child(Button::new("toggle-sidebar").small().label(if collapsed { "展开侧栏" } else { "收起侧栏" }).on_click(cx.listener(move |this, _, _, cx| {
+                            if is_mail_hdr {
+                                let _ = this.vm.trigger_live_action("mail:toggle-layout");
+                            } else {
                                 this.vm.toggle_sidebar();
-                                cx.notify();
-                            })))
-                        }),
+                            }
+                            cx.notify();
+                        }))),
                 );
 
             let dev_drawer = h_flex().w_full().min_w_0().flex_wrap().px_3().py(px(4.0)).gap_2().items_center()
@@ -1148,6 +1152,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
             let status_bar = h_flex()
                 .h(px(28.0))
                 .px_4()
+                .gap_6()
                 .justify_between()
                 .items_center()
                 .bg(if self.vm.is_dark { rgb(0x101010) } else { rgb(0xefeee8) })
@@ -1170,6 +1175,9 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                 .unwrap_or_default();
                             let bar_w = (job.progress_ratio.clamp(0.0, 1.0) * 56.0) as f32;
                             h_flex()
+                                .min_w_0()
+                                .max_w_full()
+                                .overflow_hidden()
                                 .px_2()
                                 .py(px(2.0))
                                 .gap_2()
@@ -1192,6 +1200,9 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .truncate()
                                         .text_xs()
                                         .text_color(rgb(0xd4d4d4))
                                         .child(format!("{} {pct}%{eta}", job.label)),
@@ -1283,12 +1294,7 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
             let workspace_split = if is_mail_suite {
                 main_column.into_any_element()
             } else if collapsed {
-                h_flex()
-                    .flex_1()
-                    .size_full()
-                    .child(sidebar)
-                    .child(main_column)
-                    .into_any_element()
+                main_column.into_any_element()
             } else {
                 h_resizable("nexa-shell-split")
                     .child(

@@ -76,12 +76,12 @@ impl TokenUsageSnapshot {
         let total = self.session_total_tokens();
         let pct = self.savings_ratio_pct();
         if self.last_from_cache {
-            format!("🪙 {total} tok · CACHE HIT (0 tok) · SAVED {pct:.0}%")
+            format!("{total} tok · CACHE HIT (0 tok) · SAVED {pct:.0}%")
         } else if self.last_local_only {
-            format!("🪙 {total} tok · LOCAL INSTANT (0 tok) · SAVED {pct:.0}%")
+            format!("{total} tok · LOCAL INSTANT (0 tok) · SAVED {pct:.0}%")
         } else if self.last_cache_read_tokens > 0 {
             format!(
-                "🪙 {} in / {} out · CACHE READ {} · SAVED {pct:.0}% (${:.4})",
+                "{} in / {} out · CACHE READ {} · SAVED {pct:.0}% (${:.4})",
                 self.last_prompt_tokens,
                 self.last_completion_tokens,
                 self.last_cache_read_tokens,
@@ -89,7 +89,7 @@ impl TokenUsageSnapshot {
             )
         } else {
             format!(
-                "🪙 {} in / {} out · TOTAL {total} · SAVED {pct:.0}% (${:.4})",
+                "{} in / {} out · TOTAL {total} · SAVED {pct:.0}% (${:.4})",
                 self.last_prompt_tokens, self.last_completion_tokens, self.estimated_cost_usd
             )
         }

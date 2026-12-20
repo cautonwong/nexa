@@ -374,7 +374,7 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
         active_surface: initial_surface,
         open_tabs: vec![MailTab {
             id: "tab-inbox".into(),
-            title: "Unified Inbox".into(),
+            title: "统一收件箱".into(),
             surface: MailSurface::Mail,
             message_id: None,
             closable: false,
@@ -388,13 +388,13 @@ fn build_mail_suite_vm(store: &MailStore, initial_surface: MailSurface) -> anyho
         selected_account_id: None,
         accounts: acct_views,
         folders: vec![
-            MailFolderView { id: "INBOX".into(), label: "Unified Inbox".into(), badge_count: 0 },
-            MailFolderView { id: "STARRED".into(), label: "Starred".into(), badge_count: 0 },
-            MailFolderView { id: "SENT".into(), label: "Sent".into(), badge_count: 0 },
-            MailFolderView { id: "DRAFTS".into(), label: "Drafts".into(), badge_count: 0 },
-            MailFolderView { id: "SNOOZED".into(), label: "Snoozed".into(), badge_count: 0 },
-            MailFolderView { id: "ARCHIVE".into(), label: "Archive".into(), badge_count: 0 },
-            MailFolderView { id: "TRASH".into(), label: "Trash".into(), badge_count: 0 },
+            MailFolderView { id: "INBOX".into(), label: "统一收件箱".into(), badge_count: 0 },
+            MailFolderView { id: "STARRED".into(), label: "星标邮件".into(), badge_count: 0 },
+            MailFolderView { id: "SENT".into(), label: "已发送".into(), badge_count: 0 },
+            MailFolderView { id: "DRAFTS".into(), label: "草稿箱".into(), badge_count: 0 },
+            MailFolderView { id: "SNOOZED".into(), label: "稍后处理".into(), badge_count: 0 },
+            MailFolderView { id: "ARCHIVE".into(), label: "归档".into(), badge_count: 0 },
+            MailFolderView { id: "TRASH".into(), label: "已删除".into(), badge_count: 0 },
         ],
         messages: msg_views,
         selected_message_id: first_msg_id,
@@ -515,7 +515,7 @@ fn build_live_view(store: &MailStore, mode: &str) -> anyhow::Result<LiveShellDat
         ..Default::default()
     };
     live.actions = vec![
-        LiveActionSpec { id: "view-inbox".into(), label: "Unified Inbox".into(), primary: mode == "inbox" },
+        LiveActionSpec { id: "view-inbox".into(), label: "统一收件箱".into(), primary: mode == "inbox" },
         LiveActionSpec { id: "view-calendar".into(), label: "Calendar".into(), primary: mode == "calendar" },
         LiveActionSpec { id: "view-contacts".into(), label: "Contacts".into(), primary: mode == "contacts" },
         LiveActionSpec { id: "tray-trim".into(), label: "Trim RAM to Tray".into(), primary: false },
