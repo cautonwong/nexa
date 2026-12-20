@@ -72,14 +72,29 @@ all = { level = "warn", priority = -1 }
 # Dual-track build profiles (inspired by opencode-rune):
 # - `dev-fast`: fast daily iteration with minimal debuginfo and full incremental compilation.
 # - `release-dist`: production shipping profile with fat LTO, single codegen unit, and PGO support.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.dev-fast]
 inherits = "dev"
 opt-level = 0
 debug = "line-tables-only"
 incremental = true
 
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
 [profile.release-dist]
 inherits = "release"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
-strip = "symbols"
+strip = true
+panic = "abort"
