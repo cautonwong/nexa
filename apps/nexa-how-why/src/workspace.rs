@@ -1195,7 +1195,7 @@ impl MultiWorkspaceHub {
             },
             LiveActionSpec {
                 id: "next_workspace".into(),
-                label: format!("🔀 WS {}/{total_ws}", self.active_idx + 1),
+                label: format!("WS {}/{total_ws}", self.active_idx + 1),
                 primary: false,
             },
             LiveActionSpec {

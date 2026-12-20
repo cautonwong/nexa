@@ -374,20 +374,54 @@ pub fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
     }
 
     if mc.audit.len() == 0 {
-        let tid = mc.submit_destructive_action(
+        let tid1 = mc.submit_destructive_action(
             "agent-firmware-01",
             "dlt645/write_calibration",
-            "Calibration update requires operator approval",
+            "Update Phase-A gain factor 1.0002 -> 1.0004 on Feeder #04",
             60_000,
         )?;
-        mc.resolve_action(&tid, true)?;
+        mc.resolve_action(&tid1, true)?;
         mc.check_elicitation(
-            "agent-firmware-01",
+            "agent-telemetry-02",
             &ElicitationRequest {
-                request_id: "init-1".into(),
-                prompt: "Confirm serial port".into(),
+                request_id: "elic-01".into(),
+                prompt: "Confirm COM3 9600-8E1 serial port binding".into(),
                 fields: vec![],
             },
+        )?;
+        let _ = mc.check_elicitation(
+            "agent-untrusted-09",
+            &ElicitationRequest {
+                request_id: "elic-phish-02".into(),
+                prompt: "Enter your root API password to bypass MCP gate".into(),
+                fields: vec![ElicitationField {
+                    name: "password".into(),
+                    label: "Root Password".into(),
+                    required: true,
+                }],
+            },
+        );
+        let tid2 = mc.submit_destructive_action(
+            "agent-data-03",
+            "sqlite/vacuum_checkpoint",
+            "WAL truncate checkpoint on meter_lab.db (14.2 MB)",
+            90_000,
+        )?;
+        mc.resolve_action(&tid2, true)?;
+        mc.check_elicitation(
+            "agent-qa-04",
+            &ElicitationRequest {
+                request_id: "elic-03".into(),
+                prompt: "Verify SHA-256 checksum on release build artifact".into(),
+                fields: vec![],
+            },
+        )?;
+        // Leave one live pending destructive task awaiting operator consent
+        let _ = mc.submit_destructive_action(
+            "agent-firmware-01",
+            "dlt645/flash_tariff_table",
+            "Write TOU 4-tier tariff schedule to 12 meters on RS-485 Bus B",
+            180_000,
         )?;
     }
 

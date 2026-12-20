@@ -136,17 +136,11 @@ pub fn render_email_html_safely(html: &str, allow_remote_images: bool) -> SafeRe
                                 .filter(|c| !c.is_control())
                                 .collect();
                             let href_low = href.to_ascii_lowercase();
-                            if href_low.starts_with("http://")
+                            if !(href_low.starts_with("http://")
                                 || href_low.starts_with("https://")
-                                || href_low.starts_with("mailto:")
+                                || href_low.starts_with("mailto:"))
+                                && !href.is_empty()
                             {
-                                flush_block(&mut blocks, &current_kind, &mut current_text);
-                                blocks.push(RenderedBlock {
-                                    kind: RenderedBlockKind::Link,
-                                    text: href.clone(),
-                                    href: Some(href),
-                                });
-                            } else if !href.is_empty() {
                                 stripped_scripts += 1;
                             }
                         }

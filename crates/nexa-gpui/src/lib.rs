@@ -225,27 +225,18 @@ impl ShellViewModel {
             "Engine: Headless"
         };
 
+        let _ = engine_label;
+        let _ = perspective;
         let open_tabs = default_tabs_for_archetype(archetype);
+        let mut workspace = workspace;
+        if workspace.active_perspective().show_sidebar {
+            workspace.toggle_sidebar();
+        }
 
         let status_items = vec![
             StatusBarItem {
-                id: "archetype".into(),
-                label: format!("Archetype: {}", archetype.as_str()),
-                align_right: false,
-            },
-            StatusBarItem {
-                id: "perspective".into(),
-                label: format!("Perspective: {}", perspective.name),
-                align_right: false,
-            },
-            StatusBarItem {
-                id: "engine".into(),
-                label: engine_label.into(),
-                align_right: false,
-            },
-            StatusBarItem {
-                id: "commands".into(),
-                label: format!("{} Commands", commands.list_all().len()),
+                id: "cmd-hint".into(),
+                label: "⌘K 命令面板".into(),
                 align_right: true,
             },
             StatusBarItem {
@@ -254,14 +245,6 @@ impl ShellViewModel {
                     "Nexa Dark".into()
                 } else {
                     "Nexa Light".into()
-                },
-                align_right: true,
-            },
-            StatusBarItem {
-                id: "density".into(),
-                label: match themes.density() {
-                    Density::Compact => "Compact".into(),
-                    Density::Comfortable => "Comfortable".into(),
                 },
                 align_right: true,
             },
@@ -1128,17 +1111,18 @@ pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
                 .cloned()
                 .collect();
 
-            let left_status = self
-                .vm
-                .status_items
-                .iter()
-                .filter(|s| !s.align_right)
-                .map(|s| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(s.label.clone())
-                });
+            let live_left_label = live_snapshot
+                .as_ref()
+                .map(|d| format!("● {} · {}", d.status_badge, d.header_subtitle))
+                .unwrap_or_else(|| self.vm.title.clone());
+            let left_status = std::iter::once(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(live_left_label),
+            );
             let right_status = self
                 .vm
                 .status_items

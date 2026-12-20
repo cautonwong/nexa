@@ -167,7 +167,7 @@ pub fn try_render_domain_view(
         if data.inspector_cards.iter().any(|c| c.id == "token-meter") {
             return Some(how_why_view::render(data, p, on_select_row).into_any_element());
         }
-        return Some(agent_view::render(data, p, show_inspector, on_select_row).into_any_element());
+        return Some(agent_view::render(data, p, show_inspector, on_select_row, on_trigger_action).into_any_element());
     }
     None
 }

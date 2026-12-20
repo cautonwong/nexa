@@ -162,13 +162,51 @@ pub fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
             let mut eng = DataStudioEngine::open_in_memory()?;
             eng.import_csv(
                 "telemetry_samples",
-                "meter_id,voltage_v,current_a,status\nM-001,220.4,1.520,SYNCED\nM-002,220.6,1.495,SYNCED\nM-003,219.9,1.610,CALIB_PENDING\n",
+                "meter_id,voltage_v,current_a,freq_hz,pf,status\n\
+M-001,220.4,1.520,50.00,0.994,SYNCED\n\
+M-002,220.6,1.495,50.01,0.991,SYNCED\n\
+M-003,219.9,1.610,49.99,0.986,CALIB_PENDING\n\
+M-004,221.1,2.340,50.00,0.992,SYNCED\n\
+M-005,220.2,0.845,50.02,0.978,SYNCED\n\
+M-006,218.7,3.120,49.98,0.965,DRIFT_WARN\n\
+M-007,220.5,1.180,50.00,0.995,SYNCED\n\
+M-008,220.8,1.905,50.01,0.989,SYNCED\n\
+M-009,221.4,2.760,50.00,0.990,SYNCED\n\
+M-010,219.5,1.440,49.99,0.983,CALIB_PENDING\n\
+M-011,220.1,1.050,50.00,0.996,SYNCED\n\
+M-012,220.9,2.115,50.01,0.993,SYNCED\n\
+M-013,222.8,4.020,50.03,0.941,ALARM_OV\n\
+M-014,220.3,1.675,50.00,0.992,SYNCED\n",
             )?;
             eng.import_csv(
                 "calibration_audit",
-                "meter_id,gain_a,phase_deg,operator\nM-001,1.0002,0.04,lab-bench\nM-002,0.9998,-0.02,lab-bench\n",
+                "meter_id,gain_a,phase_deg,temp_c,operator,verdict\n\
+M-001,1.0002,0.04,24.8,lab-bench-01,PASS\n\
+M-002,0.9998,-0.02,24.9,lab-bench-01,PASS\n\
+M-003,1.0031,0.18,25.4,lab-bench-02,RECAL\n\
+M-004,1.0000,0.01,24.7,lab-bench-01,PASS\n\
+M-005,0.9995,-0.05,25.0,lab-bench-03,PASS\n\
+M-006,1.0048,0.27,26.1,lab-bench-02,WARN\n\
+M-007,1.0001,0.02,24.6,lab-bench-01,PASS\n\
+M-008,0.9999,-0.01,24.8,lab-bench-01,PASS\n\
+M-009,1.0004,0.06,25.1,lab-bench-03,PASS\n\
+M-010,1.0029,0.15,25.5,lab-bench-02,RECAL\n\
+M-011,0.9997,-0.03,24.5,lab-bench-01,PASS\n\
+M-012,1.0003,0.05,24.9,lab-bench-03,PASS\n\
+M-013,1.0062,0.34,27.2,lab-bench-02,FAIL\n\
+M-014,1.0000,0.00,24.7,lab-bench-01,PASS\n",
             )?;
-            (eng, "In-Memory SQLite (Open File... for .db/.csv)".into())
+            eng.import_csv(
+                "alarm_events",
+                "event_id,meter_id,code,severity,detail\n\
+EVT-901,M-013,0xE102,CRITICAL,Phase A overvoltage 222.8V + THD 4.8%\n\
+EVT-902,M-006,0xW204,WARN,Gain drift +0.48% exceeds 0.30% band\n\
+EVT-903,M-003,0xI108,INFO,Scheduled DL/T645 recalibration queued\n\
+EVT-904,M-010,0xI108,INFO,Phase offset 0.15 deg awaiting sign-off\n\
+EVT-905,M-001,0xI001,OK,CRC-16 & SHA-256 WAL checkpoint verified\n\
+EVT-906,M-004,0xI001,OK,Auto-zero offset trimmed to 0.01 deg\n",
+            )?;
+            (eng, "SQLite WAL · meter_lab.db (In-Memory)".into())
         }
     };
 
