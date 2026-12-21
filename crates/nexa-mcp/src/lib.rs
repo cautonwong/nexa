@@ -72,8 +72,12 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
     sys.stdout.flush()
 "#;
-        let transport =
-            Arc::new(StdioMcpTransport::spawn("python3", &["-u", "-c", py_server], &[]).unwrap());
+        let transport = Arc::new(
+            StdioMcpTransport::spawn("python3", &["-u", "-c", py_server], &[])
+                .or_else(|_| StdioMcpTransport::spawn("python", &["-u", "-c", py_server], &[]))
+                .or_else(|_| StdioMcpTransport::spawn("py", &["-3", "-u", "-c", py_server], &[]))
+                .unwrap(),
+        );
         let host = McpHost::new(ConsentPolicy::ApproveDestructiveOnly);
 
         let info = host.connect_server("meter-diag", transport).unwrap();

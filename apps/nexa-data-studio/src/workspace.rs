@@ -232,6 +232,20 @@ impl SqlWorkspaceState {
         Ok(format!("Switched to table `{table_name}`"))
     }
 
+    /// Switches to a specific table by name in the schema tree and queries it.
+    pub fn select_table_by_name(&mut self, table_name: &str) -> anyhow::Result<String> {
+        let clean = table_name.trim().trim_start_matches('▶').trim();
+        let idx = self
+            .schema
+            .iter()
+            .position(|t| t.name == clean)
+            .with_context(|| format!("table `{clean}` not found in schema"))?;
+        self.selected_table_idx = idx;
+        let sql = format!("SELECT * FROM {} LIMIT 200", quote_ident(clean));
+        self.execute_sql(&sql)?;
+        Ok(format!("Switched to table `{clean}`"))
+    }
+
     /// Recalls the previous SQL query from history.
     pub fn recall_previous_query(&mut self) -> anyhow::Result<String> {
         if self.history.is_empty() {

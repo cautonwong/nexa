@@ -284,6 +284,8 @@ EVT-906,M-004,0xI001,OK,Auto-zero offset trimmed to 0.01 deg\n",
         let msg = if let Some(path_str) = action_id.strip_prefix("open-file:") {
             ws.open_path(PathBuf::from(path_str.trim()).as_path())
                 .map_err(|e| e.to_string())?
+        } else if let Some(tbl_name) = action_id.strip_prefix("select-table:") {
+            ws.select_table_by_name(tbl_name).map_err(|e| e.to_string())?
         } else {
             match action_id {
                 "run-sql" => {

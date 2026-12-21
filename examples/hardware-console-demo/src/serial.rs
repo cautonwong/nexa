@@ -3,6 +3,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
 use crate::dlt645::Dlt645Frame;
@@ -17,6 +18,8 @@ impl SerialPortTransport {
     /// Opens a real TTY/PTY device and configures baud rate + DL/T645 even parity (8E1) via `stty`.
     pub fn open(device_path: impl AsRef<Path>, baud_rate: u32, even_parity: bool) -> anyhow::Result<Self> {
         let path = device_path.as_ref().to_path_buf();
+        #[cfg(not(unix))]
+        let _ = (baud_rate, even_parity);
         #[cfg(unix)]
         {
             let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };

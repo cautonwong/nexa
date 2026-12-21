@@ -3,7 +3,7 @@
 //! Compact Shannon Entropy ribbon at top + full-height 3-pane workbench:
 //!   Left   : Section & Symbol Navigator
 //!   Center : True 16-byte Monospace Colorized Hex + ASCII Matrix (zero truncation)
-//!   Right  : Live Data Inspector (u8/u16/u32/u64/f32/UTF-8) + Multi-line Disassembly + PE/ELF Metadata
+//!   Right  : Live Data Inspector (u8/u16/u32/u64/f32/ASCII) + Multi-line Disassembly + PE/ELF Metadata
 
 extern crate gpui_kit as gpui;
 
@@ -379,7 +379,7 @@ pub fn render(
 
     let hex_pane = v_flex()
         .flex_1()
-        .min_w(px(580.0))
+        .min_w(px(520.0))
         .h_full()
         .bg(rgb(p.canvas))
         .overflow_hidden()

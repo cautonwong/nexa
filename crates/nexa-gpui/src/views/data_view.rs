@@ -15,7 +15,7 @@ use crate::live_data::LiveShellData;
 use crate::views::{Palette, kv_row, pill, section_hdr};
 
 fn parse_kv_pairs(s: &str) -> Vec<(String, String)> {
-    s.split('·')
+    s.split("  ·  ")
         .filter_map(|seg| {
             let (k, v) = seg.split_once('=')?;
             Some((k.trim().to_string(), v.trim().to_string()))
@@ -32,7 +32,7 @@ pub fn render(
 ) -> impl IntoElement {
     let schema_card = data.inspector_cards.iter().find(|c| c.id == "schema-tree" || c.title.contains("SCHEMA"));
     let hist_card = data.inspector_cards.iter().find(|c| c.id == "query-history" || c.title.contains("HISTORY"));
-    let explain_card = data.inspector_cards.iter().find(|c| c.id == "explain-advisor" || c.title.contains("EXPLAIN"));
+    let explain_card = data.inspector_cards.iter().find(|c| c.id == "query-advisor" || c.id == "explain-advisor" || c.title.contains("EXPLAIN"));
 
     let active_sql = hist_card
         .and_then(|c| c.rows.first())
@@ -97,8 +97,11 @@ pub fn render(
                         .truncate()
                         .child(cols_meta),
                 );
+            let clean_tbl = tbl_name.trim().trim_start_matches('▶').trim().to_string();
             if let Some(cb) = cb {
-                item = item.on_click(move |_, w, cx| cb("next-table".into(), w, cx));
+                item = item.on_click(move |_, w, cx| {
+                    cb(format!("select-table:{clean_tbl}"), w, cx)
+                });
             }
             tbl_list = tbl_list.child(item);
         }
@@ -171,7 +174,7 @@ pub fn render(
                         .text_color(rgb(p.fg))
                         .child(active_sql.clone()),
                 )
-                .child(pill("0.42 ms · WAL", p.elevated, p.amber)),
+                .child(pill("SQLite WAL", p.elevated, p.amber)),
         );
 
     if let Some(ec) = explain_card {

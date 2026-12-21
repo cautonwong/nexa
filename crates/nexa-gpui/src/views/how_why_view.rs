@@ -1,7 +1,7 @@
 //! Bespoke Sourcegraph/Cursor-style Codebase Explorer UI for Nexa How & Why.
 //!
 //! Left  : Scrollable Code Anchor & Symbol Navigator (file:line + layer badge)
-//! Right : Real Multi-Line Source Code Viewer (18 lines with Consolas line numbers
+//! Right : Real Multi-Line Source Code Viewer (11 lines with Consolas line numbers
 //!         & highlighted anchor line) + Architecture Concepts + Token Savings Meter
 
 extern crate gpui_kit as gpui;
