@@ -325,7 +325,7 @@ pub fn render(
                                     .flex_shrink_0()
                                     .overflow_hidden()
                                     .truncate()
-                                    .child(pill("LTTB 2000→24 · 50Hz AC", p.amber_bg, p.amber)),
+                                    .child(pill("64 PTS · 50Hz AC", p.amber_bg, p.amber)),
                             ),
                     )
                     .child(legend),

@@ -49,7 +49,7 @@ use std::sync::Arc;
 
 use nexa_command::{CommandRegistry, CommandSpec, FrecencyPaletteRanker};
 use nexa_core::AppArchetype;
-use nexa_theme::{Density, ThemeRegistry, ThemeTokens};
+use nexa_theme::{ThemeRegistry, ThemeTokens};
 use nexa_workspace::{WorkspaceManager, WorkspacePerspective, WorkspacePresetManager};
 use serde_json::json;
 
@@ -228,7 +228,6 @@ impl ShellViewModel {
         let _ = engine_label;
         let _ = perspective;
         let open_tabs = default_tabs_for_archetype(archetype);
-        let mut workspace = workspace;
         if workspace.active_perspective().show_sidebar {
             workspace.toggle_sidebar();
         }
@@ -571,7 +570,7 @@ impl HostLaunchConfig {
     }
 }
 
-/// Launches the real GPU-accelerated desktop window using `gpui-kit` v0.13.0,
+/// Launches the real GPU-accelerated desktop window using `gpui-kit` v1.0.0,
 /// complete with native OS menus, draggable `h_resizable` split panes, and `TabBar`.
 #[cfg(feature = "gpui-host")]
 pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
@@ -1662,6 +1661,8 @@ mod tests {
         );
 
         let mut vm = ShellViewModel::new("Test App", AppArchetype::Workbench, ws, cmds, themes);
+        assert!(!vm.sidebar_visible());
+        assert!(vm.toggle_sidebar());
         assert!(vm.sidebar_visible());
         assert!(!vm.toggle_sidebar());
         assert!(!vm.sidebar_visible());

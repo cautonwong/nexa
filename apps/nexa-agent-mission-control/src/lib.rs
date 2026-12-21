@@ -507,6 +507,33 @@ pub fn run_with_args(args: Vec<String>) -> anyhow::Result<()> {
                 st.ledger = Some(l);
                 format!("Opened SQLite WAL mission ledger {}", p.display())
             }
+        } else if let Some(raw_key) = action_id
+            .strip_prefix("approve:")
+            .or_else(|| action_id.strip_prefix("deny:"))
+        {
+            let approved = action_id.starts_with("approve:");
+            let key = raw_key.trim();
+            if let Some(remote_tid) = key.strip_prefix("remote:") {
+                let client = ControlPlaneClient::new(st.control_plane_url.clone());
+                client
+                    .resolve_remote_task(remote_tid, approved)
+                    .map_err(|e| e.to_string())?;
+                if let Ok(snap) = client.fetch_sse_snapshot() {
+                    st.last_remote_sync = Some(snap);
+                }
+                format!(
+                    "Remote task {remote_tid} {} via control plane",
+                    if approved { "APPROVED" } else { "DENIED" }
+                )
+            } else {
+                st.mc
+                    .resolve_action(key, approved)
+                    .map_err(|e| e.to_string())?;
+                format!(
+                    "Local task {key} {} & appended to SHA-256 chain",
+                    if approved { "APPROVED" } else { "DENIED" }
+                )
+            }
         } else {
             match action_id {
                 "sync-server" => {

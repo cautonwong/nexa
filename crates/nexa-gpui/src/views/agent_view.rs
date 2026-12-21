@@ -76,7 +76,7 @@ pub fn render(
                 .font_family("Consolas")
                 .text_xs()
                 .text_color(rgb(p.subtle))
-                .child("Control Plane: http://127.0.0.1:8787 · SQLite WAL"),
+                .child("Control Plane · SQLite WAL"),
         );
 
     // Left/Center: Live Approval & Audit Event Stream
@@ -187,8 +187,11 @@ pub fn render(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.emerald))
                                 .child("批准执行");
+                            let approve_key = row.key.clone();
                             if let Some(cb) = on_app {
-                                btn_ok = btn_ok.on_click(move |_, w, cx| cb("review-pending".into(), w, cx));
+                                btn_ok = btn_ok.on_click(move |_, w, cx| {
+                                    cb(format!("approve:{approve_key}"), w, cx)
+                                });
                             }
                             let mut btn_no = div()
                                 .id(SharedString::from(format!("agent-deny-{idx}")))
@@ -203,8 +206,11 @@ pub fn render(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.red))
                                 .child("拒绝");
+                            let deny_key = row.key.clone();
                             if let Some(cb) = on_den {
-                                btn_no = btn_no.on_click(move |_, w, cx| cb("test-phishing".into(), w, cx));
+                                btn_no = btn_no.on_click(move |_, w, cx| {
+                                    cb(format!("deny:{deny_key}"), w, cx)
+                                });
                             }
                             act_row = act_row.child(btn_ok).child(btn_no);
                             act_row.into_any_element()
