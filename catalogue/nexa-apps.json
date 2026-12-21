@@ -116,6 +116,20 @@
         "sqlite-wal"
       ],
       "requires_mcp_consent": false
+    },
+    {
+      "id": "nexa-autoforge",
+      "kind": "app",
+      "title": "Nexa AutoForge Hardware-in-the-Loop Command Shell",
+      "version": "18.0.0",
+      "archetype": "ai-workspace",
+      "protocols": [
+        "websocket-events",
+        "hil-serial",
+        "scpi-psu",
+        "ed25519-evidence"
+      ],
+      "requires_mcp_consent": true
     }
   ]
 }

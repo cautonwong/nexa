@@ -1,6 +1,8 @@
 //! Local hardware bridge daemon for M3-PR1: Serial / PSU / HIL traits,
 //! deterministic `SimHilDriver`, reserved physical backends, and Ed25519-signed evidence envelopes.
 
+#![cfg_attr(not(test), allow(dead_code))]
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

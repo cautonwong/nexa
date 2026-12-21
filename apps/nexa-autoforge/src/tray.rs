@@ -1,6 +1,8 @@
 //! System tray strong-reminder badge & quick-approval state machine.
 //! Subscribes to `/api/v1/ws/events` event payloads and enforces frozen 5-role RBAC.
 
+#![cfg_attr(not(test), allow(dead_code))]
+
 use serde::{Deserialize, Serialize};
 
 use crate::ed25519_rfc8032::{b64_encode, Ed25519Keypair};

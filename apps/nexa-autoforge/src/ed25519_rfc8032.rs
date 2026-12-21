@@ -1,6 +1,8 @@
 //! Minimal pure-Rust RFC 8032 Ed25519 signer/verifier backed by workspace `sha2`.
 //! Private seed is redacted in `Debug` output and never logged.
 
+#![cfg_attr(not(test), allow(dead_code))]
+
 use sha2::{Digest, Sha256, Sha512};
 use std::fmt;
 

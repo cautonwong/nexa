@@ -17,3 +17,4 @@
 | Resilient `.bak` Settings Store & Forward-Schema Guard | implemented | `crates/nexa-settings/src/persistence.rs`, `crates/nexa-os/src/settings_fs.rs` — `cargo test -p nexa-settings -p nexa-os` |
 | Formal TLA+ Safety Specifications | implemented | `formal/MeterWriteGate.tla`, `formal/McpTrifectaGate.tla`, `docs/formal-mapping.md` — TLC model checking |
 | Ultra-Low-RAM Zero-WebView Mail, Calendar & Contacts (`nexa-mail`) | implemented | `apps/nexa-mail/src/main.rs`, `apps/nexa-mail/src/mime.rs`, `apps/nexa-mail/src/html_render.rs`, `apps/nexa-mail/src/protocols.rs`, `apps/nexa-mail/src/store.rs` — `cargo test -p nexa-mail` |
+| AutoForge Tray Strong-Reminder, RBAC Quick Approval & Signed HIL Evidence (`nexa-autoforge`) | implemented | `apps/nexa-autoforge/src/tray.rs`, `apps/nexa-autoforge/src/hil_bridge.rs`, `apps/nexa-autoforge/src/ed25519_rfc8032.rs`, `apps/nexa-autoforge/src/protocol.rs` — `cargo test -p nexa-autoforge` |
