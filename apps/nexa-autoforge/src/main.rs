@@ -1,7 +1,22 @@
+#![allow(dead_code)]
+
+mod bot_foundry;
+mod catalog;
+mod cli;
+mod connector;
 mod ed25519_rfc8032;
+mod edge;
+mod enterprise;
+mod event_stream;
 mod hil_bridge;
+mod meta_forge;
+mod org;
 mod protocol;
 mod tray;
+#[cfg(feature = "gpui-host")]
+mod view;
+mod view_model;
+mod workspace;
 
 use std::env;
 
@@ -128,6 +143,19 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if matches!(
+        args.first().map(String::as_str),
+        Some("events" | "connector" | "catalog" | "org" | "process")
+    ) {
+        match cli::run(&args) {
+            Ok(code) => std::process::exit(code),
+            Err(msg) => {
+                eprintln!("{msg}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     if args.iter().any(|a| a == "--headless") {
         if args.iter().any(|a| a == "--sim-hil-evidence") {
             let mut daemon = HilBridgeDaemon::new(SimHilDriver::new(SimHilConfig::default()));
@@ -149,12 +177,26 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let app = NexaAppBuilder::new(
+    let state_path = arg_value(&args, "--state").map(std::path::PathBuf::from);
+    let workspace = std::sync::Arc::new(std::sync::Mutex::new(
+        workspace::AutoForgeWorkspace::open_or_seed(&control_plane_url, state_path)?,
+    ));
+    let builder = NexaAppBuilder::new(
         "com.nexa.autoforge",
         "Nexa AutoForge Command Shell",
         AppArchetype::AiWorkspace,
-    )
-    .with_live_data(build_shell_data(&control_plane_url, &sample))
-    .build()?;
+    );
+    #[cfg(feature = "gpui-host")]
+    let builder = builder.with_custom_root(view::custom_root(std::sync::Arc::clone(&workspace)));
+    #[cfg(not(feature = "gpui-host"))]
+    let builder = builder.with_live_data(build_shell_data(&control_plane_url, &sample));
+    let _ = &workspace;
+    let app = builder.build()?;
     app.run()
+}
+
+fn arg_value(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1).cloned())
 }

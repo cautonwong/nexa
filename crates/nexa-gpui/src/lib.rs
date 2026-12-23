@@ -41,9 +41,13 @@ pub use verify::{LayoutAudit, LayoutViolation, ParityReport, PixelParityOracle, 
 #[cfg(feature = "gpui-host")]
 mod archetypes;
 #[cfg(feature = "gpui-host")]
+mod custom_root;
+#[cfg(feature = "gpui-host")]
 mod views;
 #[cfg(feature = "gpui-host")]
 mod mail_view;
+#[cfg(feature = "gpui-host")]
+pub use custom_root::{CustomRootBuilder, CustomRootView};
 
 use std::sync::Arc;
 
@@ -544,6 +548,10 @@ pub struct HostLaunchConfig {
     pub height_px: f32,
     pub live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
     pub live_action_handler: Option<LiveActionHandler>,
+    /// Optional app-owned root view. When set, the host skips `LiveShellData` entirely
+    /// and renders this view as the whole window content.
+    #[cfg(feature = "gpui-host")]
+    pub custom_root: Option<CustomRootView>,
 }
 
 impl HostLaunchConfig {
@@ -566,7 +574,15 @@ impl HostLaunchConfig {
             height_px: 800.0,
             live_data: None,
             live_action_handler: None,
+            #[cfg(feature = "gpui-host")]
+            custom_root: None,
         }
+    }
+
+    #[cfg(feature = "gpui-host")]
+    pub fn with_custom_root(mut self, root: CustomRootView) -> Self {
+        self.custom_root = Some(root);
+        self
     }
 }
 
@@ -576,6 +592,30 @@ impl HostLaunchConfig {
 pub fn launch_desktop_host(config: HostLaunchConfig) -> anyhow::Result<()> {
     extern crate gpui_kit as gpui;
     use std::rc::Rc;
+
+    if let Some(custom_root) = config.custom_root.clone() {
+        let app_title = config.title.clone();
+        gpui_kit::application()
+            .with_assets(gpui_kit::assets::Assets)
+            .run(move |cx| {
+                gpui_kit::init(cx);
+                Theme::change(ThemeMode::Dark, None, cx);
+                let options = WindowOptions {
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(app_title.clone().into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                let root = custom_root.clone();
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    let view = root.build(window, cx);
+                    cx.new(|_| custom_root::CustomRootHost { view })
+                })
+                .detach_and_log_err(cx);
+            });
+        return Ok(());
+    }
     use std::time::Instant;
 
     use std::time::Duration;
