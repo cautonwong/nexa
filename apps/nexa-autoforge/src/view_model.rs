@@ -1,33 +1,56 @@
-//! Pure, GPU-free view model for the bespoke AutoForge cockpit. Builds row lists
-//! for the left org tree, center connectors/events/org panes, and the right
-//! inspector directly from the workspace state, with no `LiveShellData` involved.
+//! Pure, GPU-free view model for the bespoke AutoForge Orca x n8n cockpit.
+//! Builds row lists for the left org/company tree, center 5-tab workbench,
+//! and right contextual inspector directly from `AutoForgeWorkspace`.
+
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bot_foundry::BotCertification;
+use crate::bot_foundry::{BotCertification, BotKind};
+use crate::edge::EdgeEvidenceStatus;
 use crate::event_stream::StreamEvent;
 use crate::org::{OrgChart, OrgUnit, OrgUnitKind};
+use crate::protocol::ControlPlaneEventKind;
 use crate::workspace::AutoForgeWorkspace;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CockpitTab {
+    CommandDeck,
     Organization,
+    BotFoundry,
     Connectors,
+    ConfigStudio,
     EventStream,
+    AlertsAndEdge,
 }
 
 impl CockpitTab {
+    pub const ALL: [Self; 7] = [
+        Self::CommandDeck,
+        Self::Organization,
+        Self::BotFoundry,
+        Self::Connectors,
+        Self::ConfigStudio,
+        Self::EventStream,
+        Self::AlertsAndEdge,
+    ];
+
     pub fn label(&self) -> &'static str {
         match self {
+            Self::CommandDeck => "Command Deck",
             Self::Organization => "Organization",
+            Self::BotFoundry => "Bot Foundry",
             Self::Connectors => "Connectors",
+            Self::ConfigStudio => "Config Studio",
             Self::EventStream => "Event Stream",
+            Self::AlertsAndEdge => "Alerts & Edge",
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrgTreeRow {
+    pub unit_id: String,
     pub depth: u8,
     pub label: String,
     pub badge: String,
@@ -43,6 +66,7 @@ pub struct ConnectorRow {
     pub endpoint: String,
     pub enabled: bool,
     pub feeds_position: Option<String>,
+    pub credential_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +78,7 @@ pub struct EventRow {
     pub occurred_at: String,
     pub route: String,
     pub hash_short: String,
+    pub payload_preview: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +88,58 @@ pub struct PositionRow {
     pub unit_name: String,
     pub role_id: String,
     pub assigned_bot: Option<String>,
+    pub driver_badge: Option<String>,
     pub duties: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotRow {
+    pub bot_id: String,
+    pub display_name: String,
+    pub kind: String,
+    pub domain: String,
+    pub version: String,
+    pub generation: u32,
+    pub parent_bot_id: Option<String>,
+    pub driver_badge: String,
+    pub model: String,
+    pub endpoint: String,
+    pub classification: String,
+    pub write_scope: String,
+    pub cert_badge: String,
+    pub certified: bool,
+    pub legal_guard: bool,
+    pub skills_summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlertRow {
+    pub event_id: String,
+    pub gate_id: String,
+    pub kind: String,
+    pub title: String,
+    pub timestamp_utc: String,
+    pub is_p0: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeEvidenceRow {
+    pub evidence_id: String,
+    pub adapter_id: String,
+    pub enterprise_id: String,
+    pub summary: String,
+    pub status: String,
+    pub sig_verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectorPanelData {
+    pub title: String,
+    pub subtitle: String,
+    pub badge: String,
+    pub badge_tone: String,
+    pub fields: Vec<(String, String)>,
+    pub recent_logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,22 +148,32 @@ pub struct CockpitKpis {
     pub departments: usize,
     pub positions: usize,
     pub staffed: usize,
+    pub bots_certified: usize,
+    pub bots_total: usize,
     pub connectors_enabled: usize,
     pub connectors_total: usize,
     pub events: usize,
     pub chain_valid: bool,
     pub alerts: usize,
+    pub kill_switch_active: bool,
 }
 
 pub struct CockpitView {
     pub active_company: String,
+    pub active_company_name: String,
     pub company_options: Vec<String>,
+    pub state_path_label: String,
     pub tab: CockpitTab,
+    pub selected_idx: usize,
     pub kpis: CockpitKpis,
     pub org_tree: Vec<OrgTreeRow>,
+    pub positions: Vec<PositionRow>,
+    pub bots: Vec<BotRow>,
     pub connectors: Vec<ConnectorRow>,
     pub events: Vec<EventRow>,
-    pub positions: Vec<PositionRow>,
+    pub alerts: Vec<AlertRow>,
+    pub edge_evidences: Vec<EdgeEvidenceRow>,
+    pub inspector: InspectorPanelData,
 }
 
 pub fn unit_depth(chart: &OrgChart, unit: &OrgUnit) -> u8 {
@@ -105,30 +191,68 @@ pub fn unit_depth(chart: &OrgChart, unit: &OrgUnit) -> u8 {
     depth
 }
 
+/// Builds a true DFS pre-order org tree so child teams always sit directly under their parent.
 pub fn build_org_tree(chart: &OrgChart) -> Vec<OrgTreeRow> {
-    let mut rows: Vec<(u8, &OrgUnit)> = chart
-        .units
-        .iter()
-        .map(|u| (unit_depth(chart, u), u))
-        .collect();
-    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.unit_id.cmp(&b.1.unit_id)));
-    let mut out = Vec::new();
-    for (depth, unit) in rows {
+    fn push_unit(
+        chart: &OrgChart,
+        unit: &OrgUnit,
+        depth: u8,
+        visited: &mut BTreeSet<String>,
+        out: &mut Vec<OrgTreeRow>,
+    ) {
+        if !visited.insert(unit.unit_id.clone()) {
+            return;
+        }
         let seats = chart.positions_in_unit(&unit.unit_id);
         let staffed = seats
             .iter()
             .filter(|p| chart.assigned_bot(&p.position_id).is_some())
             .count();
         let badge = match unit.kind {
-            OrgUnitKind::Holding | OrgUnitKind::Company => format!("{}/{} seats", staffed, seats.len()),
+            OrgUnitKind::Holding | OrgUnitKind::Company => {
+                format!("{}/{} seats", staffed, seats.len())
+            }
             OrgUnitKind::Department | OrgUnitKind::Team => format!("{}/{}", staffed, seats.len()),
         };
         out.push(OrgTreeRow {
+            unit_id: unit.unit_id.clone(),
             depth: depth.min(4),
             label: unit.name.clone(),
             badge,
             muted: unit.kind != OrgUnitKind::Company,
         });
+        let mut children: Vec<&OrgUnit> = chart
+            .units
+            .iter()
+            .filter(|u| u.parent_unit_id.as_deref() == Some(unit.unit_id.as_str()))
+            .collect();
+        children.sort_by(|a, b| a.unit_id.cmp(&b.unit_id));
+        for child in children {
+            push_unit(chart, child, depth.saturating_add(1), visited, out);
+        }
+    }
+
+    let mut roots: Vec<&OrgUnit> = chart
+        .units
+        .iter()
+        .filter(|u| {
+            u.parent_unit_id
+                .as_deref()
+                .and_then(|pid| chart.unit(pid))
+                .is_none()
+        })
+        .collect();
+    roots.sort_by(|a, b| a.unit_id.cmp(&b.unit_id));
+
+    let mut visited = BTreeSet::new();
+    let mut out = Vec::new();
+    for root in roots {
+        push_unit(chart, root, 0, &mut visited, &mut out);
+    }
+    for unit in &chart.units {
+        if !visited.contains(&unit.unit_id) {
+            push_unit(chart, unit, 0, &mut visited, &mut out);
+        }
     }
     out
 }
@@ -143,6 +267,8 @@ pub fn event_route_label(ev: &StreamEvent) -> String {
 }
 
 pub fn event_row(ev: &StreamEvent) -> EventRow {
+    let payload_str = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "{}".into());
+    let payload_preview: String = payload_str.chars().take(120).collect();
     EventRow {
         seq: ev.seq,
         event_id: ev.event_id.clone(),
@@ -151,10 +277,16 @@ pub fn event_row(ev: &StreamEvent) -> EventRow {
         occurred_at: ev.occurred_at.clone(),
         route: event_route_label(ev),
         hash_short: ev.entry_hash.chars().take(10).collect(),
+        payload_preview,
     }
 }
 
-pub fn build_cockpit(ws: &AutoForgeWorkspace, company: Option<&str>, tab: CockpitTab) -> CockpitView {
+pub fn build_cockpit(
+    ws: &AutoForgeWorkspace,
+    company: Option<&str>,
+    tab: CockpitTab,
+    selected_idx: usize,
+) -> CockpitView {
     let company_options: Vec<String> = ws
         .state
         .enterprises
@@ -167,6 +299,17 @@ pub fn build_cockpit(ws: &AutoForgeWorkspace, company: Option<&str>, tab: Cockpi
         .or_else(|| ws.active_enterprise().map(|e| e.enterprise_id.clone()))
         .or_else(|| company_options.first().cloned())
         .unwrap_or_default();
+    let active_ent = ws
+        .state
+        .enterprises
+        .iter()
+        .find(|e| e.enterprise_id == active_company);
+    let active_company_name = active_ent
+        .map(|e| e.name.clone())
+        .unwrap_or_else(|| active_company.clone());
+    let kill_switch_active = active_ent
+        .map(|e| e.governance.kill_switch_active)
+        .unwrap_or(false);
 
     let chart = ws.state.org_charts.get(&active_company);
     let org_tree = chart.map(build_org_tree).unwrap_or_default();
@@ -174,20 +317,67 @@ pub fn build_cockpit(ws: &AutoForgeWorkspace, company: Option<&str>, tab: Cockpi
         .map(|c| {
             c.positions
                 .iter()
-                .map(|p| PositionRow {
-                    position_id: p.position_id.clone(),
-                    title: p.title.clone(),
-                    unit_name: c
-                        .unit(&p.unit_id)
-                        .map(|u| u.name.clone())
-                        .unwrap_or_else(|| p.unit_id.clone()),
-                    role_id: p.role_id.clone(),
-                    assigned_bot: c.assigned_bot(&p.position_id).map(str::to_string),
-                    duties: p.duty_ids.len(),
+                .map(|p| {
+                    let assigned_bot = c.assigned_bot(&p.position_id).map(str::to_string);
+                    let driver_badge = assigned_bot
+                        .as_deref()
+                        .and_then(|id| ws.state.foundry.get(id))
+                        .map(|b| b.runtime.driver.short_badge().to_string());
+                    PositionRow {
+                        position_id: p.position_id.clone(),
+                        title: p.title.clone(),
+                        unit_name: c
+                            .unit(&p.unit_id)
+                            .map(|u| u.name.clone())
+                            .unwrap_or_else(|| p.unit_id.clone()),
+                        role_id: p.role_id.clone(),
+                        assigned_bot,
+                        driver_badge,
+                        duties: p.duty_ids.len(),
+                    }
                 })
                 .collect()
         })
         .unwrap_or_default();
+
+    let bots: Vec<BotRow> = ws
+        .state
+        .foundry
+        .list()
+        .into_iter()
+        .map(|b| BotRow {
+            bot_id: b.bot_id.clone(),
+            display_name: b.display_name.clone(),
+            kind: match b.kind {
+                BotKind::Worker => "WORKER",
+                BotKind::MetaDesigner => "META_DESIGNER",
+                BotKind::MetaTrainer => "META_TRAINER",
+            }
+            .into(),
+            domain: b.domain.clone(),
+            version: b.version.clone(),
+            generation: b.generation,
+            parent_bot_id: b.parent_bot_id.clone(),
+            driver_badge: b.runtime.driver.short_badge().into(),
+            model: b.runtime.model.clone(),
+            endpoint: format!("{:?}", b.runtime.endpoint),
+            classification: format!("{:?}", b.max_data_classification),
+            write_scope: if b.write_allowlist.is_empty() {
+                "read-only".into()
+            } else {
+                b.write_allowlist.join(", ")
+            },
+            cert_badge: cert_label(&b.certification),
+            certified: matches!(b.certification, BotCertification::CertifiedActive { .. }),
+            legal_guard: b.named_legal_signoff_required,
+            skills_summary: b
+                .skills
+                .iter()
+                .map(|s| format!("{}({:.0}%)", s.skill_id, f64::from(s.proficiency_bps) / 100.0))
+                .collect::<Vec<_>>()
+                .join(", "),
+        })
+        .collect();
 
     let connectors: Vec<ConnectorRow> = ws
         .state
@@ -202,6 +392,7 @@ pub fn build_cockpit(ws: &AutoForgeWorkspace, company: Option<&str>, tab: Cockpi
             endpoint: c.endpoint.clone(),
             enabled: c.enabled,
             feeds_position: c.feeds_position.clone(),
+            credential_ref: c.credential_ref.clone(),
         })
         .collect();
 
@@ -213,6 +404,40 @@ pub fn build_cockpit(ws: &AutoForgeWorkspace, company: Option<&str>, tab: Cockpi
         .rev()
         .take(200)
         .map(event_row)
+        .collect();
+
+    let alerts: Vec<AlertRow> = ws
+        .notifier
+        .pending_events()
+        .iter()
+        .map(|ev| AlertRow {
+            event_id: ev.event_id.clone(),
+            gate_id: ev.gate_id.clone(),
+            kind: format!("{:?}", ev.kind),
+            title: ev.title.clone(),
+            timestamp_utc: ev.timestamp_utc.clone(),
+            is_p0: ev.kind == ControlPlaneEventKind::P0SecurityAlert,
+        })
+        .collect();
+
+    let edge_evidences: Vec<EdgeEvidenceRow> = ws
+        .state
+        .edge_evidences
+        .iter()
+        .rev()
+        .take(20)
+        .map(|e| EdgeEvidenceRow {
+            evidence_id: e.evidence_id.clone(),
+            adapter_id: e.adapter_id.clone(),
+            enterprise_id: e.enterprise_id.clone(),
+            summary: e.summary.clone(),
+            status: match e.status {
+                EdgeEvidenceStatus::Verified => "VERIFIED",
+                EdgeEvidenceStatus::Failed => "FAILED",
+            }
+            .into(),
+            sig_verified: e.verify_signature(),
+        })
         .collect();
 
     let company_count = ws.state.enterprises.len();
@@ -235,28 +460,222 @@ pub fn build_cockpit(ws: &AutoForgeWorkspace, company: Option<&str>, tab: Cockpi
         .values()
         .map(|c| c.assignments.len())
         .sum::<usize>();
-    let certified = ws.state.foundry.count_certified();
-    let _ = certified;
+    let bots_certified = ws.state.foundry.count_certified();
+    let bots_total = bots.len();
+    let state_path_label = ws
+        .state_path
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "ephemeral (memory-only)".into());
+
+    let recent_logs: Vec<String> = ws.logs.iter().rev().take(6).cloned().collect();
+    let inspector = build_inspector(
+        tab,
+        selected_idx,
+        &positions,
+        &bots,
+        &connectors,
+        &events,
+        &alerts,
+        &edge_evidences,
+        &active_company_name,
+        recent_logs,
+    );
 
     CockpitView {
         active_company,
+        active_company_name,
         company_options,
+        state_path_label,
         tab,
+        selected_idx,
         kpis: CockpitKpis {
             companies: company_count,
             departments: department_count,
             positions: total_positions,
             staffed,
+            bots_certified,
+            bots_total,
             connectors_enabled: connectors.iter().filter(|c| c.enabled).count(),
             connectors_total: connectors.len(),
             events: ws.state.stream.events().len(),
             chain_valid: ws.state.stream.verify_chain().is_ok(),
-            alerts: ws.notifier.badge_state().unread_count,
+            alerts: alerts.len(),
+            kill_switch_active,
         },
         org_tree,
+        positions,
+        bots,
         connectors,
         events,
-        positions,
+        alerts,
+        edge_evidences,
+        inspector,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_inspector(
+    tab: CockpitTab,
+    selected_idx: usize,
+    positions: &[PositionRow],
+    bots: &[BotRow],
+    connectors: &[ConnectorRow],
+    events: &[EventRow],
+    alerts: &[AlertRow],
+    edge_evidences: &[EdgeEvidenceRow],
+    company_name: &str,
+    recent_logs: Vec<String>,
+) -> InspectorPanelData {
+    match tab {
+        CockpitTab::CommandDeck | CockpitTab::Organization | CockpitTab::ConfigStudio => {
+            if let Some(pos) = positions.get(selected_idx).or_else(|| positions.first()) {
+                let mut fields = vec![
+                    ("Position ID".into(), pos.position_id.clone()),
+                    ("Unit".into(), pos.unit_name.clone()),
+                    ("Role Contract".into(), pos.role_id.clone()),
+                    ("Duties".into(), pos.duties.to_string()),
+                    (
+                        "Assigned Bot".into(),
+                        pos.assigned_bot
+                            .clone()
+                            .unwrap_or_else(|| "UNSTAFFED".into()),
+                    ),
+                ];
+                if let Some(bot_id) = &pos.assigned_bot
+                    && let Some(bot) = bots.iter().find(|b| &b.bot_id == bot_id)
+                {
+                    fields.push(("Runtime".into(), format!("{} / {}", bot.driver_badge, bot.model)));
+                    fields.push(("Endpoint".into(), bot.endpoint.clone()));
+                    fields.push(("Classification".into(), bot.classification.clone()));
+                    fields.push(("Write Scope".into(), bot.write_scope.clone()));
+                    fields.push(("Certification".into(), bot.cert_badge.clone()));
+                }
+                InspectorPanelData {
+                    title: pos.title.clone(),
+                    subtitle: format!("{company_name} · Role Containment Contract"),
+                    badge: pos
+                        .driver_badge
+                        .clone()
+                        .unwrap_or_else(|| "OPEN SEAT".into()),
+                    badge_tone: if pos.assigned_bot.is_some() { "ok" } else { "warn" }.into(),
+                    fields,
+                    recent_logs,
+                }
+            } else {
+                empty_inspector(company_name, "No positions in active company", recent_logs)
+            }
+        }
+        CockpitTab::BotFoundry => {
+            if let Some(bot) = bots.get(selected_idx).or_else(|| bots.first()) {
+                InspectorPanelData {
+                    title: bot.display_name.clone(),
+                    subtitle: format!("{} · v{} · gen {}", bot.bot_id, bot.version, bot.generation),
+                    badge: bot.cert_badge.clone(),
+                    badge_tone: if bot.certified { "ok" } else { "warn" }.into(),
+                    fields: vec![
+                        ("Kind".into(), bot.kind.clone()),
+                        ("Domain".into(), bot.domain.clone()),
+                        ("Parent Lineage".into(), bot.parent_bot_id.clone().unwrap_or_else(|| "root".into())),
+                        ("Runtime".into(), format!("{} ({})", bot.driver_badge, bot.model)),
+                        ("Endpoint Policy".into(), bot.endpoint.clone()),
+                        ("Data Class".into(), bot.classification.clone()),
+                        ("Write Allowlist".into(), bot.write_scope.clone()),
+                        ("Legal Guard".into(), if bot.legal_guard { "REQUIRED" } else { "standard" }.into()),
+                        ("Skills".into(), bot.skills_summary.clone()),
+                    ],
+                    recent_logs,
+                }
+            } else {
+                empty_inspector(company_name, "Bot Foundry is empty", recent_logs)
+            }
+        }
+        CockpitTab::Connectors => {
+            if let Some(c) = connectors.get(selected_idx).or_else(|| connectors.first()) {
+                InspectorPanelData {
+                    title: c.name.clone(),
+                    subtitle: format!("{} · {}", c.connector_id, c.kind),
+                    badge: if c.enabled { "ENABLED" } else { "DISABLED" }.into(),
+                    badge_tone: if c.enabled { "ok" } else { "warn" }.into(),
+                    fields: vec![
+                        ("Direction".into(), c.direction.clone()),
+                        ("Endpoint".into(), c.endpoint.clone()),
+                        (
+                            "Feeds Position".into(),
+                            c.feeds_position.clone().unwrap_or_else(|| "none".into()),
+                        ),
+                        (
+                            "Credential Ref".into(),
+                            c.credential_ref.clone().unwrap_or_else(|| "none (local)".into()),
+                        ),
+                    ],
+                    recent_logs,
+                }
+            } else {
+                empty_inspector(company_name, "No connectors configured", recent_logs)
+            }
+        }
+        CockpitTab::EventStream => {
+            if let Some(ev) = events.get(selected_idx).or_else(|| events.first()) {
+                InspectorPanelData {
+                    title: format!("#{:03} {}", ev.seq, ev.kind),
+                    subtitle: ev.event_id.clone(),
+                    badge: ev.route.clone(),
+                    badge_tone: "neutral".into(),
+                    fields: vec![
+                        ("Source".into(), ev.source.clone()),
+                        ("Occurred At".into(), ev.occurred_at.clone()),
+                        ("Hash Prefix".into(), ev.hash_short.clone()),
+                        ("Payload".into(), ev.payload_preview.clone()),
+                    ],
+                    recent_logs,
+                }
+            } else {
+                empty_inspector(company_name, "Event stream is empty", recent_logs)
+            }
+        }
+        CockpitTab::AlertsAndEdge => {
+            if let Some(al) = alerts.get(selected_idx).or_else(|| alerts.first()) {
+                InspectorPanelData {
+                    title: al.title.clone(),
+                    subtitle: format!("{} · {}", al.event_id, al.gate_id),
+                    badge: if al.is_p0 { "P0 CRITICAL" } else { "SIGNOFF" }.into(),
+                    badge_tone: if al.is_p0 { "danger" } else { "warn" }.into(),
+                    fields: vec![
+                        ("Alert Kind".into(), al.kind.clone()),
+                        ("Gate".into(), al.gate_id.clone()),
+                        ("Timestamp".into(), al.timestamp_utc.clone()),
+                        ("Edge Evidences".into(), edge_evidences.len().to_string()),
+                    ],
+                    recent_logs,
+                }
+            } else if let Some(ev) = edge_evidences.first() {
+                InspectorPanelData {
+                    title: ev.evidence_id.clone(),
+                    subtitle: format!("{} · {}", ev.adapter_id, ev.enterprise_id),
+                    badge: ev.status.clone(),
+                    badge_tone: if ev.sig_verified { "ok" } else { "danger" }.into(),
+                    fields: vec![
+                        ("Summary".into(), ev.summary.clone()),
+                        ("Ed25519 Verify".into(), if ev.sig_verified { "VALID" } else { "INVALID" }.into()),
+                    ],
+                    recent_logs,
+                }
+            } else {
+                empty_inspector(company_name, "All alerts cleared · Edge idle", recent_logs)
+            }
+        }
+    }
+}
+
+fn empty_inspector(title: &str, subtitle: &str, recent_logs: Vec<String>) -> InspectorPanelData {
+    InspectorPanelData {
+        title: title.into(),
+        subtitle: subtitle.into(),
+        badge: "READY".into(),
+        badge_tone: "neutral".into(),
+        fields: vec![],
+        recent_logs,
     }
 }
 
@@ -291,16 +710,18 @@ mod tests {
     }
 
     #[test]
-    fn cockpit_view_model_surfaces_org_connectors_and_events() {
+    fn cockpit_view_model_surfaces_all_five_tabs_and_inspector() {
         let ws = seeded_workspace();
-        let vm = build_cockpit(&ws, Some("nordic-dtc-brand"), CockpitTab::EventStream);
+        let vm = build_cockpit(&ws, Some("nordic-dtc-brand"), CockpitTab::BotFoundry, 0);
         assert_eq!(vm.active_company, "nordic-dtc-brand");
         assert!(vm.company_options.len() >= 3);
         assert!(!vm.org_tree.is_empty());
+        assert!(!vm.bots.is_empty());
         assert!(vm.connectors.len() >= 2);
         assert!(!vm.events.is_empty());
+        assert!(!vm.alerts.is_empty());
         assert!(vm.kpis.chain_valid);
-        assert_eq!(vm.kpis.companies, ws.state.enterprises.len());
+        assert!(!vm.inspector.fields.is_empty());
         assert!(vm.positions.iter().any(|p| p.position_id == "slot-merch-scout"));
     }
 
@@ -327,7 +748,7 @@ mod tests {
             )
             .unwrap()
             .expect("accepted");
-        let vm = build_cockpit(&ws, None, CockpitTab::Connectors);
+        let vm = build_cockpit(&ws, None, CockpitTab::EventStream, 0);
         assert_eq!(vm.events.len(), before + 1);
         let row = vm
             .events
@@ -337,6 +758,24 @@ mod tests {
         assert_eq!(row.route, "→ slot-merch-scout");
         assert_eq!(row.kind, "mail.received");
         assert_eq!(row.source, "connector:inbox");
+    }
+
+    #[test]
+    fn build_org_tree_uses_dfs_so_children_stay_under_their_parent() {
+        let chart = OrgChart {
+            units: vec![
+                OrgUnit { unit_id: "co".into(), name: "Acme".into(), kind: OrgUnitKind::Company, parent_unit_id: None, headcount_cap: 16 },
+                OrgUnit { unit_id: "dept-a".into(), name: "Dept A".into(), kind: OrgUnitKind::Department, parent_unit_id: Some("co".into()), headcount_cap: 8 },
+                OrgUnit { unit_id: "dept-b".into(), name: "Dept B".into(), kind: OrgUnitKind::Department, parent_unit_id: Some("co".into()), headcount_cap: 8 },
+                OrgUnit { unit_id: "team-a1".into(), name: "Team A1".into(), kind: OrgUnitKind::Team, parent_unit_id: Some("dept-a".into()), headcount_cap: 4 },
+                OrgUnit { unit_id: "team-b1".into(), name: "Team B1".into(), kind: OrgUnitKind::Team, parent_unit_id: Some("dept-b".into()), headcount_cap: 4 },
+            ],
+            positions: vec![],
+            assignments: std::collections::BTreeMap::new(),
+        };
+        let tree = build_org_tree(&chart);
+        let ids: Vec<&str> = tree.iter().map(|r| r.unit_id.as_str()).collect();
+        assert_eq!(ids, vec!["co", "dept-a", "team-a1", "dept-b", "team-b1"]);
     }
 
     #[test]

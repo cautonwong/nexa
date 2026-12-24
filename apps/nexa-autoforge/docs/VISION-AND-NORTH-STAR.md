@@ -76,6 +76,23 @@
 | **右侧上下文抽屉** | 当前任务详情 / PR 面板 | **员工基因检查器 + 引擎/模型热切换器 + 谱系树 + Eval 赛马对比 + 一键签核/克隆/特训/发证** |
 | **底部抽屉 & 托盘** | 折叠终端 / 日志输出 | **全局事件流 + 边缘适配器取证终端 + 系统托盘 P0 强提醒与快捷签核** |
 
-### 4.3 GPUI 高仿 Orca 界面的两阶段落地路径
-1. **Phase 1（当前已落地底座）**：在 `nexa_sdk::gpui_host::LiveShellData` 标准壳内打通完整的多企业切换、Bot Foundry（Create/Clone/Customize + 任意 Agent/模型绑定）、MetaDesigner/MetaTrainer/3x 赛马、董事长 Ed25519 签核、打回反馈训练闭环、Kill-Switch 与可插拔边缘适配器。
-2. **Phase 2（像素级高仿 Orca 原生定制视图）**：参考同仓 Tier-2 视图扩展模式，新增独立 GPUI 定制视图，落地真正的 **Orca 式多窗分屏并行 Agent 终端（PTY/流式日志）、左侧企业-Bot 树状呼吸灯侧栏、侧边并排 Diff 内联批注（直连训练反馈队列）与可视化流程槽位拖拽装配**。
+### 4.3 混合网状拓扑：7×24 云端无人值守 + 分布式异构员工 + 本地主权驾驶舱
+
+本地 PC 存在关机/离线的常态，且不同岗位员工天然分布在不同机器与运行形态上。AutoForge 采用 **「Cloud Hub + Distributed Workers + Local Sovereign Console」** 三元混合架构，统一以带签名与幂等键的 `InboundEvent` / `Artifact Handoff Envelope` 协同：
+
+1. **云端无人值守控制面（7×24 Cloud Hub）**：本地关机后继续执行定时调度、接收外部 Webhook/邮件/调研推送、编排云端员工，并缓冲待董事长签核的门禁与 P0 告警；本地桌面端开机即增量同步。
+2. **分布式异构员工节点（Distributed Bot Workers）**：
+   - **云端/网页端异步员工**：如 Gemini 网页版执行的市场调研、竞品跟踪、行业研报等，产出结果通过 Webhook / Google Drive / Git / FileSpool 推送至 AutoForge 入站网关；
+   - **云端常驻沙箱员工**：Docker/服务器上的 7×24 研发、运营、数据监控 Bot；
+   - **多台本地专职 PC 节点**：不同 PC 分别承载 SolidWorks/HIL 烧录台、编译/仿真、本地涉密库与董事长主权驾驶舱。
+3. **本地主权驾驶舱（`apps/nexa-autoforge` GPUI）**：确立为**唯一主力桌面操作台**（正式修订 `ADR-012` 与 `ADR-026 A17`），通过经批准的 `CustomRootView` 独立承载高密度驾驶舱（复用 `nexa-theme` 与 `xtask` 门禁）；Web 端收敛为“移动端轻量审批 + 外部只读看板”。
+
+### 4.4 岗位角色防越权与不扩权自我进化（Role Containment & Bounded Self-Evolution）
+
+1. **岗位角色硬围栏（确定性强制，不靠 Prompt 承诺）**：每个岗位绑定不可在运行期自扩的权限契约（工具白名单、连接器白名单、写路径白名单、`L0/L1/L2` 密级边界）。跨岗只能发送 `Artifact Handoff Envelope`，严禁越俎代庖；任何越权调用当场 `DENY`、写入 SHA-256 审计链并触发 P0 告警。
+2. **不扩权自我进化（Bounded Self-Evolution）**：员工 Bot 每次交付、校验失败或被董事长内联打回后，联合 `MetaTrainer` 产出 Skill Patch / 知识卡 / 校验脚本提案（`EVO_PR`），经历史考场回归验证 + **静态权限 Diff 检查（严禁自我新增工具、扩大写路径、提预算或降密级）**后进入 `EVO_PR_GATE` 由董事长签核晋升，并支持一键回滚。
+
+### 4.5 n8n × Orca 双向借鉴边界
+
+- **借鉴 n8n（流程与外部世界骨架）**：`Trigger → Bot/Verifier → Wait(HITL Gate)` 节点契约、**Pin Data & 单步重放**（钉住真实入参反复特训单个 Bot）、Credential Vault 凭证解耦、可导入导出的 JSON 企业蓝图；**不学**低代码手工连线地狱。
+- **借鉴 Orca（人机协同与多 Agent 驾驶舱）**：左侧呼吸灯状态树（`公司 → 岗位 → Bot` + 引擎徽章）、中央多分屏实时监视与人工接管、并排 Diff 内联批注（直接回流 `GroundingFeedback`）、极致键盘流与 `⌘K`；**不学**无门禁裸奔（`--dangerously-skip-permissions`）与纯 Git Worktree 窄视角。

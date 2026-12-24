@@ -378,10 +378,10 @@ impl EnterpriseInstance {
         validate_staffing(&self.process, &candidate, foundry)?;
         self.staffing = candidate;
 
-        if let Some(pos) = self.process.slots.iter().position(|s| s.slot_id == slot_id) {
-            if let Some(env) = self.envelopes.get_mut(pos) {
-                env.from_role = new_bot_id.to_string();
-            }
+        if let Some(pos) = self.process.slots.iter().position(|s| s.slot_id == slot_id)
+            && let Some(env) = self.envelopes.get_mut(pos)
+        {
+            env.from_role = new_bot_id.to_string();
         }
         Ok(())
     }
@@ -530,14 +530,14 @@ fn validate_staffing(
                 SlotRoleKind::Review | SlotRoleKind::RiskCompliance
             )
         }) {
-            if let Some(review_bot) = staffing.get(&review_slot.slot_id) {
-                if exec_bot == review_bot {
-                    return Err(EnterpriseError::SeparationOfDutiesViolation {
-                        exec_slot: exec_slot.slot_id.clone(),
-                        review_slot: review_slot.slot_id.clone(),
-                        bot_id: exec_bot.clone(),
-                    });
-                }
+            if let Some(review_bot) = staffing.get(&review_slot.slot_id)
+                && exec_bot == review_bot
+            {
+                return Err(EnterpriseError::SeparationOfDutiesViolation {
+                    exec_slot: exec_slot.slot_id.clone(),
+                    review_slot: review_slot.slot_id.clone(),
+                    bot_id: exec_bot.clone(),
+                });
             }
         }
     }

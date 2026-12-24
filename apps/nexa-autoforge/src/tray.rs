@@ -59,6 +59,10 @@ impl TrayNotifier {
         self.pending_events.first().map(|e| e.event_id.clone())
     }
 
+    pub fn pending_events(&self) -> &[ControlPlaneEvent] {
+        &self.pending_events
+    }
+
     pub fn ingest_event(&mut self, event: ControlPlaneEvent) {
         self.pending_events.retain(|e| e.event_id != event.event_id);
         self.pending_events.push(event);

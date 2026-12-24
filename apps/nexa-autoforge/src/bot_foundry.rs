@@ -570,6 +570,10 @@ impl BotFoundry {
         self.bots.get(bot_id)
     }
 
+    pub fn get_mut(&mut self, bot_id: &str) -> Option<&mut BotSpec> {
+        self.bots.get_mut(bot_id)
+    }
+
     pub fn list(&self) -> Vec<&BotSpec> {
         self.bots.values().collect()
     }
@@ -599,10 +603,10 @@ impl BotFoundry {
 }
 
 fn apply_customization(bot: &mut BotSpec, patch: BotCustomization) -> Result<(), FoundryError> {
-    if let Some(name) = patch.display_name {
-        if !name.trim().is_empty() {
-            bot.display_name = name;
-        }
+    if let Some(name) = patch.display_name
+        && !name.trim().is_empty()
+    {
+        bot.display_name = name;
     }
     if !patch.remove_skill_ids.is_empty() {
         bot.skills

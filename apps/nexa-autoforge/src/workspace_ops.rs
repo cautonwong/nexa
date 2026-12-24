@@ -48,19 +48,19 @@ pub fn seed_connectors() -> Result<ConnectorRegistry, anyhow::Error> {
 impl AutoForgeWorkspace {
     /// Seeds workspace catalog, org charts, connectors, and stream when opening a legacy snapshot.
     pub fn hydrate_definition(&mut self) {
-        if self.state.catalog.roles().is_empty() {
-            if let Ok(c) = seed_catalog() {
-                self.state.catalog = c;
-            }
+        if self.state.catalog.roles().is_empty()
+            && let Ok(c) = seed_catalog()
+        {
+            self.state.catalog = c;
         }
         if self.state.org_charts.is_empty() {
             self.state.org_charts =
                 seed_org_charts(&self.state.enterprises, &self.state.catalog, &self.state.foundry);
         }
-        if self.state.connectors.list().is_empty() {
-            if let Ok(reg) = seed_connectors() {
-                self.state.connectors = reg;
-            }
+        if self.state.connectors.list().is_empty()
+            && let Ok(reg) = seed_connectors()
+        {
+            self.state.connectors = reg;
         }
         if self.state.stream.events().is_empty() {
             let _ = self.ingest_external_event(
@@ -121,22 +121,19 @@ impl AutoForgeWorkspace {
                 .stream
                 .route(&event.event_id, EventRouting::Unrouted);
         }
-        match &event.kind {
-            EventKind::GateSignoffRequested => {
-                self.notifier.ingest_event(ControlPlaneEvent {
-                    event_id: event.event_id.clone(),
-                    envelope_id: "env-stream".into(),
-                    gate_id: event
-                        .subject
-                        .gate_id
-                        .clone()
-                        .unwrap_or_else(|| "G0".into()),
-                    kind: ControlPlaneEventKind::PendingGateSignoff,
-                    title: format!("{} event", event.kind.label()),
-                    timestamp_utc: event.occurred_at.clone(),
-                });
-            }
-            _ => {}
+        if event.kind == EventKind::GateSignoffRequested {
+            self.notifier.ingest_event(ControlPlaneEvent {
+                event_id: event.event_id.clone(),
+                envelope_id: "env-stream".into(),
+                gate_id: event
+                    .subject
+                    .gate_id
+                    .clone()
+                    .unwrap_or_else(|| "G0".into()),
+                kind: ControlPlaneEventKind::PendingGateSignoff,
+                title: format!("{} event", event.kind.label()),
+                timestamp_utc: event.occurred_at.clone(),
+            });
         }
         self.push_log(format!(
             "[stream:{label}] {} seq={} route={:?}",

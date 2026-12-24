@@ -71,6 +71,8 @@ pub struct AutoForgeSnapshot {
     pub edge_evidences: Vec<EdgeEvidenceEnvelope>,
     pub next_seq: u64,
     #[serde(default)]
+    pub missions: Vec<crate::mission_engine::MissionRun>,
+    #[serde(default)]
     pub catalog: Catalog,
     #[serde(default)]
     pub org_charts: BTreeMap<String, OrgChart>,
@@ -162,12 +164,58 @@ impl AutoForgeWorkspace {
         self.state.enterprises.get(self.state.active_enterprise_idx)
     }
 
+    pub fn set_active_company(&mut self, company_id: &str) -> bool {
+        if let Some(idx) = self
+            .state
+            .enterprises
+            .iter()
+            .position(|e| e.enterprise_id == company_id)
+        {
+            self.state.active_enterprise_idx = idx;
+            self.selected_row = 0;
+            let _ = self.save_if_configured();
+            return true;
+        }
+        false
+    }
+
+    pub fn toggle_connector(&mut self, connector_id: &str) -> std::result::Result<bool, String> {
+        let next = self
+            .state
+            .connectors
+            .get(connector_id)
+            .map(|c| !c.enabled)
+            .ok_or_else(|| format!("connector `{connector_id}` not found"))?;
+        self.state
+            .connectors
+            .set_enabled(connector_id, next)
+            .map_err(|e| e.to_string())?;
+        self.push_log(format!("[connector] `{connector_id}` enabled={next}"));
+        let _ = self.save_if_configured();
+        Ok(next)
+    }
+
+    pub fn reload_from_disk(&mut self) -> std::result::Result<String, String> {
+        let Some(path) = self.state_path.clone() else {
+            return Ok("Ephemeral memory mode (no --state file)".into());
+        };
+        if !path.is_file() {
+            return Ok(format!("State file not yet on disk: {}", path.display()));
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let snap: AutoForgeSnapshot = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        self.state = snap;
+        self.hydrate_definition();
+        self.push_log(format!("[holding-os] reloaded {}", path.display()));
+        Ok(format!("Reloaded {} ({} events)", path.display(), self.state.stream.events().len()))
+    }
+
     fn next_id(&mut self) -> u64 {
         self.state.next_seq = self.state.next_seq.saturating_add(1);
         self.state.next_seq
     }
 
-    fn push_log(&mut self, msg: impl Into<String>) {
+    pub(crate) fn push_log(&mut self, msg: impl Into<String>) {
         let line = msg.into();
         self.logs.push(line);
         if self.logs.len() > 24 {
@@ -888,6 +936,7 @@ fn build_seed_snapshot(control_plane_url: &str, kp: &Ed25519Keypair) -> Result<A
         org_charts: BTreeMap::new(),
         connectors: ConnectorRegistry::new(),
         stream: EventStream::new(),
+        missions: Vec::new(),
     })
 }
 

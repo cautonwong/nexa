@@ -689,7 +689,7 @@ mod tests {
             .run_evolutionary_arena(&mut f, "de-lucid-compliance", &suite, &[], "r1")
             .unwrap();
         assert_eq!(arena.entries.len(), 3);
-        let drivers: Vec<AgentDriver> = arena.entries.iter().map(|e| e.runtime.driver.clone()).collect();
+        let drivers: Vec<AgentDriver> = arena.entries.iter().map(|e| e.runtime.driver).collect();
         assert!(drivers.contains(&AgentDriver::ClaudeCode));
         assert!(drivers.contains(&AgentDriver::Gemini));
         assert!(drivers.contains(&AgentDriver::Grok));

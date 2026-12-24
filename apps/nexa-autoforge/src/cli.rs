@@ -190,10 +190,11 @@ fn run_events(args: &[String]) -> Result<i32, String> {
             let stdout = io::stdout();
             let mut lock = stdout.lock();
             for ev in events {
-                if let Some(filter) = &source_filter {
-                    if &ev.source.label() != filter && ev.source.label() != format!("connector:{filter}") {
-                        continue;
-                    }
+                if let Some(filter) = &source_filter
+                    && &ev.source.label() != filter
+                    && ev.source.label() != format!("connector:{filter}")
+                {
+                    continue;
                 }
                 writeln!(lock, "{}", serde_json::to_string(ev).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;

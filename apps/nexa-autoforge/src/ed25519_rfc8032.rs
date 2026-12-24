@@ -403,13 +403,10 @@ impl ExtPoint {
         let mut x = U512::pow_mod(x2, &P_PLUS_3_DIV_8, &P);
         let check = U512::mul_mod(&x, &x, &P);
         if check != x2 {
-            let m1 = U512::sub_mod(&P, &U512::ONE, &P);
             let sm1 = U512::pow_mod(U512::from_le_bytes(&[2]), &P_MINUS_1_DIV_4, &P);
             let x_alt = U512::mul_mod(&x, &sm1, &P);
             if U512::mul_mod(&x_alt, &x_alt, &P) == x2 {
                 x = x_alt;
-            } else if U512::mul_mod(&x_alt, &x_alt, &P) == U512::mul_mod(&x2, &m1, &P) {
-                return None;
             } else {
                 return None;
             }

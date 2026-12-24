@@ -37,6 +37,15 @@
    - 董事长对任意企业交付点下的 `REQUEST_CHANGES` / `REJECT` 批注自动转化为高权重 `GroundingFeedback`，驱动 `BotTrainerMeta` 定向修正对应员工基因；
    - 企业装配与岗位热换人强制校验：**DAG 无环**、**在岗员工必须 `CertifiedActive`**、**具备槽位所需技能**、且 **审查/风控槽位与被审查执行槽位禁止绑定同一个 `bot_id`（SoD）**。
 
+3. **7×24 云端无人值守与分布式异构员工网状拓扑**：
+   - 本地 PC 允许随时关机或离线；云端无人值守控制面（`ADR-024`）负责 7×24 定时调度、接收外部入站事件与缓冲待签核/P0 告警，本地 `nexa-autoforge` 开机即增量同步。
+   - 所有员工 Bot 可分布在不同 PC、云服务器或外部网页 Agent（如 Gemini 网页版执行的市场调研，通过 Webhook / Google Drive / Git / FileSpool 推送带签名/幂等键的 `InboundEvent` 与 `Artifact Handoff Envelope`）。
+4. **岗位角色防越权与不扩权自我进化（Role Containment & Bounded Self-Evolution）**：
+   - 每个岗位绑定确定性权限契约（工具白名单、连接器白名单、写路径白名单、数据密级）；跨岗仅允许发送 `Artifact Handoff Envelope`，任何越权调用当场 `DENY`、写入 SHA-256 审计链并触发 P0 告警。
+   - 员工 Bot 联合 `MetaTrainer` 可持续自我进化（沉淀 Skill Patch / 知识卡 / 校验脚本 / Pin Data 单步重放特训），但进化提案强制通过历史考场回归与**静态权限 Diff 检查**——严禁自我扩权（新增工具、扩大写路径、提高预算或降低密级）。
+5. **GPUI `CustomRootView` 架构豁免与防腐纪律**：
+   - 正式批准 `apps/nexa-autoforge` 通过 `nexa_sdk::gpui_host::CustomRootView` 渲染独立的 Orca × n8n 高密度驾驶舱（修订 `ADR-012` / `ADR-026 A17`），但必须复用 `nexa-theme` 主题与 `xtask` 质量门禁，并清理旧版 `LiveShellData` 残留。
+
 ## 4. 验证标准
 
 1. 覆盖 Create / Clone（谱系保留与降级待审）/ Customize / Meta-Design / Meta-Train / 多变体赛马 / Chairman Ed25519 签核上岗全链路单测。

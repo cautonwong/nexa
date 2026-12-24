@@ -62,7 +62,7 @@
 
 - **A16（iOS P0 告警解耦与中继 E2EE）**：强触达告警（P0）通过 **短信/电话/Bark/飞书加急** 下发，PWA 专注零信任 **Ed25519 + WebAuthn 签核**（规避 iOS PWA 无 Critical Alerts 限制）；无公网 IP 中继通道强制采用 **客户端端到端加密（Noise/X25519 + AES-256-GCM）**，中继节点无法窥探明文 PO 金额与源码摘要。
 
-- **A17（桌面端 API-First 双阶段交付）**：MVP–M2 优先用 **Web/Canvas（React Flow + Three.js）** 交付完整拖拽编排画布、3D 预览与 Diff 审查；自有 **Nexa Rust GPUI** 原生壳并行承担轻量指挥壳、系统托盘通知与本地串口/HIL 桥接，避免 GPUI 从零手搓富交互组件拖垮内核排期。
+- **A17（桌面端 API-First 双阶段交付 · 2026-12-22 经 ADR-027 修订）**：已由 `ADR-027` 修订——自有 **Nexa Rust GPUI（`apps/nexa-autoforge` via `CustomRootView`）** 确立为唯一主力董事长驾驶舱（高仿 Orca 多窗/状态树 + n8n 事件/Pin Data 调试 + 本地边缘桥接），Web 端收敛为“移动端轻量审批 + 外部只读看板”。
 
 ## 3. 跨阶段回滚与三端灾备一致性（A20）
 

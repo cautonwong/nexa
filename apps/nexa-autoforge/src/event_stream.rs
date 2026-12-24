@@ -82,25 +82,13 @@ impl EventKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventSubject {
     pub company_id: Option<String>,
     pub position_id: Option<String>,
     pub bot_id: Option<String>,
     pub envelope_id: Option<String>,
     pub gate_id: Option<String>,
-}
-
-impl Default for EventSubject {
-    fn default() -> Self {
-        Self {
-            company_id: None,
-            position_id: None,
-            bot_id: None,
-            envelope_id: None,
-            gate_id: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,25 +163,20 @@ impl EventStream {
         &self.events
     }
 
-    fn signing_payload(
-        seq: u64,
-        event_id: &str,
-        source: &StreamSource,
-        kind: &EventKind,
-        occurred_at: &str,
-        received_at: &str,
-        payload_sha256: &str,
-        prev_hash: &str,
-    ) -> Vec<u8> {
+    pub fn has_idempotency_key(&self, key: &str) -> bool {
+        self.seen_idempotency.contains(key)
+    }
+
+    fn signing_payload(fields: &SigningFields<'_>) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({
-            "seq": seq,
-            "event_id": event_id,
-            "source": source,
-            "kind": kind.label(),
-            "occurred_at": occurred_at,
-            "received_at": received_at,
-            "payload_sha256": payload_sha256,
-            "prev_hash": prev_hash,
+            "seq": fields.seq,
+            "event_id": fields.event_id,
+            "source": fields.source,
+            "kind": fields.kind.label(),
+            "occurred_at": fields.occurred_at,
+            "received_at": fields.received_at,
+            "payload_sha256": fields.payload_sha256,
+            "prev_hash": fields.prev_hash,
         }))
         .unwrap_or_default()
     }
@@ -208,10 +191,10 @@ impl EventStream {
         if inbound.kind.trim().is_empty() {
             return Err(EventStreamError::EmptyKind);
         }
-        if let Some(key) = &inbound.idempotency_key {
-            if self.seen_idempotency.contains(key) {
-                return Ok(None);
-            }
+        if let Some(key) = &inbound.idempotency_key
+            && self.seen_idempotency.contains(key)
+        {
+            return Ok(None);
         }
         let seq = self.next_seq;
         let event_id = inbound
@@ -225,16 +208,16 @@ impl EventStream {
                 .as_bytes(),
         );
         let prev_hash = self.last_hash.clone();
-        let entry_hash = sha256_hex(&Self::signing_payload(
+        let entry_hash = sha256_hex(&Self::signing_payload(&SigningFields {
             seq,
-            &event_id,
-            &source,
-            &kind,
-            &occurred_at,
+            event_id: &event_id,
+            source: &source,
+            kind: &kind,
+            occurred_at: &occurred_at,
             received_at,
-            &payload_sha256,
-            &prev_hash,
-        ));
+            payload_sha256: &payload_sha256,
+            prev_hash: &prev_hash,
+        }));
         let event = StreamEvent {
             seq,
             event_id,
@@ -299,16 +282,16 @@ impl EventStream {
             if payload_sha256 != event.payload_sha256 {
                 return Err(EventStreamError::ChainBroken(event.seq));
             }
-            let expected = sha256_hex(&Self::signing_payload(
-                event.seq,
-                &event.event_id,
-                &event.source,
-                &event.kind,
-                &event.occurred_at,
-                &event.received_at,
-                &event.payload_sha256,
-                &event.prev_hash,
-            ));
+            let expected = sha256_hex(&Self::signing_payload(&SigningFields {
+                seq: event.seq,
+                event_id: &event.event_id,
+                source: &event.source,
+                kind: &event.kind,
+                occurred_at: &event.occurred_at,
+                received_at: &event.received_at,
+                payload_sha256: &event.payload_sha256,
+                prev_hash: &event.prev_hash,
+            }));
             if expected != event.entry_hash {
                 return Err(EventStreamError::ChainBroken(event.seq));
             }
@@ -316,6 +299,17 @@ impl EventStream {
         }
         Ok(())
     }
+}
+
+struct SigningFields<'a> {
+    seq: u64,
+    event_id: &'a str,
+    source: &'a StreamSource,
+    kind: &'a EventKind,
+    occurred_at: &'a str,
+    received_at: &'a str,
+    payload_sha256: &'a str,
+    prev_hash: &'a str,
 }
 
 #[cfg(test)]

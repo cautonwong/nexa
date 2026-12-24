@@ -388,7 +388,7 @@ impl OrgChart {
         let mut chart = OrgChart::new();
         chart.add_unit(
             company_id,
-            &format!("{company_id} Company"),
+            format!("{company_id} Company"),
             OrgUnitKind::Company,
             None,
             64,
