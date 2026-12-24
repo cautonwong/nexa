@@ -39,6 +39,8 @@ pub struct NexaAppBuilder {
     modules: Vec<Box<dyn PlatformModule>>,
     live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
     live_action_handler: Option<LiveActionHandler>,
+    #[cfg(feature = "gpui-host")]
+    custom_root: Option<nexa_gpui::CustomRootView>,
 }
 
 impl NexaAppBuilder {
@@ -54,7 +56,15 @@ impl NexaAppBuilder {
             modules: Vec::new(),
             live_data: None,
             live_action_handler: None,
+            #[cfg(feature = "gpui-host")]
+            custom_root: None,
         }
+    }
+
+    #[cfg(feature = "gpui-host")]
+    pub fn with_custom_root(mut self, root: nexa_gpui::CustomRootView) -> Self {
+        self.custom_root = Some(root);
+        self
     }
 
     pub fn with_live_action_handler(mut self, handler: LiveActionHandler) -> Self {
@@ -197,6 +207,8 @@ impl NexaAppBuilder {
             modules: self.modules,
             live_data: self.live_data,
             live_action_handler: self.live_action_handler,
+            #[cfg(feature = "gpui-host")]
+            custom_root: self.custom_root,
         })
     }
 }
@@ -218,6 +230,8 @@ pub struct NexaApp {
     modules: Vec<Box<dyn PlatformModule>>,
     pub live_data: Option<Arc<std::sync::RwLock<LiveShellData>>>,
     pub live_action_handler: Option<LiveActionHandler>,
+    #[cfg(feature = "gpui-host")]
+    pub custom_root: Option<nexa_gpui::CustomRootView>,
 }
 
 impl NexaApp {
@@ -231,6 +245,10 @@ impl NexaApp {
         );
         launch_cfg.live_data = self.live_data;
         launch_cfg.live_action_handler = self.live_action_handler;
+        #[cfg(feature = "gpui-host")]
+        {
+            launch_cfg.custom_root = self.custom_root;
+        }
         nexa_gpui::launch_desktop_host(launch_cfg)?;
         for module in self.modules.iter().rev() {
             module.on_shutdown(&self.ctx)?;

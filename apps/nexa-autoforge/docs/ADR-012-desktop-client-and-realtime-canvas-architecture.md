@@ -2,9 +2,9 @@
 
 | 字段 | 内容 |
 | --- | --- |
-| 状态 | 已提议（Proposed） |
-| 日期 | 2026-12-19 |
-| 关联决策 | ADR-001、ADR-003、ADR-011 |
+| 状态 | 已采纳并修订（Accepted · Amended by ADR-026, ADR-027） |
+| 日期 | 2026-12-19（2026-12-22 经 ADR-027 修订：GPUI 确立为主力驾驶舱，Web 收敛为移动端轻量审批与只读看板） |
+| 关联决策 | ADR-001、ADR-003、ADR-011、ADR-026、ADR-027 |
 | 外部参考 | stablyai/orca（MIT 开源 AI Coding Agent 桌面 IDE） |
 
 ## 1. 背景（Context）

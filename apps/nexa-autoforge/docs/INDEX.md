@@ -1,11 +1,12 @@
 # AutoForge 文档总索引与唯一现行真相源（Canonical Baseline）
 
-更新日期：2026-12-19（已完成 `AUDIT-REPORT-2026-12-19.md` A01–A23 全量整改闭环）
+更新日期：2026-12-22（已完成 `VISION-AND-NORTH-STAR.md` 与 `ADR-027` 对齐收敛，消除旧硬件窄化与 Web/GPUI 主次冲突）
 
 ## 1. 唯一现行基线（Canonical Baseline · 阅读顺序）
 
 | 顺序 | 文档名称 | 角色 | 状态 |
 | --- | --- | --- | --- |
+| 0 | VISION-AND-NORTH-STAR.md | 最高愿景北极星：Company-as-an-OS、混合网状拓扑、防越权自我进化、n8n × Orca 借鉴边界 | Active (North Star) |
 | 1 | INDEX.md | 根目录总索引、ADR 修订矩阵、配置真源层级与旧名映射表 | Active (SSOT) |
 | 2 | PRD-autonomous-rd-factory-v2.3.md | 唯一现行 PRD（对齐 ADR-001 ~ ADR-026、A01–A23 全量整改） | Active (v2.3) |
 | 3 | BOT-CATALOG-v5-95-domains.md | 12 部门 / 95 域专业明细定义 | Active (v5) |
@@ -35,21 +36,22 @@
 | ADR-009 | 硬件与固件工具链选型 | Accepted (Amended) | Amended by ADR-026（旧名映射 + automation_tier 诚实标注） |
 | ADR-010 | 知识与技能四层混合存储 | Accepted | Amended by ADR-026（pgvector 独立池/增量 Upsert + 三端原子备份） |
 | ADR-011 | 跨 Bot 流转与事件总线 | Accepted (Amended) | Amended by ADR-021, ADR-026（Envelope v2 唯一枚举 / NOTIFY 仅传 event_id） |
-| ADR-012 | 桌面端选型与实时动效看板 | Accepted (Amended) | Amended by ADR-026（API-First + Web/React Flow MVP 先行） |
-| ADR-013 | 角色来源、能力自知与进化 | Accepted | Amended by ADR-022, ADR-026（20 核心岗承载 95 域技能包） |
-| ADR-014 | 虚拟企业组织与 KPI 治理 | Accepted | Amended by ADR-015, ADR-025 |
-| ADR-015 | 可编排通用虚拟企业 OS | Accepted | Amends ADR-006/014；Amended by ADR-026（stage_gates[] 统一抽象） |
+| ADR-012 | 桌面端选型与实时动效看板 | Accepted (Amended) | Amended by ADR-026, ADR-027（GPUI 确立为主力驾驶舱，Web 退回移动端审批与只读看板） |
+| ADR-013 | 角色来源、能力自知与进化 | Accepted | Amended by ADR-022, ADR-026, ADR-027（20 核心岗承载 95 域技能包 + 不扩权自我进化） |
+| ADR-014 | 虚拟企业组织与 KPI 治理 | Accepted | Amended by ADR-015, ADR-025, ADR-027 |
+| ADR-015 | 可编排通用虚拟企业 OS | Accepted | Amends ADR-006/014；Amended by ADR-026, ADR-027（stage_gates[] + Process × Bots 正交装配） |
 | ADR-016 | 双轨财务账本与支出审批 | Accepted | Amends ADR-002；Amended by ADR-026（单一本位币 + 日终汇率源） |
-| ADR-017 | 物理世界最后一公里 | Accepted | Amended by ADR-025（外勤最小权限 RBAC） |
+| ADR-017 | 物理世界最后一公里 | Accepted | Amended by ADR-025, ADR-027（外勤最小权限 RBAC + 可插拔 LocalEdgeAdapter） |
 | ADR-018 | 跨项目公共平台货架（CBB） | Accepted | Amended by ADR-026（配置真源层级与 cbb-lock.yaml） |
 | ADR-019 | 共享资源池与抢占排期 | Accepted | — |
 | ADR-020 | 脱敏进化网关与 BU 机密隔离 | Accepted | Amended by ADR-026（L2 强制本地/ZDR 端点） |
-| ADR-021 | 竞品精华吸收矩阵 | Accepted | Amended by ADR-026（BYOA 代理拦截 / Envelope v2 唯一枚举） |
-| ADR-022 | evals/ 自动化考场与徽章 | Accepted | Amends ADR-007/013；Amended by ADR-026（对齐 Envelope v2 枚举） |
+| ADR-021 | 竞品精华吸收矩阵 | Accepted | Amended by ADR-026, ADR-027（n8n 事件/Pin Data × Orca 多窗驾驶舱边界） |
+| ADR-022 | evals/ 自动化考场与徽章 | Accepted | Amends ADR-007/013；Amended by ADR-026, ADR-027（不扩权进化回归门禁） |
 | ADR-023 | 手机端一次性配对与审批 UX | Accepted | Amended by ADR-026（P0 告警与 PWA 解耦 + 中继 E2EE） |
-| ADR-024 | 控制面后端内核技术栈选型 | Accepted (New) | 关闭 A18：Go 控制面 + Python 技能脚本 + PG 16 |
-| ADR-025 | 多角色 RBAC 与强合规具名签核 | Accepted (New) | 关闭 A21 / A23：5 角色权限矩阵与法务/安全具名责任 |
-| ADR-026 | 全量审核整改补丁与契约收敛 | Accepted (New) | 关闭 A04–A17 / A20：全量硬冲突清零与工程补丁 |
+| ADR-024 | 控制面后端内核技术栈选型 | Accepted | 关闭 A18：7×24 云端无人值守控制面（Go + Python + PG 16） |
+| ADR-025 | 多角色 RBAC 与强合规具名签核 | Accepted | 关闭 A21 / A23：5 角色权限矩阵与法务/安全具名责任 |
+| ADR-026 | 全量审核整改补丁与契约收敛 | Accepted (Amended) | 关闭 A04–A17 / A20；其中 A17 已由 ADR-027 修订为 GPUI 主力驾驶舱 |
+| ADR-027 | 通用虚拟企业 OS、混合网状拓扑与不扩权自我进化 | Accepted (Active) | Amends ADR-012, ADR-026(A17)；确立 Holding OS、7×24 云端+分布式异构员工、防越权契约、n8n×Orca 边界与 `CustomRootView` |
 
 ## 3. 核心配置真源层级图（A09）
 
